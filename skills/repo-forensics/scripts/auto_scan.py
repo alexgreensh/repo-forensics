@@ -26,6 +26,7 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
+import _proc_group  # noqa: E402
 
 # --- Install/Clone Pattern Detection ---
 
@@ -2936,11 +2937,9 @@ def run_scanner(scanner_script, repo_path):
         return []
 
     try:
-        result = subprocess.run(
+        result = _proc_group.run_tracked_subprocess(
             [sys.executable, script_path, repo_path, '--format', 'json'],
-            capture_output=True, text=True, timeout=15,
-            cwd=SCRIPTS_DIR
-        )
+            timeout=15, cwd=SCRIPTS_DIR)
     except subprocess.TimeoutExpired:
         return _scan_incomplete_finding(
             scanner_script, "TIMED OUT (exceeded the 15s wall-clock budget)")
@@ -3252,6 +3251,7 @@ def main(argv=None):
         emit_report(adapter, "")
         sys.exit(0)
 
+    _proc_group.install_signal_handlers()
     # Pipe-to-shell: instant CRITICAL, no scan needed
     if pattern_type == 'pipe_to_shell':
         findings = build_pipe_to_shell_warning(command)

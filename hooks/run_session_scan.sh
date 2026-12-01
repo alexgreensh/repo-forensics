@@ -21,13 +21,19 @@ case "${PYTHONHOME:-}" in
         ;;
     *) unset PYTHONHOME ;;
 esac
+_RF_RELATIVE_HOME=0
 case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) unset HOME ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
 esac
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
+
+if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+    echo "[repo-forensics] Skipping session scan: HOME is relative; refusing to fall back to account home." >&2
+    exit 0
+fi
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/session_scan.py"

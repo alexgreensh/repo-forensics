@@ -22,13 +22,28 @@ case "${PYTHONHOME:-}" in
         ;;
     *) unset PYTHONHOME ;;
 esac
+_RF_RELATIVE_HOME=0
 case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) unset HOME ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
 esac
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
+
+_RF_TMP_HOME=""
+if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+    echo "[repo-forensics] Relative HOME ignored; using private temp folder for pre-scan." >&2
+    _RF_TMP_HOME="$(mktemp -d 2>/dev/null || true)"
+    if [ -n "$_RF_TMP_HOME" ]; then
+        trap 'rm -rf "$_RF_TMP_HOME"' EXIT
+        export HOME="$_RF_TMP_HOME"
+        case "${XDG_CACHE_HOME:-}" in
+            /*|[A-Za-z]:[\\/]*) ;;
+            *) export XDG_CACHE_HOME="$_RF_TMP_HOME/.cache" ;;
+        esac
+    fi
+fi
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/pre_scan.py"

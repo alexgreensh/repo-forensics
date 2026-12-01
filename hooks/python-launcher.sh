@@ -20,9 +20,10 @@ case "${PYTHONHOME:-}" in
         ;;
     *) unset PYTHONHOME ;;
 esac
+_RF_RELATIVE_HOME=0
 case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) unset HOME ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
 esac
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
@@ -32,8 +33,8 @@ export PYTHONNOUSERSITE=1
 # usable PATH): derive the invoking user's home from /etc/passwd using only
 # bash builtins, so per-user interpreter locations (~/.local/bin/python3,
 # ~/.nix-profile/bin/python3) stay reachable on non-FHS systems like NixOS,
-# where no FHS python exists at all.
-if [ -z "${HOME:-}" ] && [ -r /etc/passwd ]; then
+# where no FHS python exists at all. Never do this when HOME was relative.
+if [ "$_RF_RELATIVE_HOME" != "1" ] && [ -z "${HOME:-}" ] && [ -r /etc/passwd ]; then
     while IFS=: read -r _rf_u _rf_p _rf_uid _rf_gid _rf_gecos _rf_home _rf_shell; do
         if [ "$_rf_uid" = "$EUID" ]; then
             HOME="$_rf_home"

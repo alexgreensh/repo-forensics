@@ -17,9 +17,10 @@ case "${PYTHONHOME:-}" in
         ;;
     *) unset PYTHONHOME ;;
 esac
+_RF_RELATIVE_HOME=0
 case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) unset HOME ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
 esac
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1

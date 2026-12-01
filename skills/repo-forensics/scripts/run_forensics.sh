@@ -21,9 +21,10 @@ case "${PYTHONHOME:-}" in
         ;;
     *) unset PYTHONHOME ;;
 esac
+_RF_RELATIVE_HOME=0
 case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) unset HOME ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
 esac
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
@@ -204,10 +205,14 @@ exit($?&127?128+($?&127):$?>>8)
     fi
 }
 _RF_TIMEOUT_CMD=""
+_RF_TIMEOUT_KILL=""
 if command -v timeout >/dev/null 2>&1; then
     _RF_TIMEOUT_CMD="timeout"
 elif command -v gtimeout >/dev/null 2>&1; then
     _RF_TIMEOUT_CMD="gtimeout"
+fi
+if [ -n "$_RF_TIMEOUT_CMD" ] && "$_RF_TIMEOUT_CMD" -k 1 1 true >/dev/null 2>&1; then
+    _RF_TIMEOUT_KILL="-k"
 fi
 _RF_USE_PERL=""
 if [ -z "$_RF_TIMEOUT_CMD" ] && command -v perl >/dev/null 2>&1; then
@@ -274,6 +279,16 @@ for _rf_env_var in TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME; do
     esac
 done
 unset _rf_env_var _rf_env_val _rf_env_abs
+
+_RF_PRIVATE_HOME=""
+if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+    echo "[repo-forensics] Relative HOME ignored; using private temp folder for cache." >&2
+    _RF_PRIVATE_HOME="$(mktemp -d)"
+    mkdir -p "$_RF_PRIVATE_HOME/cache"
+    export HOME="$_RF_PRIVATE_HOME"
+    export XDG_CACHE_HOME="$_RF_PRIVATE_HOME/cache"
+    trap 'rm -rf "$_RF_PRIVATE_HOME"' EXIT
+fi
 
 REPO_PATH=$(realpath "$1")
 cd /
@@ -371,7 +386,7 @@ if $UPDATE_VULNS && ! $OFFLINE; then
 fi
 TMPDIR=$(mktemp -d)
 # shellcheck disable=SC2329  # invoked indirectly via trap
-cleanup() { local _saved=$?; trap - EXIT INT TERM; set +e; jobs -p | xargs kill 2>/dev/null; wait 2>/dev/null; exec 3>&- 2>/dev/null; rm -rf "$TMPDIR"; exit "$_saved"; }
+cleanup() { local _saved=$?; trap - EXIT INT TERM; set +e; local _j; _j=$(jobs -p 2>/dev/null); [ -n "$_j" ] && kill -TERM $_j 2>/dev/null; wait 2>/dev/null; exec 3>&- 2>/dev/null; rm -rf "$TMPDIR" ${_RF_PRIVATE_HOME:+"$_RF_PRIVATE_HOME"}; exit "$_saved"; }
 trap cleanup EXIT INT TERM
 
 if ! $MACHINE_FORMAT; then
@@ -415,13 +430,9 @@ throttled_run() {
     return $_rc
 }
 
-# Portable timeout (macOS lacks GNU timeout)
-TIMEOUT_CMD=""
-if command -v timeout >/dev/null 2>&1; then
-    TIMEOUT_CMD="timeout"
-elif command -v gtimeout >/dev/null 2>&1; then
-    TIMEOUT_CMD="gtimeout"
-fi
+# Reuse the timeout probe from interpreter resolution above.
+TIMEOUT_CMD="$_RF_TIMEOUT_CMD"
+TIMEOUT_KILL_OPT="$_RF_TIMEOUT_KILL"
 
 # TTY autodetect for per-scanner progress lines
 PROGRESS=false
@@ -480,12 +491,19 @@ run_scanner() {
         scanner_args+=("--full-audit")
     fi
 
+    local _child_pid=""
+    _rf_stop_scanner_child() { trap - TERM INT; [ -n "$_child_pid" ] && kill -TERM "$_child_pid" 2>/dev/null; exit 143; }
+    trap _rf_stop_scanner_child TERM INT
+
     if [ -n "$TIMEOUT_CMD" ]; then
-        $TIMEOUT_CMD "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file"
+        "$TIMEOUT_CMD" ${TIMEOUT_KILL_OPT:+-k 2} "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
     else
-        "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file"
+        "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
     fi
-    local exit_code=$?
+    _child_pid=$!
+    local exit_code=0
+    wait "$_child_pid" || exit_code=$?
+    trap - TERM INT
     echo "$exit_code" > "$exit_file"
 
     # Per-scanner progress line (TTY only, silent in CI/piped output)
