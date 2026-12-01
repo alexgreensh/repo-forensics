@@ -49,12 +49,11 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
+import pre_scan_extras  # noqa: E402  (leaf module, stdlib-only)
 
 # --- Pattern Detection ---
-# NOTE: These patterns are intentionally duplicated from auto_scan.py.
-# pre_scan.py MUST remain standalone (no imports from auto_scan, no subprocess)
-# to guarantee <10ms latency and zero recursion risk. If you update patterns
-# here, update auto_scan.py too (and vice versa).
+# Duplicated from auto_scan.py so pre_scan.py stays standalone (<10ms, no subprocess).
+# Keep auto_scan.py in sync when editing patterns.
 
 class _PmPattern:
     """Linear flag-prefix matching, including optional flag values.
@@ -76,7 +75,7 @@ class _PmPattern:
         words = list(re.finditer(r'\S+', command))
         starts = {word.start(): i for i, word in enumerate(words)}
         valid = [None] * (len(words) + 2)
-        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run)\b')
+        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run|dlx)\b')
         for i in range(len(words) - 1, -1, -1):
             if not i % 16:
                 _ps_check_work()
@@ -129,8 +128,7 @@ INSTALL_PATTERNS = [
     (_PmPattern(r'pip(?:3(?:\.\d+)?)?', r'install', tool_regex=True), 'pip_install'),
     (_PmPattern('pnpm', r'install|i|add|update'), 'pnpm_install'),
     (_PmPattern('bun', r'install|i|add|update'), 'bun_install'),
-    (re.compile(r'npm\s+(?:install|i)\s+(.+)'), 'npm_install'),
-    (re.compile(r'npm\s+update\s+(.+)'), 'npm_install'),
+    (_PmPattern('npm', r'install|i|add|update'), 'npm_install'),
     (re.compile(r'yarn\s+add\s+(.+)'), 'yarn_add'),
     (re.compile(r'gem\s+(?:install|update)\s+(.+)'), 'gem_install'),
     (re.compile(r'cargo\s+install\s+(.+)'), 'cargo_install'),
@@ -143,7 +141,7 @@ INSTALL_PATTERNS = [
     # laravel-lang 2026-05), so this gate matters exactly like npm's.
     (_COMPOSER_INSTALL_RE, 'composer_install'),
     (_COMPOSER_CREATE_PROJECT_RE, 'composer_install'),
-]
+] + pre_scan_extras.extra_install_patterns(_PmPattern)
 
 _DOWNLOADERS = r'(?:curl|wget|aria2c|http|Invoke-WebRequest)'
 _SHELLS = r'(?:sudo\s+)?(?:/[\w/.-]*/)?(?:bash|zsh|dash|ksh|csh|tcsh|fish|pwsh|sh)(?!\w)'
@@ -2448,6 +2446,9 @@ def _detect_install_command(command):
             return 'pipe_to_shell', None
     except _PsInspectionLimit as limit:
         return 'inspection_limit', str(limit)
+    git_block = pre_scan_extras.detect_git_exec_config(executable)
+    if git_block:
+        return 'git_exec_config', git_block
     for pattern, ptype in INSTALL_PATTERNS:
         m = pattern.search(executable)
         if m:
@@ -2459,14 +2460,13 @@ def extract_package_names(pattern_type, match):
     """Extract package names from install command match."""
     if not match:
         return []
+    if pattern_type in ('npm_runner', 'pypi_runner'):
+        return pre_scan_extras.extract_runner_packages(pattern_type, match)
     if pattern_type not in ('pip_install', 'npm_install', 'yarn_add', 'gem_install',
                             'cargo_install', 'go_install', 'brew_install', 'openclaw_install',
                             'uv_install', 'bun_install', 'pnpm_install', 'composer_install'):
         return []
-    raw = match.group(1)
-    cleaned = INSTALL_FLAGS.sub('', raw).strip()
-    # Shell quotes do not reach the package manager: `npm i "pkg@1.0.0"` and
-    # `composer require 'vendor/pkg:1.0'` install the unquoted token.
+    cleaned = INSTALL_FLAGS.sub('', match.group(1)).strip()
     names = [n.strip().strip('\'"') for n in cleaned.split()]
     names = [n for n in names if n and not n.startswith('-')]
     if pattern_type in ('pip_install', 'uv_install'):
@@ -2477,10 +2477,7 @@ def extract_package_names(pattern_type, match):
     return names
 
 
-# npm-family installers pin versions as `name@version`, which the pip/uv strip
-# in extract_package_names() deliberately leaves untouched. These are the
-# pattern types whose tokens get the split treatment below.
-NPM_FAMILY_INSTALLS = ('npm_install', 'yarn_add', 'pnpm_install', 'bun_install')
+NPM_FAMILY_INSTALLS = ('npm_install', 'yarn_add', 'pnpm_install', 'bun_install', 'npm_runner')
 
 
 def split_npm_name_version(token):
@@ -2731,7 +2728,7 @@ def check_ioc_pinned_versions(pattern_type, package_names, iocs=None):
     return blocked
 
 
-PYPI_INSTALLS = ('pip_install', 'uv_install')
+PYPI_INSTALLS = ('pip_install', 'uv_install', 'pypi_runner')
 
 
 def _install_tail(match):
@@ -2763,7 +2760,8 @@ def check_pypi_pinned_versions(pattern_type, match, iocs=None):
         versions = iocs.get('compromised_versions_pypi', {})
         if not versions:
             return []
-        return pypi_pins.blocked_by(pypi_pins.parse_install_args(_install_tail(match)), versions)
+        return pypi_pins.blocked_by(
+            pypi_pins.parse_install_args(pre_scan_extras.pypi_pin_tail(pattern_type, match, _install_tail)), versions)
     except Exception:
         return []
 
@@ -2939,8 +2937,8 @@ def _decide(command):
 
     if pattern_type == 'inspection_limit':
         return hook_adapter.DENY, '[repo-forensics] BLOCKED: ' + match + '; command could not be fully inspected.'
-
-    # Pipe-to-shell: instant block
+    if pattern_type == 'git_exec_config':
+        return hook_adapter.DENY, match
     if pattern_type == 'pipe_to_shell':
         if has_pipe_to_shell(command) and not is_inert_quote_carrier(command):
             return hook_adapter.DENY, BLOCK_LEGACY_PIPE
