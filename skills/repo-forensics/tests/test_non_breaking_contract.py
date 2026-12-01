@@ -96,6 +96,10 @@ EXPECTED_BASE_SCANNER_NAMES = {
     # php constraints and platform pins, Dockerfile/docker-compose php image
     # tags, setup-php workflow pins below the patched floors.
     "runtime_floors",
+    # 2026-12 auto-executing agent, build, and developer configs (plugin/Cursor
+    # hooks, Codex/Gemini configs, PEP 517 in-tree backends, .npmrc exec keys,
+    # Cargo config, pre-commit local hooks, direnv .envrc).
+    "autoexec_configs",
 }
 
 # Synthetic scanner entries injected by aggregate_json.py AFTER the real

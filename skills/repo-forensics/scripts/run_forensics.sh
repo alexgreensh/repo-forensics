@@ -51,6 +51,7 @@ FOCUSED_SCANNERS=(
     "dead_anchors:scan_dead_anchors.py"
     "yara:scan_yara.py"
     "git_config:scan_git_config.py"
+    "autoexec_configs:scan_autoexec_configs.py"
 )
 
 # Full-audit (default mode) scanner set, same "name:script" shape and the
@@ -86,6 +87,7 @@ FULL_SCANNERS=(
     "provenance:scan_provenance.py"
     "dead_anchors:scan_dead_anchors.py"
     "git_config:scan_git_config.py"
+    "autoexec_configs:scan_autoexec_configs.py"
 )
 
 if [ -z "${1:-}" ]; then
