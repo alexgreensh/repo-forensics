@@ -54,7 +54,7 @@ _GIT_EXEC_CONFIG_OVERRIDES = (
 )
 
 
-def _hardened_git_env():
+def _hardened_git_env(scanned_root=None):
     """Minimal environment for a hardened git call.
 
     Deliberately does NOT inherit the parent environment wholesale: it drops any
@@ -62,8 +62,9 @@ def _hardened_git_env():
     forces system+global config off, so the only config git sees is the inert
     `-c` override set. PATH/HOME are preserved so git and coreutils resolve.
     """
+    from _safe_exec import safe_child_path
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": safe_child_path(scanned_root=scanned_root),
         "HOME": os.environ.get("HOME", "/tmp"),
         "LANG": "C.UTF-8",
         "GIT_PAGER": "cat",
@@ -78,7 +79,7 @@ def run_git_hardened(repo_path, *git_args, timeout=15, check=False):
     """Run a read-only git command with exec-capable config overrides and a
     hardened env. Single choke point for every git subprocess in the scanner."""
     from _safe_exec import resolve_tool
-    env = _hardened_git_env()
+    env = _hardened_git_env(scanned_root=repo_path)
     git_bin = resolve_tool("git", scanned_root=repo_path, path_env=env["PATH"])
     if not git_bin:
         return None

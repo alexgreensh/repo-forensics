@@ -43,7 +43,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
-from _safe_exec import resolve_tool as _resolve_tool
+from _safe_exec import resolve_tool as _resolve_tool, safe_child_path as _safe_child_path
 
 SCANNER_NAME = "provenance"
 
@@ -86,7 +86,7 @@ class _Deadline:
 
 # Hardened env for every shell-out: never prompt, never page, isolated config.
 _SAFE_ENV = {
-    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    "PATH": _safe_child_path(),
     "HOME": os.environ.get("HOME", "/tmp"),
     "LANG": "C.UTF-8",
     "GIT_TERMINAL_PROMPT": "0",
@@ -114,6 +114,8 @@ def _run(cmd, cwd=None, deadline=None, env=None):
         if timeout <= 0.0:
             # Budget already exhausted; do not even start the process.
             return {"ran": False, "code": None, "out": "", "err": ""}
+    run_env = dict(_SAFE_ENV if env is None else env)
+    run_env["PATH"] = _safe_child_path(run_env.get("PATH"))
     try:
         result = subprocess.run(
             cmd,
@@ -121,7 +123,7 @@ def _run(cmd, cwd=None, deadline=None, env=None):
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=_SAFE_ENV if env is None else env,
+            env=run_env,
             check=False,
         )
         return {

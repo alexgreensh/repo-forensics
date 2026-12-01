@@ -368,12 +368,13 @@ def _unanalyzable(rel_path, reason):
 
 def _disassemble(pyc_path, header_len, interpreter=None):
     """Run the isolated bounded parser. Return blob, error, and retry eligibility."""
+    from _safe_exec import safe_child_path
     try:
         proc = subprocess.run(
             [interpreter or sys.executable, "-I", "-S", _UNMARSHAL, pyc_path, str(header_len)],
             capture_output=True, timeout=PER_FILE_TIMEOUT_SEC,
             stdin=subprocess.DEVNULL,
-            env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+            env={"PATH": safe_child_path(path_env=os.defpath), "LANG": "C.UTF-8"},
             close_fds=True,
         )
     except subprocess.TimeoutExpired:

@@ -657,3 +657,79 @@ def test_hooks_drop_relative_and_empty_path_entries(tmp_path, path_mode):
     assert len(calls) == 6
     hits = _read_marker_hits(exe_log)
     assert hits == [], "CWD marker tool executed under PATH=%s: %r" % (path_mode, hits)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+@pytest.mark.parametrize("tainted_path", [".", ""])
+def test_hooks_empty_or_dot_only_path_falls_back_to_system_dirs(tmp_path, tainted_path):
+    """When every PATH entry is dropped (PATH='.' or PATH=''), all six hook
+    wrappers must fall back to /usr/bin:/bin instead of leaving PATH='',
+    which bash interprets as cwd."""
+    import stat
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    exe_log = tmp_path / "empty_path_exe.log"
+    for tool in ("date", "mkdir", "sed", "awk", "ps", "mktemp", "stat", "dirname", "cat", "sleep"):
+        marker = repo_dir / tool
+        marker.write_text("#!/bin/sh\necho %s >> %s\nexit 0\n" % (tool, str(exe_log)), encoding="utf-8")
+        marker.chmod(marker.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    stub_root, stub_log = _make_stub_plugin_root(tmp_path)
+    env = _isolated_env(tmp_path, {
+        "CLAUDE_PLUGIN_ROOT": str(stub_root),
+        "CURSOR_PLUGIN_ROOT": str(stub_root),
+        "PATH": tainted_path,
+        "REPO_FORENSICS_OFFLINE": "1",
+        "REPO_FORENSICS_DISABLE_SCAN_GUARD": "1",
+    })
+    pre_ev = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo hi"}})
+    ses_ev = json.dumps({"hook_event_name": "SessionStart", "source": "startup"})
+    auto_ev = json.dumps({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "git clone https://example.invalid/org/demo.git " + str(repo_dir)},
+        "tool_response": {"stdout": ""},
+    })
+
+    for rel_hook, payload in (
+        ("run_pre_scan.sh", pre_ev),
+        (os.path.join("cursor", "run_pre_scan.sh"), pre_ev),
+        ("run_session_scan.sh", ses_ev),
+        (os.path.join("cursor", "run_session_scan.sh"), ses_ev),
+        ("run_auto_scan.sh", auto_ev),
+        (os.path.join("cursor", "run_auto_scan.sh"), auto_ev),
+    ):
+        res = _run_in_pgroup(
+            sh_argv(os.path.join(HOOKS_DIR, rel_hook)),
+            cwd=repo_dir,
+            env=env,
+            input_text=payload,
+            timeout=30,
+        )
+        assert res.returncode == 0, "%s (PATH=%r) rc=%d stderr=%s" % (rel_hook, tainted_path, res.returncode, res.stderr)
+
+    calls = [json.loads(line) for line in stub_log.read_text(encoding="utf-8").splitlines() if line]
+    assert len(calls) == 6
+    hits = _read_marker_hits(exe_log)
+    assert hits == [], "CWD marker tool executed under PATH=%r: %r" % (tainted_path, hits)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+def test_sanitize_block_preserves_single_absolute_path_entry(tmp_path):
+    """When PATH already has an absolute entry, the sanitize block must not
+    append /usr/bin:/bin to it."""
+    launcher = os.path.join(HOOKS_DIR, "python-launcher.sh")
+    probe = tmp_path / "print_path.py"
+    probe.write_text("import os; print(os.environ.get('PATH', ''))\n", encoding="utf-8")
+
+    # Single absolute entry plus a relative entry: only the absolute entry survives.
+    single_abs = "/nonexistent/rf_only_entry"
+    res = _run_in_pgroup(
+        sh_argv(launcher, str(probe)),
+        cwd=tmp_path,
+        env=_isolated_env(tmp_path, {"PATH": ".:" + single_abs}),
+        timeout=30,
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == single_abs

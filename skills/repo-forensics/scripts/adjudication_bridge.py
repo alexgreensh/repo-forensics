@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import adjudication
+from _safe_exec import safe_child_path
 
 
 def command_runner(role, prompt):
@@ -17,7 +18,7 @@ def command_runner(role, prompt):
         raise RuntimeError("advisory lane unavailable")
     result = subprocess.run(
         shlex.split(command), input=prompt, capture_output=True, text=True,
-        timeout=30, check=False, env={"PATH": os.environ.get("PATH", "")},
+        timeout=30, check=False, env={"PATH": safe_child_path()},
     )
     if result.returncode != 0:
         raise RuntimeError("advisory lane failed")

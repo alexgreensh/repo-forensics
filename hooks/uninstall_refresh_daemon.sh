@@ -41,7 +41,7 @@ if [ "$_rf_had_ifs" = "1" ]; then
 else
     unset IFS
 fi
-PATH="$_rf_clean_path"
+PATH="${_rf_clean_path:-/usr/bin:/bin}"
 export PATH
 unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
 export PYTHONSAFEPATH=1

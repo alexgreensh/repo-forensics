@@ -25,6 +25,42 @@ def get_process_group_id(proc):
         return None
 
 
+def _wait_without_reap(proc, timeout):
+    """Wait up to *timeout* seconds for *proc* to exit without reaping it.
+
+    Keeping the leader unreaped guarantees the OS cannot recycle proc.pid
+    (and therefore pgid == proc.pid) to an unrelated process before we send
+    SIGKILL to the process group.
+    """
+    if timeout <= 0.0:
+        return
+    deadline = time.monotonic() + timeout
+    waitid = getattr(os, "waitid", None)
+    p_pid = getattr(os, "P_PID", None)
+    wexited = getattr(os, "WEXITED", None)
+    wnohang = getattr(os, "WNOHANG", None)
+    wnowait = getattr(os, "WNOWAIT", None)
+    can_peek = (
+        waitid is not None
+        and p_pid is not None
+        and wexited is not None
+        and wnohang is not None
+        and wnowait is not None
+        and isinstance(getattr(proc, "pid", None), int)
+    )
+    while True:
+        if can_peek:
+            try:
+                if waitid(p_pid, proc.pid, wexited | wnohang | wnowait) is not None:
+                    return
+            except OSError:
+                return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return
+        time.sleep(min(0.02, remaining))
+
+
 def kill_process_group(pgid, proc, grace=1.0):
     """Terminate a POSIX process group (escalating to SIGKILL), or fall back to proc."""
     import subprocess
@@ -33,11 +69,15 @@ def kill_process_group(pgid, proc, grace=1.0):
     sigterm = getattr(signal, "SIGTERM", None)
     sigkill = getattr(signal, "SIGKILL", None)
     my_pgrp = getpgrp() if getpgrp is not None else None
+    # Only signal pgid when proc is our unreaped group leader (pgid == proc.pid).
+    # Once proc is reaped, the OS can recycle its pid/pgid to another process.
     own_group = bool(
         pgid
+        and proc is not None
+        and getattr(proc, "returncode", None) is None
         and killpg is not None
         and pgid != my_pgrp
-        and (proc is None or pgid == proc.pid)
+        and pgid == proc.pid
     )
 
     if own_group:
@@ -46,25 +86,18 @@ def kill_process_group(pgid, proc, grace=1.0):
                 killpg(pgid, sigterm)
         except OSError:
             pass
-        exited = False
-        if proc is not None:
-            try:
-                proc.wait(timeout=max(0.0, grace))
-                exited = True
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-        # Always SIGKILL the child's own group once after the leader exits or
-        # times out so TERM-ignoring descendants cannot survive as orphans.
+        _wait_without_reap(proc, max(0.0, grace))
+        # Send SIGKILL before reaping proc so pgid == proc.pid is still pinned
+        # by the unreaped leader and cannot belong to an unrelated process.
         if sigkill is not None:
             try:
                 killpg(pgid, sigkill)
             except OSError:
                 pass
-        if proc is not None and not exited:
-            try:
-                proc.wait(timeout=1.0)
-            except (subprocess.TimeoutExpired, OSError):
-                pass
+        try:
+            proc.wait(timeout=1.0)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         return
 
     if proc is not None:
@@ -110,7 +143,14 @@ def kill_registered_children(grace=0.5):
 
     distinct_pgids = set()
     for pgid, proc in items:
-        if pgid and killpg is not None and pgid == proc.pid and pgid != my_pgrp:
+        if (
+            pgid
+            and proc is not None
+            and getattr(proc, "returncode", None) is None
+            and killpg is not None
+            and pgid == proc.pid
+            and pgid != my_pgrp
+        ):
             distinct_pgids.add(pgid)
             try:
                 if sigterm is not None:
@@ -125,19 +165,26 @@ def kill_registered_children(grace=0.5):
 
     deadline = time.monotonic() + max(0.0, grace)
     for pgid, proc in items:
+        if pgid in distinct_pgids:
+            _wait_without_reap(proc, max(0.0, deadline - time.monotonic()))
+            # SIGKILL the group before reaping the leader so pgid cannot be recycled.
+            if sigkill is not None:
+                try:
+                    killpg(pgid, sigkill)
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=0.5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            continue
+
         exited = False
         try:
             proc.wait(timeout=max(0.0, deadline - time.monotonic()))
             exited = True
         except (subprocess.TimeoutExpired, OSError):
             pass
-        # Always SIGKILL the child's own group once after the leader exits or
-        # times out so TERM-ignoring descendants cannot survive as orphans.
-        if pgid in distinct_pgids and sigkill is not None:
-            try:
-                killpg(pgid, sigkill)
-            except OSError:
-                pass
         if not exited:
             try:
                 proc.kill()

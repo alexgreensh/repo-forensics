@@ -39,6 +39,23 @@ def sanitize_search_path(path_env=None, scanned_root=None):
     return os.pathsep.join(kept)
 
 
+def _default_safe_path():
+    """Return a non-empty, absolute fallback PATH for child processes."""
+    if os.name == "nt":
+        sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        return os.path.join(sys_root, "System32")
+    return "/usr/bin:/bin"
+
+
+def safe_child_path(path_env=None, scanned_root=None):
+    """Return a non-empty PATH containing only absolute entries outside scanned_root.
+
+    Falls back to /usr/bin:/bin (or System32 on Windows) when all entries are
+    dropped so child shells never see PATH='' and resolve tools from cwd.
+    """
+    return sanitize_search_path(path_env=path_env, scanned_root=scanned_root) or _default_safe_path()
+
+
 def resolve_tool(name, scanned_root=None, path_env=None):
     """Resolve *name* to an absolute executable path inside a cleaned PATH entry.
 
@@ -57,10 +74,7 @@ def resolve_tool(name, scanned_root=None, path_env=None):
             continue
         allowed_dirs.add(os.path.normcase(os.path.abspath(entry)))
         allowed_dirs.add(os.path.normcase(os.path.realpath(entry)))
-    try:
-        found = shutil.which(name, path=clean_path)
-    except TypeError:
-        found = shutil.which(name)
+    found = shutil.which(name, path=clean_path)
     if not found:
         return None
     if not os.path.isabs(found):

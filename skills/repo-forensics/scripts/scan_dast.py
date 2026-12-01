@@ -325,11 +325,12 @@ def _safe_env_path():
     user = os.environ.get('USER') or os.path.basename(home)
     if user:
         dirs.append(f'/etc/profiles/per-user/{user}/bin')
-    return ':'.join(d for d in dirs if os.path.isdir(d))
+    return ':'.join(d for d in dirs if os.path.isdir(d)) or '/usr/bin:/bin'
 
 
 def build_safe_env(extra_vars=None):
     """Build a minimal, safe environment for sandboxed execution."""
+    from _safe_exec import safe_child_path
     safe_env = {
         'PATH': _safe_env_path(),
         'HOME': tempfile.gettempdir(),
@@ -338,6 +339,7 @@ def build_safe_env(extra_vars=None):
     }
     if extra_vars:
         safe_env.update(extra_vars)
+    safe_env['PATH'] = safe_child_path(safe_env.get('PATH'))
     return safe_env
 
 

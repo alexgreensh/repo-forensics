@@ -638,9 +638,11 @@ _UNSAFE_CHILD_ENV = (
 
 
 def _sanitized_env(extra: Optional[dict] = None) -> dict:
+    from _safe_exec import safe_child_path
     env = {k: v for k, v in os.environ.items() if k not in _UNSAFE_CHILD_ENV}
     if extra:
         env.update(extra)
+    env["PATH"] = safe_child_path(env.get("PATH"))
     return env
 
 

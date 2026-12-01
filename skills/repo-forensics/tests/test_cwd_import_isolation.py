@@ -506,7 +506,86 @@ def test_proc_group_sigkills_term_ignoring_stub_without_timeout_tool(tmp_path):
     # 3. Guard: kill_process_group must NOT call killpg when pgid != proc.pid
     fake_proc = mock.MagicMock()
     fake_proc.pid = 999999
+    fake_proc.returncode = None
     with mock.patch.object(os, "killpg") as mock_killpg:
         _proc_group.kill_process_group(123456, fake_proc, grace=0.0)
         mock_killpg.assert_not_called()
         fake_proc.kill.assert_called_once()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group signal test")
+def test_proc_group_sigkill_before_reap_and_never_after_reap():
+    """killpg(SIGKILL) must execute before proc.wait() reaps the leader so
+    the OS cannot recycle pgid to an unrelated process, and killpg must never
+    be called when the leader is already reaped or missing."""
+    import _proc_group
+
+    events = []
+    fake_proc = mock.MagicMock()
+    fake_proc.pid = 424242
+    fake_proc.returncode = None
+
+    def _fake_killpg(pgid, sig):
+        events.append(("killpg", pgid, sig))
+
+    def _fake_wait(timeout=None):
+        events.append(("wait", fake_proc.pid))
+        fake_proc.returncode = -signal.SIGKILL
+        return fake_proc.returncode
+
+    fake_proc.wait.side_effect = _fake_wait
+    with mock.patch.object(os, "killpg", side_effect=_fake_killpg):
+        _proc_group.kill_process_group(424242, fake_proc, grace=0.0)
+
+    killpg_sigkill_idx = [i for i, e in enumerate(events) if e == ("killpg", 424242, signal.SIGKILL)]
+    wait_idx = [i for i, e in enumerate(events) if e[0] == "wait"]
+    assert killpg_sigkill_idx, "Expected killpg(SIGKILL), got %r" % (events,)
+    assert wait_idx, "Expected proc.wait() after killpg, got %r" % (events,)
+    assert killpg_sigkill_idx[0] < wait_idx[0], "killpg(SIGKILL) ran after wait() reaped leader: %r" % (events,)
+
+    # Same ordering check for kill_registered_children
+    events.clear()
+    fake_proc2 = mock.MagicMock()
+    fake_proc2.pid = 434343
+    fake_proc2.returncode = None
+    fake_proc2.wait.side_effect = lambda timeout=None: events.append(("wait", 434343))
+    _proc_group._ACTIVE.clear()
+    _proc_group.register_child(434343, fake_proc2)
+    with mock.patch.object(os, "killpg", side_effect=_fake_killpg):
+        _proc_group.kill_registered_children(grace=0.0)
+    k_idx = [i for i, e in enumerate(events) if e == ("killpg", 434343, signal.SIGKILL)]
+    w_idx = [i for i, e in enumerate(events) if e[0] == "wait"]
+    assert k_idx and w_idx and k_idx[0] < w_idx[0], "kill_registered_children reaped before SIGKILL: %r" % (events,)
+
+    # Already-reaped leader or proc=None: never call killpg
+    reaped = mock.MagicMock()
+    reaped.pid = 444444
+    reaped.returncode = 0
+    with mock.patch.object(os, "killpg") as mock_killpg:
+        _proc_group.kill_process_group(444444, reaped, grace=0.0)
+        _proc_group.kill_process_group(444444, None, grace=0.0)
+        mock_killpg.assert_not_called()
+
+
+def test_python_child_paths_never_empty_or_relative(monkeypatch):
+    """_safe_exec and every Python helper building a child PATH must never
+    emit an empty or relative PATH entry when os.environ['PATH'] is '' or '.'."""
+    import _safe_exec
+    import forensics_core
+    import refresh_controller
+    import scan_dast
+
+    for bad in ("", ".", ".:relative"):
+        monkeypatch.setenv("PATH", bad)
+        assert _safe_exec.resolve_tool("sh", path_env=bad) is None
+        safe_p = _safe_exec.safe_child_path(path_env=bad)
+        assert safe_p and all(os.path.isabs(e) for e in safe_p.split(os.pathsep))
+
+        git_env = forensics_core._hardened_git_env()
+        assert git_env["PATH"] and all(os.path.isabs(e) for e in git_env["PATH"].split(os.pathsep))
+
+        rc_env = refresh_controller._sanitized_env()
+        assert rc_env["PATH"] and all(os.path.isabs(e) for e in rc_env["PATH"].split(os.pathsep))
+
+        dast_env = scan_dast.build_safe_env()
+        assert dast_env["PATH"] and all(os.path.isabs(e) for e in dast_env["PATH"].split(os.pathsep))
