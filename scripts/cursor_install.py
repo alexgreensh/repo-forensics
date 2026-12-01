@@ -71,6 +71,7 @@ MANIFEST_FILES = (
     # while the manifest claims it must DENY, not silently degrade to approve.
     "skills/repo-forensics/scripts/cursor_pre_scan.py",
     "skills/repo-forensics/scripts/pre_scan.py",
+    "skills/repo-forensics/scripts/pre_scan_extras.py",
     "skills/repo-forensics/scripts/auto_scan.py",
     "skills/repo-forensics/scripts/session_scan.py",
     "skills/repo-forensics/scripts/hook_adapter.py",

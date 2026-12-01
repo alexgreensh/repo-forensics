@@ -26,6 +26,10 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
+try:
+    import pre_scan_extras  # noqa: E402  (leaf module, stdlib-only)
+except ImportError:
+    pre_scan_extras = None
 
 # --- Install/Clone Pattern Detection ---
 
@@ -49,7 +53,7 @@ class _PmPattern:
         words = list(re.finditer(r'\S+', command))
         starts = {word.start(): i for i, word in enumerate(words)}
         valid = [None] * (len(words) + 2)
-        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run)\b')
+        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run|dlx|exec|x|create|init)\b')
         for i in range(len(words) - 1, -1, -1):
             if not i % 16:
                 _ps_check_work()
@@ -113,10 +117,8 @@ INSTALL_PATTERNS = [
     (_PmPattern('pnpm', r'install|i|add|update'), 'pnpm_install'),
     # bun install/add/update
     (_PmPattern('bun', r'install|i|add|update'), 'bun_install'),
-    # npm install (with package names)
-    (re.compile(r'npm\s+(?:install|i)\s+(.+)'), 'npm_install'),
-    # npm update (missed update commands)
-    (re.compile(r'npm\s+update\s+(.+)'), 'npm_install'),
+    # npm install / add / update (flag-prefixed forms like `npm --prefix d install x`)
+    (_PmPattern('npm', r'install|i|add|update'), 'npm_install'),
     # Bare lockfile installs (no package args) — scan CWD like uv_sync/git_pull.
     # MUST come after the with-args npm/pnpm/bun entries above so
     # 'pnpm install express' still classifies as pnpm_install. Anchored to
@@ -153,7 +155,7 @@ INSTALL_PATTERNS = [
     # claude plugins install/update/add (CLI variants: `claude plugins install`,
     # `claude plugins:install`, `claude /plugins install`, `claude plugins enable`)
     (re.compile(r'claude\s+/?plugins[:\s]+(?:install|update|add|enable)\s+(.+)'), 'claude_plugin_install'),
-]
+] + (pre_scan_extras.extra_install_patterns(_PmPattern) if pre_scan_extras else [])
 
 
 _DOWNLOADERS = r'(?:curl|wget|aria2c|http|Invoke-WebRequest)'
@@ -2471,6 +2473,8 @@ def _detect_install_command(command):
 
 def extract_package_names(pattern_type, match):
     """Extract package names from install command match."""
+    if pattern_type in ('npm_runner', 'pypi_runner') and pre_scan_extras:
+        return pre_scan_extras.extract_runner_packages(pattern_type, match)
     if pattern_type in ('pip_install', 'npm_install', 'yarn_add', 'gem_install',
                         'cargo_install', 'go_install', 'brew_install', 'openclaw_install',
                         'claude_plugin_install', 'uv_install', 'bun_install', 'pnpm_install',

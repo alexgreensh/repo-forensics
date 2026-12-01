@@ -103,6 +103,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
+import pre_scan_extras
 
 SCANNER_NAME = "git_config"
 
@@ -372,9 +373,16 @@ def _url_host(url):
 
 
 def _classify_entry(section, sub, key, value, root, repo_root):
-    """Verdict for ONE config entry: None when inert, else dict with reason
-    and optional severity/rule_id/category. root=True applies own-config
-    leniency; shipped configs get none."""
+    """The verdict for ONE config entry: None when inert, otherwise a dict
+    with `reason` and optionally `severity` / `rule_id` / `category`
+    overrides (the defaults are set by the caller's surface).
+
+    Command-executing keys are subsection-aware: `diff.<driver>.textconv`,
+    `merge.<driver>.driver`, `remote.<name>.uploadpack`, `pager.<command>`,
+    `mergetool.<tool>.cmd`. `root` applies the scanned checkout's own-config
+    leniency, so tools developers legitimately install (an editor, a
+    document converter, a merge tool) stay quiet unless the value is a shell
+    one-liner or an attacker-placeable path; shipped configs get none."""
     if section == "core" and key == "fsmonitor":
         if value.lower() not in _FSMONITOR_INERT:
             return {"reason": "git executes the fsmonitor hook on working-tree queries"}
@@ -480,8 +488,11 @@ def _classify_entry(section, sub, key, value, root, repo_root):
                 "http.sslVerify = false disables TLS certificate "
                 "verification for HTTP(S) git operations",
                 "medium" if root else "high")
-    from pre_scan_extras import classify_extra_git_config_entry
-    return classify_extra_git_config_entry(section, sub, key, value, root=root)
+    else:
+        verdict, reason = pre_scan_extras.classify_git_config_key(section, sub, key, value)
+        if verdict:
+            return {"reason": reason}
+    return None
 
 
 def armed_config_entries(config_text, root=False, repo_root=None):

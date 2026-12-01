@@ -331,6 +331,7 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
     # emit a verdict itself), so it is in the trust base.
     trust_base = [
         ("scripts/pre_scan.py", os.path.join(skill_dir, "scripts", "pre_scan.py")),
+        ("scripts/pre_scan_extras.py", os.path.join(skill_dir, "scripts", "pre_scan_extras.py")),
         ("scripts/hook_adapter.py", os.path.join(skill_dir, "scripts", "hook_adapter.py")),
         ("scripts/ioc_manager.py", os.path.join(skill_dir, "scripts", "ioc_manager.py")),
         ("scripts/forensics_core.py", os.path.join(skill_dir, "scripts", "forensics_core.py")),

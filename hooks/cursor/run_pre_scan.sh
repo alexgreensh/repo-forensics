@@ -226,6 +226,7 @@ _critical_file_tampered() {
     local -a keys=() abses=()
     for pair in \
         "scripts/pre_scan.py|$sd/scripts/pre_scan.py" \
+        "scripts/pre_scan_extras.py|$sd/scripts/pre_scan_extras.py" \
         "scripts/hook_adapter.py|$sd/scripts/hook_adapter.py" \
         "scripts/ioc_manager.py|$sd/scripts/ioc_manager.py" \
         "scripts/forensics_core.py|$sd/scripts/forensics_core.py" \

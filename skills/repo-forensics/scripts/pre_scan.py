@@ -49,7 +49,10 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
-import pre_scan_extras  # noqa: E402  (leaf module, stdlib-only)
+try:
+    import pre_scan_extras  # noqa: E402  (leaf module, stdlib-only)
+except ImportError:
+    pre_scan_extras = None
 
 # --- Pattern Detection ---
 # Duplicated from auto_scan.py so pre_scan.py stays standalone (<10ms, no subprocess).
@@ -75,7 +78,7 @@ class _PmPattern:
         words = list(re.finditer(r'\S+', command))
         starts = {word.start(): i for i, word in enumerate(words)}
         valid = [None] * (len(words) + 2)
-        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run|dlx)\b')
+        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run|dlx|exec|x|create|init)\b')
         for i in range(len(words) - 1, -1, -1):
             if not i % 16:
                 _ps_check_work()
@@ -140,7 +143,7 @@ INSTALL_PATTERNS = [
     # laravel-lang 2026-05), so this gate matters exactly like npm's.
     (_COMPOSER_INSTALL_RE, 'composer_install'),
     (_COMPOSER_CREATE_PROJECT_RE, 'composer_install'),
-] + pre_scan_extras.extra_install_patterns(_PmPattern)
+] + (pre_scan_extras.extra_install_patterns(_PmPattern) if pre_scan_extras else [])
 
 _DOWNLOADERS = r'(?:curl|wget|aria2c|http|Invoke-WebRequest)'
 _SHELLS = r'(?:sudo\s+)?(?:/[\w/.-]*/)?(?:bash|zsh|dash|ksh|csh|tcsh|fish|pwsh|sh)(?!\w)'
@@ -582,8 +585,11 @@ def _ps_tokens(command, dialect='shell'):
     are inspected only at their execution sites. Remove PowerShell backtick
     escapes from names and join escaped line continuations. Comments are inert.
     """
-    tokens = _PsTokens(); tokens.eq_glued = {}
-    nesting = fragments = 0; last_end = -1; parts = []
+    tokens = _PsTokens()
+    tokens.eq_glued = {}
+    nesting = fragments = 0
+    last_end = -1
+    parts = []
     def finish_word():
         if parts:
             tokens[-1] = tokens[-1][0], ''.join(parts)
@@ -641,9 +647,11 @@ def _ps_tokens(command, dialect='shell'):
             if end == i + 1:
                 i = end + 1
                 continue
-            sub = _ps_tokens(command[i + 1:end], dialect); tokens.append(('symbol', '('))
+            sub = _ps_tokens(command[i + 1:end], dialect)
+            tokens.append(('symbol', '('))
             tokens.eq_glued.update({len(tokens) + k: v for k, v in sub.eq_glued.items()})
-            tokens.extend(sub); tokens.append(('symbol', ')'))
+            tokens.extend(sub)
+            tokens.append(('symbol', ')'))
             i = end + 1
         elif c in "'\"":
             quote, value = c, []
@@ -2440,14 +2448,16 @@ def _detect_install_command(command):
     if (has_pipe_to_shell(command) and has_pipe_to_shell(executable)
             and not is_inert_quote_carrier(executable)):
         return 'pipe_to_shell', None
+    if pre_scan_extras is None:
+        return 'git_exec_config', '[repo-forensics] BLOCKED: pre_scan_extras.py is missing; cannot verify command safely.'
     try:
         if detects_powershell_execution(executable, heredocs_masked=True):
             return 'pipe_to_shell', None
-        git_block = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
+        git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
     except _PsInspectionLimit as limit:
         return 'inspection_limit', str(limit)
-    if git_block:
-        return 'git_exec_config', git_block
+    if git_hit:
+        return ('git_exec_config' if git_hit[0] == 'deny' else 'git_exec_config_ask'), git_hit[1]
     for pattern, ptype in INSTALL_PATTERNS:
         m = pattern.search(executable)
         if m:
@@ -2457,21 +2467,7 @@ def _detect_install_command(command):
 
 def extract_package_names(pattern_type, match):
     """Extract package names from install command match."""
-    if not match:
-        return []
-    if pattern_type in ('npm_runner', 'pypi_runner'):
-        return pre_scan_extras.extract_runner_packages(pattern_type, match)
-    if pattern_type not in ('pip_install', 'npm_install', 'yarn_add', 'gem_install', 'cargo_install', 'go_install', 'brew_install', 'openclaw_install', 'uv_install', 'bun_install', 'pnpm_install', 'composer_install'):
-        return []
-    cleaned = INSTALL_FLAGS.sub('', match.group(1)).strip()
-    # Shell quotes do not reach the package manager: `npm i "pkg@1.0.0"` and
-    # `composer require 'vendor/pkg:1.0'` install the unquoted token.
-    names = [n for n in (n.strip().strip('\'"') for n in cleaned.split()) if n and not n.startswith('-')]
-    if pattern_type in ('pip_install', 'uv_install'):
-        names = [re.split(r'[>=<!\[\];@]', n)[0] for n in names]
-    if pattern_type == 'composer_install':
-        names = _normalize_composer_tokens(names, create_project=match.re is _COMPOSER_CREATE_PROJECT_RE.re)
-    return names
+    return pre_scan_extras.extract_package_names(pattern_type, match, INSTALL_FLAGS, _normalize_composer_tokens, _COMPOSER_CREATE_PROJECT_RE.re) if (match and pre_scan_extras) else []
 
 
 # npm-family installers pin versions as `name@version`, which the pip/uv strip
@@ -2938,6 +2934,8 @@ def _decide(command):
         return hook_adapter.DENY, '[repo-forensics] BLOCKED: ' + match + '; command could not be fully inspected.'
     if pattern_type == 'git_exec_config':
         return hook_adapter.DENY, match
+    if pattern_type == 'git_exec_config_ask':
+        return hook_adapter.ASK, match
     # Pipe-to-shell: instant block
     if pattern_type == 'pipe_to_shell':
         if has_pipe_to_shell(command) and not is_inert_quote_carrier(command):
