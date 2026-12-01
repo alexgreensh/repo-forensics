@@ -103,10 +103,14 @@ def pypi_pin_tail(pattern_type, match, default_tail_fn):
 # Confirmed in git 2.54.0 docs (git-config, git-send-email, git-interpret-trailers, git-archive).
 GIT_ALWAYS_DENY_EXACT = frozenset({('core', 'gitproxy'), ('core', 'alternaterefscommand'), ('uploadpack', 'packobjectshook'), ('init', 'templatedir'), ('sendemail', 'sendmailcmd'), ('sendemail', 'tocmd'), ('imap', 'tunnel'), ('instaweb', 'httpd'), ('interactive', 'difffilter'), ('gpg', 'defaultkeycommand'), ('include', 'path')})
 GIT_ALWAYS_DENY_SUB = frozenset({('gpg', 'defaultkeycommand'), ('includeif', 'path'), ('diff', 'textconv'), ('diff', 'command'), ('merge', 'driver'), ('difftool', 'cmd'), ('difftool', 'path'), ('mergetool', 'cmd'), ('mergetool', 'path'), ('browser', 'cmd'), ('browser', 'path'), ('man', 'cmd'), ('man', 'path'), ('remote', 'uploadpack'), ('remote', 'receivepack'), ('remote', 'vcs'), ('trailer', 'cmd'), ('trailer', 'command'), ('tar', 'command'), ('guitool', 'cmd')})
-_VJ_KEYS = {('core', 'hookspath'): 'hookspath', ('core', 'sshcommand'): 'ssh', ('core', 'pager'): 'pager', ('core', 'editor'): 'editor', ('sequence', 'editor'): 'editor', ('core', 'askpass'): 'askpass', ('diff', 'external'): 'external_diff', ('gpg', 'program'): 'gpg'}
+_VJ_KEYS = {('core', 'hookspath'): 'hookspath', ('core', 'sshcommand'): 'ssh', ('core', 'pager'): 'pager', ('core', 'editor'): 'editor', ('sequence', 'editor'): 'seq_editor', ('core', 'askpass'): 'askpass', ('diff', 'external'): 'external_diff', ('gpg', 'program'): 'gpg'}
 _HARD_META_RE = re.compile(r'[;&`\n\r\x00<>()]|\$\(')
 _PLAIN_FLAG_RE = re.compile(r'^--?[+-]?[A-Za-z0-9][A-Za-z0-9_-]*(?:=[A-Za-z0-9._,:+-]*)?$')
-_DL_OR_DEC_RUN_RE = re.compile(r'(?:(?:curl|wget|aria2c|Invoke-WebRequest)\b[^|]*\|[^|]*(?:sh|bash|zsh|dash|python|perl|iex)\b|base64\s+(?:-d|--decode)\s*\|[^|]*(?:sh|bash|zsh|dash|python|perl|iex)\b)', re.I)
+_SAFE_SEQ_SED_RE = re.compile(r"^sed\s+-i(?:\s+''|\s+\"\"|\.\w+)?\s+(?:-e\s+)?\d*s/[A-Za-z0-9._ -]+/[A-Za-z0-9._ -]*/[gp0-9]*$")
+_BARE_PROG_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]*$')
+_DENY_INTERP_RE = re.compile(r'^(?:python|ruby|perl|php|lua|node|bash|zsh|ksh|pwsh)[0-9.]*$')
+_SCRIPT_EXTS = ('.sh', '.bash', '.zsh', '.ksh', '.dash', '.csh', '.fish', '.py', '.pyw', '.rb', '.pl', '.pm', '.php', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.psm1', '.bat', '.cmd', '.vbs', '.hta', '.awk', '.lua', '.tcl')
+_DENY_PROGS = frozenset({'sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish', 'ash', 'busybox', 'pwsh', 'powershell', 'cmd', 'wsl', 'python', 'python2', 'python3', 'py', 'perl', 'ruby', 'node', 'nodejs', 'deno', 'bun', 'php', 'lua', 'awk', 'gawk', 'mawk', 'nawk', 'tclsh', 'wish', 'rscript', 'julia', 'osascript', 'cscript', 'wscript', 'mshta', 'rundll32', 'regsvr32', 'java', 'javaw', 'groovy', 'elixir', 'erl', 'guile', 'expect', 'sed', 'env', 'sudo', 'doas', 'su', 'exec', 'eval', 'command', 'builtin', 'nohup', 'timeout', 'gtimeout', 'xargs', 'stdbuf', 'nice', 'ionice', 'chrt', 'taskset', 'setsid', 'strace', 'ltrace', 'time', 'watch', 'script', 'xcrun', 'arch', 'caffeinate', 'coproc', 'curl', 'wget', 'aria2c', 'nc', 'ncat', 'netcat', 'socat', 'telnet', 'ftp', 'sftp', 'scp', 'rsync', 'base64', 'openssl', 'xxd'})
 _TRUSTED_DIRS = frozenset({'/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin', 'c:/windows/system32/openssh', '/c/windows/system32/openssh'})
 _FSMONITOR_INERT = frozenset({'', 'false', 'no', 'off', '0', 'true', 'yes', 'on', '1'})
 _HOOKSPATH_INERT = frozenset({'', '/dev/null', 'nul', 'null'})
@@ -123,15 +127,15 @@ _FILTER_LFS_RE = re.compile(r'^git-lfs(?:\.exe)?(?:\s+(?:clean|smudge|filter-pro
 
 def _trusted_prog(tok, allowed):
     norm = tok.strip('\'"').replace('\\', '/')
-    if '/' not in norm:
-        return norm.lower() in allowed
-    parent, base = norm.rsplit('/', 1)
-    return base.lower() in allowed and parent.lower() in _TRUSTED_DIRS
+    return (norm.lower() in allowed) if '/' not in norm else (norm.rsplit('/', 1)[1].lower() in allowed and norm.rsplit('/', 1)[0].lower() in _TRUSTED_DIRS)
 
 def _is_quiet_value(kind, v):
     v_low = v.lower()
     if kind == 'hookspath':
         return v_low in _HOOKSPATH_INERT
+    if kind == 'seq_editor' and _SAFE_SEQ_SED_RE.match(v):
+        return True
+    kind = 'editor' if kind == 'seq_editor' else kind
     if _HARD_META_RE.search(v):
         return False
     if not v or (kind in ('editor', 'pager', 'askpass') and v_low in _INERT_BOOL):
@@ -160,6 +164,13 @@ def _is_quiet_value(kind, v):
                         return False
     return bool(segs)
 
+def _is_ask_value(kind, v):
+    if kind == 'hookspath':
+        return v.rstrip('/\\') == '.husky'
+    low = v.lower()
+    stem = low[:-4] if low.endswith('.exe') else low
+    return bool(_BARE_PROG_RE.match(v)) and not low.endswith(_SCRIPT_EXTS) and stem not in _DENY_PROGS and not _DENY_INTERP_RE.match(stem)
+
 def classify_git_config_key(section, sub, key, value, from_env=False):
     """Single source of truth for exec-capable git config keys -> (None|'ask'|'deny', reason)."""
     sec, sub_l, key_l = section.lower(), (sub or '').lower(), key.lower()
@@ -184,7 +195,7 @@ def classify_git_config_key(section, sub, key, value, from_env=False):
     vj = _VJ_KEYS.get((sec, key_l)) or ('pager' if sec == 'pager' and not sub_l else None)
     if vj is None or (not from_env and _is_quiet_value(vj, v)):
         return None, ''
-    return ('deny' if _DL_OR_DEC_RUN_RE.search(v) else 'ask'), f'git executes {full}'
+    return ('ask' if (not from_env and _is_ask_value(vj, v)) else 'deny'), f'git executes {full}'
 
 def _classify_raw(raw_key, value, from_env=False):
     parts = raw_key.strip().split('.')
@@ -328,6 +339,9 @@ def _scan_git_tokens(command, ps, depth=0):
                     best = _merge(best, _check_env_keys((kl,), exported_env))
                 continue
             name = val.lower().replace('`', '').replace('\\', '/').rsplit('/', 1)[-1] if kind in ('word', 'string', 'double') else ''
+            if kind in ('word', 'double') and val.startswith('$'):
+                var = val[2:-1] if val.startswith('${') and val.endswith('}') else val[1:]
+                name = shell_vars[var.lower()].lower().replace('`', '').replace('\\', '/').rsplit('/', 1)[-1] if var.lower() in shell_vars else name
             if kind == 'word' and name == 'set':
                 for k in range(cur + 1, stmt_end):
                     allexport = True if tokens[k][1] in ('-a', 'allexport') else (False if tokens[k][1] == '+a' else allexport)
