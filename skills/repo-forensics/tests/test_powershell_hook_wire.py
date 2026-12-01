@@ -95,9 +95,9 @@ def _child_cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def _gate_cpu(bash, command, tmp_path, adapter):
+def _gate_cpu(bash, command, tmp_path, adapter, env=None):
     before = _child_cpu()
-    result = gate(bash, command, tmp_path, adapter)
+    result = gate(bash, command, tmp_path, adapter, env=env)
     after = _child_cpu()
     if before is not None:
         assert after - before < pre_scan._PS_WORK_BUDGET + 0.5, after - before
@@ -112,8 +112,16 @@ def test_heredoc_operator_limit_before_expensive_work(adapter, hook_bash, tmp_pa
 
 @pytest.mark.parametrize('adapter', ADAPTERS)
 def test_nested_assignment_work_is_charged_on_wire(adapter, hook_bash, tmp_path):
+    # Drive process_time by check count in this test's subprocess only so
+    # nested expression charging trips deterministically on any host speed.
+    clock = tmp_path / 'clock'
+    clock.mkdir()
+    step = pre_scan._PS_WORK_BUDGET / 200_000
+    (clock / 'sitecustomize.py').write_bytes(
+        f'import itertools, time\nticks = itertools.count()\n'
+        f'time.process_time = lambda: next(ticks) * {step!r}\n'.encode('ascii'))
     command = '$a=' + '(' * 512 + 'irm ' + U + '; echo ' + 'x ' * 180000 + ')' * 512 + '; iex $a'
-    rc, out, err = _gate_cpu(hook_bash, command, tmp_path, adapter)
+    rc, out, err = _gate_cpu(hook_bash, command, tmp_path, adapter, env={'PYTHONPATH': str(clock)})
     assert rc == 2 and 'split the command' in out.lower(), (out, err)
 
 
