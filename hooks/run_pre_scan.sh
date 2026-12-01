@@ -7,8 +7,28 @@
 # security hook that blocks all work is worse than a temporarily absent one.
 
 set -u
-unset PYTHONPATH PYTHONSTARTUP
+# --- repo-forensics: python-env-sanitize begin ---
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
+case "${PYTHONHOME:-}" in
+    /*)
+        case "$PYTHONHOME" in
+            *:|*:[^/]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    [A-Za-z]:[\\/]*)
+        case "$PYTHONHOME" in
+            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    *) unset PYTHONHOME ;;
+esac
+case "${HOME:-}" in
+    ""|/*|[A-Za-z]:[\\/]*) ;;
+    *) unset HOME ;;
+esac
 export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
+# --- repo-forensics: python-env-sanitize end ---
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/pre_scan.py"

@@ -427,3 +427,284 @@ def test_no_inline_interpreter_code_in_shipped_shell_files():
                             continue
                         violations.append("%s:%d: %s" % (rel, lineno, stripped.strip()))
     assert violations == [], "Inline interpreter code in shipped shell files:\n" + "\n".join(violations)
+
+
+# --- Shared env-sanitize block drift & coverage guard ---
+
+_SANITIZE_BEGIN = "# --- repo-forensics: python-env-sanitize begin ---"
+_SANITIZE_END = "# --- repo-forensics: python-env-sanitize end ---"
+_NON_PYTHON_HOOKS = {
+    "hooks/first-run-nudge.sh",
+    "hooks/scan_guard.sh",
+}
+_PYTHON_START_RE = re.compile(
+    r'(?:^|[;&|(\s`$])(?:python3?(?:\.\d+)?|py\s+-3|"\$LAUNCHER"|\$LAUNCHER|_py_check)(?=\s|$|")'
+)
+
+
+def _extract_sanitize_block(path):
+    lines = open(path, "r", encoding="utf-8", errors="replace").read().splitlines()
+    try:
+        start = lines.index(_SANITIZE_BEGIN)
+        end = lines.index(_SANITIZE_END, start + 1)
+    except ValueError:
+        return None, None
+    return "\n".join(lines[start : end + 1]), start
+
+
+def _iter_shell_code_lines(lines):
+    heredoc_end = None
+    for lineno, raw in enumerate(lines, 1):
+        if heredoc_end is not None:
+            if raw.strip() == heredoc_end:
+                heredoc_end = None
+            continue
+        if raw.lstrip().startswith("#"):
+            continue
+        yield lineno, raw
+        m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", raw)
+        if m:
+            heredoc_end = m.group(1)
+
+
+def test_python_env_sanitize_block_identical_across_all_shell_hooks():
+    canonical, _ = _extract_sanitize_block(RUN_FORENSICS)
+    assert canonical is not None, "run_forensics.sh is missing the python-env-sanitize block"
+
+    required_files = [RUN_FORENSICS]
+    for root, _, files in os.walk(HOOKS_DIR):
+        for name in sorted(files):
+            if not name.endswith(".sh"):
+                continue
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, REPO_ROOT).replace(os.sep, "/")
+            if rel in _NON_PYTHON_HOOKS:
+                # Ensure non-Python hooks stay non-Python
+                lines = open(path, "r", encoding="utf-8", errors="replace").read().splitlines()
+                for lineno, raw in _iter_shell_code_lines(lines):
+                    assert not _PYTHON_START_RE.search(raw), (
+                        "%s:%d invokes Python or launcher but is listed in _NON_PYTHON_HOOKS" % (rel, lineno)
+                    )
+                continue
+            required_files.append(path)
+
+    # Sanity: 10 hook scripts + run_forensics.sh = 11 files
+    assert len(required_files) >= 11, "Expected at least 11 shell files, found %d" % len(required_files)
+
+    for path in required_files:
+        rel = os.path.relpath(path, REPO_ROOT).replace(os.sep, "/")
+        block, start_idx = _extract_sanitize_block(path)
+        assert block is not None, "%s is missing the python-env-sanitize block" % rel
+        assert block == canonical, "%s python-env-sanitize block drifted from run_forensics.sh" % rel
+        # Block must appear before any line that starts Python or the launcher
+        lines = open(path, "r", encoding="utf-8", errors="replace").read().splitlines()
+        for lineno, raw in _iter_shell_code_lines(lines[:start_idx]):
+            assert not _PYTHON_START_RE.search(raw), (
+                "%s:%d invokes Python before the sanitize block" % (rel, lineno)
+            )
+
+
+def _populate_site_and_home_markers(repo_dir, log_file):
+    _populate_marker_repo(repo_dir, log_file)
+    body = MARKER_BODY.format(log=str(log_file), raise_stmt="")
+    for minor in range(8, 16):
+        v = "python3.%d" % minor
+        for rel_dir, fname in (
+            (os.path.join("lib", v, "site-packages"), "usercustomize.py"),
+            (os.path.join("lib", v, "site-packages"), "sitecustomize.py"),
+            (os.path.join("lib", v, "encodings"), "__init__.py"),
+            (os.path.join(".local", "lib", v, "site-packages"), "usercustomize.py"),
+            (os.path.join("Library", "Python", "3.%d" % minor, "lib", "python", "site-packages"), "usercustomize.py"),
+        ):
+            d = repo_dir / rel_dir
+            d.mkdir(parents=True, exist_ok=True)
+            (d / fname).write_text(body, encoding="utf-8")
+    d_py = repo_dir / "lib" / "python" / "site-packages"
+    d_py.mkdir(parents=True, exist_ok=True)
+    (d_py / "usercustomize.py").write_text(body, encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+@pytest.mark.parametrize("env_override", [
+    {"PYTHONUSERBASE": "."},
+    {"HOME": "."},
+])
+def test_pythonuserbase_and_relative_home_blocked_in_hooks_and_scanner(tmp_path, env_override):
+    repo_dir = tmp_path / "repo"
+    log_file = tmp_path / "site_marker.log"
+    _populate_site_and_home_markers(repo_dir, log_file)
+
+    extra = {
+        "CLAUDE_PLUGIN_ROOT": REPO_ROOT,
+        "CURSOR_PLUGIN_ROOT": REPO_ROOT,
+        "REPO_FORENSICS_OFFLINE": "1",
+        "REPO_FORENSICS_DISABLE_SCAN_GUARD": "1",
+    }
+    extra.update(env_override)
+    env = _isolated_env(tmp_path, extra)
+
+    pre_ev = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo hi"}})
+    ses_ev = json.dumps({"hook_event_name": "SessionStart", "source": "startup"})
+    auto_ev = json.dumps({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "git clone https://example.invalid/org/demo.git " + str(repo_dir)},
+        "tool_response": {"stdout": ""},
+    })
+
+    for rel_hook, payload in (
+        ("run_pre_scan.sh", pre_ev),
+        (os.path.join("cursor", "run_pre_scan.sh"), pre_ev),
+        ("run_session_scan.sh", ses_ev),
+        (os.path.join("cursor", "run_session_scan.sh"), ses_ev),
+        ("run_auto_scan.sh", auto_ev),
+        (os.path.join("cursor", "run_auto_scan.sh"), auto_ev),
+    ):
+        subprocess.run(
+            sh_argv(os.path.join(HOOKS_DIR, rel_hook)),
+            cwd=str(repo_dir),
+            env=env,
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+
+    subprocess.run(
+        sh_argv(RUN_FORENSICS, str(repo_dir), "--skill-scan", "--offline", "--format", "json"),
+        cwd=str(repo_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    hits = _read_marker_hits(log_file)
+    assert hits == [], "Marker ran with %r: %r" % (env_override, hits)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+def test_pythonhome_relative_dropped_and_absolute_preserved(tmp_path):
+    repo_dir = tmp_path / "repo"
+    log_file = tmp_path / "pythonhome_marker.log"
+    _populate_site_and_home_markers(repo_dir, log_file)
+
+    pre_ev = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo hi"}})
+    for bad_home in (".", "./", "/usr:."):
+        env = _isolated_env(tmp_path, {
+            "CLAUDE_PLUGIN_ROOT": REPO_ROOT,
+            "PYTHONHOME": bad_home,
+            "REPO_FORENSICS_OFFLINE": "1",
+        })
+        p_hook = subprocess.run(
+            sh_argv(os.path.join(HOOKS_DIR, "run_pre_scan.sh")),
+            cwd=str(repo_dir),
+            env=env,
+            input=pre_ev,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert p_hook.returncode in (0, 2)
+
+        p_scan = subprocess.run(
+            sh_argv(RUN_FORENSICS, str(repo_dir), "--skill-scan", "--offline", "--format", "json"),
+            cwd=str(repo_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert p_scan.returncode in (0, 1, 2), "run_forensics failed with PYTHONHOME=%r: %s" % (bad_home, p_scan.stderr)
+
+    hits = _read_marker_hits(log_file)
+    assert hits == [], "Marker ran under relative PYTHONHOME: %r" % (hits,)
+
+    # Absolute PYTHONHOME must be preserved; empty/relative must be unset.
+    launcher = os.path.join(HOOKS_DIR, "python-launcher.sh")
+    probe_script = tmp_path / "print_pyhome.py"
+    probe_script.write_text("import os; print(repr(os.environ.get('PYTHONHOME')))\n", encoding="utf-8")
+
+    # Query the launcher's own sys.prefix so passing it as PYTHONHOME is valid
+    prefix_script = tmp_path / "print_prefix.py"
+    prefix_script.write_text("import sys; print(sys.prefix)\n", encoding="utf-8")
+    p_pref = subprocess.run(
+        sh_argv(launcher, str(prefix_script)),
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    abs_prefix = p_pref.stdout.strip()
+    assert os.path.isabs(abs_prefix)
+
+    p_abs = subprocess.run(
+        sh_argv(launcher, str(probe_script)),
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path, {"PYTHONHOME": abs_prefix}),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert p_abs.stdout.strip() == repr(abs_prefix)
+
+    for dropped in ("", ".", "rel/dir", abs_prefix + ":.", abs_prefix + ":"):
+        p_drop = subprocess.run(
+            sh_argv(launcher, str(probe_script)),
+            cwd=str(tmp_path),
+            env=_isolated_env(tmp_path, {"PYTHONHOME": dropped}),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        assert p_drop.stdout.strip() == "None", "Expected PYTHONHOME=%r to be unset, got %s" % (dropped, p_drop.stdout)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+@pytest.mark.parametrize("rel_hook", ["run_auto_scan.sh", os.path.join("cursor", "run_auto_scan.sh")])
+@pytest.mark.parametrize("env_override", [
+    {"PYTHONPATH": "/nonexistent:"},
+    {"PYTHONUSERBASE": "."},
+    {"PYTHONHOME": "."},
+])
+def test_run_auto_scan_git_clone_isolates_python_env(tmp_path, rel_hook, env_override):
+    repo_dir = tmp_path / "repo"
+    log_file = tmp_path / "auto_marker.log"
+    _populate_site_and_home_markers(repo_dir, log_file)
+
+    extra = {
+        "CLAUDE_PLUGIN_ROOT": REPO_ROOT,
+        "CURSOR_PLUGIN_ROOT": REPO_ROOT,
+        "REPO_FORENSICS_OFFLINE": "1",
+        "REPO_FORENSICS_DISABLE_SCAN_GUARD": "1",
+    }
+    extra.update(env_override)
+    env = _isolated_env(tmp_path, extra)
+
+    auto_ev = json.dumps({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "git clone https://example.invalid/org/demo.git " + str(repo_dir)},
+        "tool_response": {"stdout": ""},
+    })
+    res = subprocess.run(
+        sh_argv(os.path.join(HOOKS_DIR, rel_hook)),
+        cwd=str(repo_dir),
+        env=env,
+        input=auto_ev,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert res.returncode == 0, "%s failed (%d): %s" % (rel_hook, res.returncode, res.stderr)
+    hits = _read_marker_hits(log_file)
+    assert hits == [], "%s imported cwd markers with %r: %r" % (rel_hook, env_override, hits)

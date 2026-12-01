@@ -6,10 +6,28 @@
 
 set -euo pipefail
 
-# Isolate Python from caller-supplied import paths before any interpreter starts.
-# Scanners use only the standard library and their own scripts/ directory.
-unset PYTHONPATH PYTHONSTARTUP
+# --- repo-forensics: python-env-sanitize begin ---
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
+case "${PYTHONHOME:-}" in
+    /*)
+        case "$PYTHONHOME" in
+            *:|*:[^/]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    [A-Za-z]:[\\/]*)
+        case "$PYTHONHOME" in
+            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    *) unset PYTHONHOME ;;
+esac
+case "${HOME:-}" in
+    ""|/*|[A-Za-z]:[\\/]*) ;;
+    *) unset HOME ;;
+esac
 export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
+# --- repo-forensics: python-env-sanitize end ---
 
 # Drop empty, "." and relative PATH entries so cwd binaries cannot win lookups,
 # then append trusted system roots as a floor for stripped/non-FHS environments.
@@ -241,7 +259,7 @@ fi
 
 # Resolve script directory and any relative path env vars before leaving cwd.
 SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
-for _rf_env_var in TMPDIR HOME XDG_CACHE_HOME XDG_CONFIG_HOME; do
+for _rf_env_var in TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME; do
     eval "_rf_env_val=\${$_rf_env_var:-}"
     case "$_rf_env_val" in
         ""|/*) ;;
