@@ -29,6 +29,29 @@ BASE64_PATTERN = re.compile(r'[A-Za-z0-9+/]{50,}={0,2}')
 HEX_PATTERN = re.compile(r'(?:0x)?[a-fA-F0-9]{64,}')
 _SHA256SUM_LINE = re.compile(r'[a-fA-F0-9]{64} [ *]\S.*')
 _SHA256SUM_NAMES = {'checksums.sha256', 'sha256sums'}
+_BINARY_LITERAL = re.compile(r'^0[bB][01]+$')
+_JSON_CHECKSUM_NAMES = re.compile(r'(?i)(?:checksums?|sha256sums?|hashes?|digests?|manifest)\.json$')
+
+
+def _is_repeated_hex_run(text):
+    """Single repeated hex digit (e.g. zero padding) is not an encoded payload."""
+    digits = text[2:] if text.lower().startswith('0x') else text
+    return len(set(digits.lower())) <= 1
+
+
+def _is_json_checksum_manifest_hash(rel_path, stripped, match):
+    """64-hex digest in a JSON checksum manifest that decodes to non-printable bytes."""
+    if not _JSON_CHECKSUM_NAMES.search(os.path.basename(rel_path)):
+        return False
+    text = match.group(0)
+    if len(text) != 64:
+        return False
+    start, end = match.start(), match.end()
+    if start == 0 or end >= len(stripped):
+        return False
+    if stripped[start - 1] != '"' or stripped[end] != '"':
+        return False
+    return _looks_random_digest(text)
 
 
 # A long run of letters and slashes is often a file path, which the base64
@@ -274,11 +297,14 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
             # Check for long hex strings (display finding; decode routing is the
             # once-per-file detect_encoded_blobs pass above).
             for m in HEX_PATTERN.finditer(stripped):
-                if (_is_sha256_manifest_hash(rel_path, stripped, m)
+                matched = m.group(0)
+                if (_BINARY_LITERAL.fullmatch(matched)
+                        or _is_repeated_hex_run(matched)
+                        or _is_sha256_manifest_hash(rel_path, stripped, m)
+                        or _is_json_checksum_manifest_hash(rel_path, stripped, m)
                         or _is_pinned_digest(stripped, m)
                         or _is_lockfile_integrity(basename, stripped, m, True)):
                     continue
-                matched = m.group(0)
                 hex_finding = core.Finding(
                     scanner=SCANNER_NAME, severity="high",
                     title="Long Hex String",

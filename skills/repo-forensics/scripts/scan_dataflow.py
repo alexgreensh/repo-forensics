@@ -52,8 +52,8 @@ PYTHON_SINKS = [
     re.compile(r'subprocess\.(run|call|Popen|check_output)\s*\(', re.IGNORECASE),
     re.compile(r'os\.system\s*\(', re.IGNORECASE),
     re.compile(r'os\.popen\s*\(', re.IGNORECASE),
-    re.compile(r'eval\s*\(', re.IGNORECASE),
-    re.compile(r'exec\s*\(', re.IGNORECASE),
+    re.compile(r'\beval\s*\('),
+    re.compile(r'\bexec\s*\('),
     re.compile(r'__import__\s*\(', re.IGNORECASE),
 ]
 
@@ -63,12 +63,47 @@ JS_SINKS = [
     re.compile(r'XMLHttpRequest', re.IGNORECASE),
     re.compile(r'require\s*\(["\']child_process["\']\)', re.IGNORECASE),
     re.compile(r'child_process\.(exec|spawn|execSync)\s*\(', re.IGNORECASE),
-    re.compile(r'eval\s*\(', re.IGNORECASE),
+    re.compile(r'\beval\s*\('),
     re.compile(r'Function\s*\(', re.IGNORECASE),
     re.compile(r'new\s+WebSocket\s*\(', re.IGNORECASE),
 ]
 PYTHON_NETWORK_SINKS = frozenset(PYTHON_SINKS[:5])
+PYTHON_SUBPROCESS_SINK = PYTHON_SINKS[5]
 JS_NETWORK_SINKS = frozenset(JS_SINKS[:3] + JS_SINKS[-1:])
+
+_SUBSCRIPT_ASSIGN_RE = re.compile(r'^(\w+)\s*\[[^\]]+\]\s*=(?!=)\s*(.*)')
+_DICT_UPDATE_RE = re.compile(r'^(\w+)\.update\s*\((.*)\)')
+_ENV_MUTATION_EXTERNAL_RE = re.compile(
+    r'\b(?:open|urlopen|requests\.\w+|httpx\.\w+|urllib\.\w+)\s*\('
+)
+
+
+def _is_subprocess_env_kwarg_only(sink_text, tvar):
+    """True when tvar is only passed via env=<tvar> to subprocess.* and nowhere else."""
+    try:
+        expr = ast.parse(sink_text.strip(), mode='eval').body
+        if isinstance(expr, ast.Call):
+            env_nodes = [kw.value for kw in expr.keywords if kw.arg == 'env']
+            if not env_nodes:
+                return False
+            other_nodes = list(expr.args) + [
+                kw.value for kw in expr.keywords if kw.arg != 'env'
+            ]
+            for node in other_nodes:
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Name) and sub.id == tvar:
+                        return False
+            return any(
+                isinstance(sub, ast.Name) and sub.id == tvar
+                for env_node in env_nodes for sub in ast.walk(env_node)
+            )
+    except (SyntaxError, ValueError):
+        pass
+    env_kw = re.compile(r'\benv\s*=\s*' + re.escape(tvar) + r'\b')
+    if not env_kw.search(sink_text):
+        return False
+    stripped = env_kw.sub('', sink_text)
+    return re.search(r'\b' + re.escape(tvar) + r'\b', stripped) is None
 
 # === Assignment tracking ===
 ASSIGN_PATTERN = re.compile(r'(?:(?:const|let|var)\s+)?(\w+)\s*=(?!=)\s*(.*)')
@@ -214,12 +249,30 @@ def analyze_file(file_path, rel_path):
                             scope[1][var_name] = tainted_vars[var_name]
                             break
 
+        # Track mutations of an os.environ.copy() dict from non-copy tainted or external values.
+        if lang == 'python':
+            mut_m = _SUBSCRIPT_ASSIGN_RE.match(line_stripped) or _DICT_UPDATE_RE.match(line_stripped)
+            if mut_m:
+                mut_var, mut_rhs = mut_m.group(1), mut_m.group(2)
+                if mut_var in tainted_vars and tainted_vars[mut_var][1] == "os.environ.copy()":
+                    for tvar, (src_line, src_desc) in list(tainted_vars.items()):
+                        if src_desc != "os.environ.copy()" and re.search(r'\b' + re.escape(tvar) + r'\b', mut_rhs):
+                            tainted_vars[mut_var] = (src_line, src_desc)
+                            break
+                    else:
+                        if _ENV_MUTATION_EXTERNAL_RE.search(mut_rhs):
+                            tainted_vars[mut_var] = (line_no, "external input into env")
+
         # Check if any tainted variable reaches a sink
         sink_text = assign_m.group(2) if assign_m else line_stripped
         for sink_pat in sinks:
             if sink_pat.search(sink_text):
                 for tvar, (src_line, src_desc) in tainted_vars.items():
                     if re.search(r'\b' + re.escape(tvar) + r'\b', sink_text):
+                        if (sink_pat is PYTHON_SUBPROCESS_SINK
+                                and src_desc == "os.environ.copy()"
+                                and _is_subprocess_env_kwarg_only(sink_text, tvar)):
+                            continue
                         findings.append(core.Finding(
                             scanner=SCANNER_NAME,
                             severity="critical",
@@ -260,6 +313,87 @@ def build_import_graph(repo_path, ignore_patterns):
                 imports[rel_path].add(mod)
 
     return imports
+
+
+def _imported_names_used(content, lang, tmod):
+    """True when a name imported from tmod is actually used after the import."""
+    if lang == 'python':
+        try:
+            tree = ast.parse(content)
+            bound = []  # list of (import_lineno, name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        parts = alias.name.split('.')
+                        if parts[0] == tmod or parts[-1] == tmod:
+                            bound.append((node.lineno, alias.asname or parts[0]))
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ''
+                    parts = mod.split('.') if mod else []
+                    mod_matches = bool(parts) and (parts[0] == tmod or parts[-1] == tmod)
+                    for alias in node.names:
+                        if mod_matches:
+                            if alias.name == '*':
+                                return True
+                            bound.append((node.lineno, alias.asname or alias.name))
+                        elif alias.name == tmod:
+                            bound.append((node.lineno, alias.asname or alias.name))
+            if not bound:
+                return False
+            earliest = {}
+            for ln, name in bound:
+                if name not in earliest or ln < earliest[name]:
+                    earliest[name] = ln
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    imp_ln = earliest.get(node.id)
+                    if imp_ln is not None and node.lineno > imp_ln:
+                        return True
+            return False
+        except (SyntaxError, ValueError, RecursionError):
+            lines = content.split('\n')
+            for idx, line in enumerate(lines):
+                if re.search(r'\b(?:from|import)\s+[\w.]*\b' + re.escape(tmod) + r'\b', line):
+                    rest = '\n'.join(lines[idx + 1:])
+                    if re.search(r'\b' + re.escape(tmod) + r'\b', rest):
+                        return True
+            return False
+
+    if lang == 'javascript':
+        lines = content.split('\n')
+        for idx, line in enumerate(lines):
+            if tmod not in line:
+                continue
+            m = re.search(
+                r'(?:(?:const|let|var)\s+(\{[^}]+\}|\w+)\s*=\s*require\s*\(\s*["\'][^"\']*'
+                + re.escape(tmod) + r'(?:\.[jt]s)?["\']\s*\)'
+                r'|import\s+(?:\*\s+as\s+(\w+)|(\{[^}]+\})|(\w+))\s+from\s+["\'][^"\']*'
+                + re.escape(tmod) + r'(?:\.[jt]s)?["\'])',
+                line,
+            )
+            if not m:
+                continue
+            raw_bind = next((g for g in m.groups() if g), '')
+            names = []
+            if raw_bind.startswith('{'):
+                for part in raw_bind.strip('{}').split(','):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    if ' as ' in part:
+                        names.append(part.split(' as ')[-1].strip())
+                    elif ':' in part:
+                        names.append(part.split(':')[-1].strip())
+                    else:
+                        names.append(part)
+            elif raw_bind:
+                names.append(raw_bind.strip())
+            rest = '\n'.join(lines[idx + 1:])
+            for name in names:
+                if name and re.search(r'\b' + re.escape(name) + r'\b', rest):
+                    return True
+        return False
+    return False
 
 
 def main():
@@ -322,6 +456,9 @@ def main():
                         # Filter mega-lines to prevent O(n^2) regex backtracking
                         content = ''.join(core.clip_line(line) for line in f)
                 except (OSError, UnicodeDecodeError):
+                    continue
+
+                if not _imported_names_used(content, lang, tmod):
                     continue
 
                 content_lines = content.split('\n')

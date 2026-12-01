@@ -670,8 +670,12 @@ class ObfuscationVisitor(ast.NodeVisitor):
                 node.func.value.id == 'importlib'):
             _str_types = (ast.Constant,) + ((ast.Str,) if hasattr(ast, 'Str') else ())
             if node.args and not isinstance(node.args[0], _str_types):
+                import _ast_import_classify
+                sev = _ast_import_classify.import_module_severity(
+                    node, getattr(self, '_suspicious_import_names', frozenset())
+                )
                 self._add(
-                    severity="critical",
+                    severity=sev,
                     title="Dynamic Import: importlib.import_module(variable)",
                     description="importlib.import_module() with non-literal argument. Actual module unknown at analysis time.",
                     lineno=lineno,
@@ -939,7 +943,9 @@ def scan_file(file_path, rel_path, budget=None):
         return []
 
     source_lines = source.split('\n')
+    import _ast_import_classify
     visitor = ObfuscationVisitor(rel_path, source_lines, budget=budget)
+    visitor._suspicious_import_names = _ast_import_classify.collect_suspicious_names(tree)
     visitor.bind(tree)
     visitor.visit(tree)
     try:

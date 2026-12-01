@@ -963,7 +963,7 @@
     {
       "id": "ST-PE-005",
       "type": "regex",
-      "pattern": "(?i)(HKEY_|RegOpenKey|RegSetValue)",
+      "pattern": "(?i)\\b(HKEY_|RegOpenKey|RegSetValue|winreg\\.SetValue|winreg\\.CreateKey)",
       "title": "Windows registry modification",
       "severity": "high",
       "confidence": 0.7,
