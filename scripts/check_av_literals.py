@@ -19,7 +19,9 @@ Stdlib only, Python 3.8+.
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Iterable, List, NamedTuple, Optional, Pattern, Sequence, Tuple
@@ -79,7 +81,7 @@ def build_rules() -> Tuple[PatternRule, ...]:
             r"(?:",
             r"\bcom", r"svcs(?:\.dll)?[\s,]+Mini", r"Dump\b",
             r"|",
-            r"\bproc", r"dump(?:\.exe)?\s+-[a-zA-Z]+.*\bls", r"ass\.exe\b",
+            r"\bproc", r"dump(?:\.exe)?\s+-[a-zA-Z]+.{0,400}\bls", r"ass\.exe\b",
             r")",
         ),
         re.IGNORECASE,
@@ -90,9 +92,9 @@ def build_rules() -> Tuple[PatternRule, ...]:
     mshta_wscript = re.compile(
         _j(
             r"(?:",
-            r"WScript", r"\.Shell[\"')].*", mshta_arg,
+            r"WScript", r"\.Shell[\"')].{0,400}", mshta_arg,
             r"|",
-            mshta_arg, r".*WScript", r"\.Shell",
+            mshta_arg, r".{0,400}WScript", r"\.Shell",
             r")",
         ),
         re.IGNORECASE,
@@ -101,7 +103,7 @@ def build_rules() -> Tuple[PatternRule, ...]:
     # 5. Interactive dup2 reverse shell one-liner
     dup2_revshell = re.compile(
         _j(
-            r"\bdu", r"p2\s*\([^)]*\).*(?:/bin/", r"(?:ba)?sh\b|\bexecv", r"\s*\()",
+            r"\bdu", r"p2\s*\([^)]{0,400}\).{0,400}(?:/bin/", r"(?:ba)?sh\b|\bexecv", r"\s*\()",
         ),
         re.IGNORECASE,
     )
@@ -121,6 +123,23 @@ def build_rules() -> Tuple[PatternRule, ...]:
         re.IGNORECASE,
     )
 
+    # 8. Credential-dumper command line (YR-HCK-001)
+    hck_mimikatz = re.compile(
+        _j(r"\bmimi", r"katz\b.{0,400}\bsekurl", r"sa::logonpasswords\b"),
+        re.IGNORECASE,
+    )
+
+    # 9. Cryptominer command line with stratum pool URI (YR-CRY-001)
+    cry_xmrig = re.compile(
+        _j(r"\bxm", r"rig\b.{0,400}stra", r"tum\+tcp://"),
+        re.IGNORECASE,
+    )
+
+    # 10. JSP Runtime.exec request parameter webshell (YR-WEB-003)
+    jsp_runtime_exec = re.compile(
+        _j(r"Runtime\.get", r"Runtime\(\)\.exec\s*\(\s*request\.get", r"Parameter\s*\("),
+    )
+
     return (
         PatternRule("AV-PS-HIDDEN-ENC", "hidden encoded PowerShell launcher", ps_hidden_enc),
         PatternRule("AV-PS-IEX-B64", "IEX UTF-16 base64 payload", iex_b64),
@@ -129,6 +148,9 @@ def build_rules() -> Tuple[PatternRule, ...]:
         PatternRule("AV-DUP2-REVSHELL", "dup2 reverse shell command line", dup2_revshell),
         PatternRule("AV-PHP-GZINFLATE-B64", "PHP compressed base64 webshell chain", php_gzinflate),
         PatternRule("AV-PHP-SYSTEM-POST", "PHP superglobal exec webshell", php_system_post),
+        PatternRule("AV-HCK-MIMIKATZ", "credential dumper command line", hck_mimikatz),
+        PatternRule("AV-CRY-XMRIG", "cryptominer stratum command line", cry_xmrig),
+        PatternRule("AV-JSP-RUNTIME-EXEC", "JSP runtime exec webshell", jsp_runtime_exec),
     )
 
 
@@ -146,9 +168,7 @@ class FileReadError(Exception):
         self.exc = exc
 
 
-def is_binary_file(path: Path) -> bool:
-    if path.suffix.lower() in SKIP_EXTS:
-        return True
+def _has_nul_bytes(path: Path) -> bool:
     try:
         with path.open("rb") as fh:
             chunk = fh.read(4096)
@@ -157,22 +177,82 @@ def is_binary_file(path: Path) -> bool:
     return b"\x00" in chunk
 
 
-def iter_files(targets: Sequence[Path]) -> Iterable[Path]:
-    for target in targets:
-        if target.is_file():
-            if not is_binary_file(target):
-                yield target
-            continue
-        if not target.is_dir():
-            continue
-        for child in sorted(target.rglob("*")):
-            if any(part in SKIP_DIRS for part in child.parts):
-                continue
+def is_binary_file(path: Path) -> bool:
+    if path.suffix.lower() in SKIP_EXTS:
+        return True
+    return _has_nul_bytes(path)
+
+
+def _git_tracked_files(target: Path) -> Optional[List[Path]]:
+    """Return sorted git-tracked files under target, or None if git is unavailable or target has none."""
+    if target.is_dir():
+        cwd = target
+        rel_arg = "."
+    elif target.is_file():
+        cwd = target.parent
+        rel_arg = target.name
+    else:
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), "ls-files", "-z", "--", rel_arg],
+            capture_output=True,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    entries = [os.fsdecode(raw) for raw in proc.stdout.split(b"\x00") if raw]
+    if not entries:
+        return None
+    return sorted(cwd / entry for entry in entries)
+
+
+def _walk_target(target: Path) -> Iterable[Path]:
+    if target.is_file():
+        if not is_binary_file(target):
+            yield target
+        return
+    if not target.is_dir():
+        return
+
+    def _on_error(exc: OSError) -> None:
+        err_path = Path(exc.filename) if exc.filename else target
+        raise FileReadError(err_path, exc) from exc
+
+    for dirpath, dirnames, filenames in os.walk(target, onerror=_on_error):
+        # Prune relative child names only so parent directories (e.g. a checkout under node_modules) do not hide files.
+        dirnames[:] = [d for d in sorted(dirnames) if d not in SKIP_DIRS]
+        for fname in sorted(filenames):
+            child = Path(dirpath) / fname
             if not child.is_file():
                 continue
             if is_binary_file(child):
                 continue
             yield child
+
+
+def iter_files(targets: Sequence[Path]) -> Iterable[Path]:
+    for target in targets:
+        tracked = _git_tracked_files(target)
+        if tracked is not None:
+            for fpath in tracked:
+                if fpath.is_symlink() and fpath.is_dir():
+                    continue
+                if fpath.suffix.lower() in SKIP_EXTS:
+                    continue
+                if not fpath.is_file():
+                    raise FileReadError(
+                        fpath, OSError("tracked file is missing or not a regular file")
+                    )
+                if _has_nul_bytes(fpath):
+                    raise FileReadError(
+                        fpath,
+                        OSError("tracked file contains NUL bytes and is not in SKIP_EXTS"),
+                    )
+                yield fpath
+            continue
+        yield from _walk_target(target)
 
 
 def scan_file(path: Path, rules: Sequence[PatternRule]) -> List[Finding]:
@@ -245,14 +325,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Error: target path does not exist: {names}", file=sys.stderr)
         return 2
 
+    active_rules = build_rules()
+    hits: List[Finding] = []
+    scanned = 0
+    empty_targets: List[Path] = []
     try:
-        hits, scanned = scan_paths_with_count(targets)
+        for target in targets:
+            target_hits, target_scanned = scan_paths_with_count([target], rules=active_rules)
+            hits.extend(target_hits)
+            scanned += target_scanned
+            if target_scanned == 0:
+                empty_targets.append(target)
     except FileReadError as err:
         print(f"Error: cannot read {format_path(err.path, root)}: {err.exc}", file=sys.stderr)
         return 2
 
-    if scanned == 0:
-        print("Error: 0 files scanned; check target paths and root directory.", file=sys.stderr)
+    if empty_targets:
+        names = ", ".join(format_path(t, root) for t in empty_targets)
+        print(
+            f"Error: 0 files scanned under {names}; check target paths and root directory.",
+            file=sys.stderr,
+        )
         return 2
 
     if hits:
