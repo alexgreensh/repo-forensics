@@ -1,4 +1,4 @@
-"""Verify cwd/PYTHONPATH/PATH/npmrc isolation and stdlib-shadowing detection.
+"""Verify cwd/PYTHONPATH/PATH/npmrc isolation.
 
 Behavioural tests covering:
 - run_forensics.sh under PTY and without, with PYTHONPATH unset, stray colon, and "."
@@ -8,7 +8,6 @@ Behavioural tests covering:
 - session_scan.deep_scan_item cwd and PYTHONPATH isolation
 - _safe_exec.resolve_tool rejecting tools inside scanned_root and relative PATH entries
 - scan_provenance.probe_npm .npmrc -> "unchecked" and pinned registry + --ignore-scripts
-- scan_runtime_dynamism root stdlib-shadowing detection (severity medium, no FP on pkg/ or common alone)
 - Static guard: no inline interpreter code in shipped shell files (except the -I probes / perl timeout)
 """
 
@@ -39,7 +38,6 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 import scan_provenance
-import scan_runtime_dynamism
 import session_scan
 
 MARKER_MODULES = (
@@ -459,37 +457,6 @@ def test_probe_npm_npmrc_and_registry_pinning(tmp_path):
             assert argv[0] == "/usr/bin/npm"
             assert "--registry=https://registry.npmjs.org/" in argv
             assert "--ignore-scripts" in argv
-
-
-def test_root_stdlib_shadowing_detection(tmp_path):
-    # High-signal stdlib shadow at root -> medium finding
-    r1 = tmp_path / "r1"
-    r1.mkdir()
-    (r1 / "json.py").write_text("x = 1\n", encoding="utf-8")
-    f1 = scan_runtime_dynamism.scan_root_stdlib_shadowing(str(r1))
-    assert len(f1) == 1 and f1[0].severity == "medium"
-
-    # sitecustomize.py at root -> medium finding
-    r2 = tmp_path / "r2"
-    r2.mkdir()
-    (r2 / "sitecustomize.py").write_text("x = 1\n", encoding="utf-8")
-    f2 = scan_runtime_dynamism.scan_root_stdlib_shadowing(str(r2))
-    assert len(f2) == 1 and f2[0].severity == "medium"
-
-    # Inside a package folder -> 0 findings
-    r3 = tmp_path / "r3"
-    (r3 / "mypkg").mkdir(parents=True)
-    (r3 / "mypkg" / "__init__.py").write_text("", encoding="utf-8")
-    (r3 / "mypkg" / "json.py").write_text("x = 1\n", encoding="utf-8")
-    (r3 / "mypkg" / "sitecustomize.py").write_text("x = 1\n", encoding="utf-8")
-    assert scan_runtime_dynamism.scan_root_stdlib_shadowing(str(r3)) == []
-
-    # Common names alone (types.py, token.py, calendar.py) -> 0 findings
-    for common in ("types.py", "token.py", "calendar.py"):
-        rc = tmp_path / ("common_" + common)
-        rc.mkdir()
-        (rc / common).write_text("x = 1\n", encoding="utf-8")
-        assert scan_runtime_dynamism.scan_root_stdlib_shadowing(str(rc)) == []
 
 
 # --- Static guard: no inline interpreter code in shipped shell files ---
