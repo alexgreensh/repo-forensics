@@ -230,10 +230,16 @@ _critical_file_tampered() {
         "scripts/ioc_manager.py|$sd/scripts/ioc_manager.py" \
         "scripts/forensics_core.py|$sd/scripts/forensics_core.py" \
         "scripts/rule_loader.py|$sd/scripts/rule_loader.py" \
+        "scripts/safe_cache.py|$sd/scripts/safe_cache.py" \
+        "scripts/_ed25519.py|$sd/scripts/_ed25519.py" \
+        "scripts/pypi_pins.py|$sd/scripts/pypi_pins.py" \
         "data/compromised_versions.json|$sd/data/compromised_versions.json" \
         "hooks/python-launcher.sh|$PLUGIN_ROOT/hooks/python-launcher.sh"; do
         k="${pair%%|*}"; p="${pair#*|}"
-        [ -f "$p" ] || continue
+        if [ ! -f "$p" ]; then
+            case "$k" in scripts/*.py) printf '%s' "$k"; return 0 ;; esac
+            continue
+        fi
         keys+=("$k"); abses+=("$p")
     done
     [ "${#abses[@]}" -gt 0 ] || return 0

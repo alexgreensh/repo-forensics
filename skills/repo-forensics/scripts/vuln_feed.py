@@ -41,7 +41,6 @@ Created by Alex Greenshpun
 import os
 import sys
 import json
-import math
 import re
 import time
 import urllib.request
@@ -136,8 +135,13 @@ def _cache_path(filename, cache_dir=None):
 def _atomic_write(path, data):
     """Write JSON atomically with mode 0o600. Delegates to the shared helper
     in forensics_core for consistent semantics across all cache writers."""
+    if safe_cache.should_skip_root_write(path):
+        raise PermissionError("skipping cache write as root in non-root directory")
     import forensics_core
     forensics_core.atomic_write_json(path, data, mode=0o600)
+
+
+_LAST_FETCHED_KEV_IDS = None
 
 
 _CACHE_FILE_MAX_BYTES = 50 * 1024 * 1024  # hard ceiling for any cache read
@@ -290,6 +294,8 @@ def update_kev_cache(cache_dir=None):
         "count": len(cve_ids),
         "cve_ids": cve_ids,
     }
+    global _LAST_FETCHED_KEV_IDS
+    _LAST_FETCHED_KEV_IDS = set(cve_ids)
     try:
         _atomic_write(_cache_path(KEV_CACHE_FILENAME, cache_dir), payload)
     except OSError as e:
@@ -338,7 +344,15 @@ def get_kev_cves(cache_dir=None, offline=False):
               file=sys.stderr)
         cached = None
     if cached is None and not offline:
-        ok, _msg = update_kev_cache(cache_dir)
+        global _LAST_FETCHED_KEV_IDS
+        _LAST_FETCHED_KEV_IDS = None
+        ok, msg = update_kev_cache(cache_dir)
+        fetched = _LAST_FETCHED_KEV_IDS
+        _LAST_FETCHED_KEV_IDS = None
+        if not ok and fetched is not None:
+            safe_cache._warn_once(path, "kev_write", f"[!] {msg}")
+        if fetched is not None:
+            return fetched
         if ok:
             cached = _load_cache(path, KEV_CACHE_MAX_AGE_HOURS)
             if cached is not None and not _kev_cache_passes_floor(cached):
@@ -466,8 +480,7 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     if entry is not None:
         cached_at = entry.get("_cached_at") if isinstance(entry, dict) else None
         vulns_cached = entry.get("vulns") if isinstance(entry, dict) else None
-        if (isinstance(entry, dict)
-                and safe_cache.is_valid_cached_at(cached_at, now)
+        if (safe_cache.is_valid_cached_at(cached_at, now)
                 and isinstance(vulns_cached, list)
                 and all(_is_valid_cached_osv_vuln(v) for v in vulns_cached)):
             if (now - cached_at) / 3600 <= OSV_CACHE_MAX_AGE_HOURS:
@@ -475,9 +488,10 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
             if offline:
                 _osv_note_stale_hit(ecosystem, cache_dir)
         else:
-            print(
+            safe_cache._warn_once(
+                _cache_path(OSV_CACHE_FILENAME, cache_dir),
+                ("osv_reject", ecosystem),
                 f"[!] OSV cache entry rejected for {ecosystem}/{name}@{version}",
-                file=sys.stderr,
             )
             if offline:
                 _osv_mark_degraded(ecosystem)
@@ -516,7 +530,11 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     try:
         _save_osv_cache(cache, cache_dir)
     except OSError as e:
-        print(f"[!] OSV cache write failed: {e}", file=sys.stderr)
+        safe_cache._warn_once(
+            _cache_path(OSV_CACHE_FILENAME, cache_dir),
+            "osv_write",
+            f"[!] OSV cache write failed: {e}",
+        )
     return vulns
 
 

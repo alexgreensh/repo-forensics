@@ -34,6 +34,22 @@ def _owner_allowed(path, st_uid, euid):
     )
 
 
+def should_skip_root_write(path):
+    """Under euid 0, skip writing into a directory owned by another user."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return False
+    cur = os.path.dirname(os.path.abspath(path))
+    while cur:
+        try:
+            return os.stat(cur).st_uid != 0
+        except OSError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
+    return False
+
+
 def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
     """Read a regular file without hanging on FIFOs or exceeding max_bytes.
 
@@ -43,6 +59,8 @@ def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
     try:
         st_pre = os.stat(path) if follow_symlinks else os.lstat(path)
         if not stat.S_ISREG(st_pre.st_mode) or st_pre.st_size > max_bytes:
+            if not follow_symlinks and stat.S_ISLNK(st_pre.st_mode):
+                _warn_once(path, "symlink", f"[!] Refusing cache file {path}: symlink")
             return None, None
         flags = (
             os.O_RDONLY

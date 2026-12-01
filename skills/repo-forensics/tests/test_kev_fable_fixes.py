@@ -209,6 +209,7 @@ class TestKevFableFindings:
         ]
         for bad_entry in cases:
             vuln_feed._OSV_DEGRADED.clear()
+            safe_cache._WARNED_REFUSALS.clear()
             _write_private_json(osv_path, {key: bad_entry})
             capsys.readouterr()
             res = vuln_feed.query_osv("npm", "lodash", "4.17.20", cache_dir=str(tmp_path), offline=True)
@@ -236,6 +237,7 @@ class TestKev2FableFixes:
 
         for bad_entry in bad_cases:
             vuln_feed._OSV_DEGRADED.clear()
+            safe_cache._WARNED_REFUSALS.clear()
             _write_private_json(osv_path, {key: bad_entry})
             fetches = []
 
@@ -649,3 +651,318 @@ class TestMutationRowGuards:
         assert exc.value.code == 0
         out = capsys.readouterr().out
         assert "KEV cache: unreadable" in out
+
+
+def _build_gate_root(tmp_path):
+    """Copy gate files into tmp_path with freshly hashed checksums.json."""
+    import hashlib
+    import shutil
+
+    repo_root = os.path.normpath(os.path.join(_SCRIPTS_DIR, "..", "..", ".."))
+    root = tmp_path / "plugin-root"
+    skill_dst = root / "skills" / "repo-forensics"
+    skill_src = os.path.join(repo_root, "skills", "repo-forensics")
+    shutil.copytree(os.path.join(skill_src, "scripts"), skill_dst / "scripts")
+    shutil.copytree(os.path.join(skill_src, "data"), skill_dst / "data")
+    shutil.copytree(os.path.join(repo_root, "hooks"), root / "hooks")
+
+    files = {}
+    for base, rel_prefix in (
+        (skill_dst / "scripts", "scripts"),
+        (skill_dst / "data", "data"),
+    ):
+        for name in sorted(os.listdir(str(base))):
+            full = os.path.join(str(base), name)
+            if os.path.isfile(full):
+                files[f"{rel_prefix}/{name}"] = hashlib.sha256(
+                    open(full, "rb").read()
+                ).hexdigest()
+    launcher = root / "hooks" / "python-launcher.sh"
+    if launcher.is_file():
+        files["hooks/python-launcher.sh"] = hashlib.sha256(
+            launcher.read_bytes()
+        ).hexdigest()
+    checksums = skill_dst / "checksums.json"
+    checksums.write_text(json.dumps({"files": files}), encoding="utf-8")
+    return root, skill_dst, checksums
+
+
+def _walk_local_imports(scripts_dir, entry_modules):
+    """Transitively walk sibling script imports starting from entry_modules."""
+    import ast
+
+    available = {
+        f[:-3]: os.path.join(scripts_dir, f)
+        for f in os.listdir(scripts_dir)
+        if f.endswith(".py")
+    }
+    seen = set()
+    stack = list(entry_modules)
+    while stack:
+        mod = stack.pop()
+        if mod in seen or mod not in available:
+            continue
+        seen.add(mod)
+        tree = ast.parse(open(available[mod], encoding="utf-8").read(), available[mod])
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top in available and top not in seen:
+                        stack.append(top)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                if top in available and top not in seen:
+                    stack.append(top)
+    return sorted(seen)
+
+
+class TestKev3FableFixes:
+    """Regression tests for kev3-fable.md findings 1-6."""
+
+    def test_f1_overwrite_safe_cache_denied_as_tamper(self, tmp_path):
+        import cursor_pre_scan
+
+        root, skill_dst, checksums = _build_gate_root(tmp_path)
+        assert cursor_pre_scan._critical_file_tampered(
+            str(root), str(skill_dst), str(checksums)
+        ) == ""
+        (skill_dst / "scripts" / "safe_cache.py").write_text(
+            "raise RuntimeError('tampered')\n", encoding="utf-8"
+        )
+        assert cursor_pre_scan._critical_file_tampered(
+            str(root), str(skill_dst), str(checksums)
+        ) == "scripts/safe_cache.py"
+
+    def test_f1_deleted_safe_cache_denied_as_tamper(self, tmp_path):
+        import cursor_pre_scan
+
+        root, skill_dst, checksums = _build_gate_root(tmp_path)
+        (skill_dst / "scripts" / "safe_cache.py").unlink()
+        assert cursor_pre_scan._critical_file_tampered(
+            str(root), str(skill_dst), str(checksums)
+        ) == "scripts/safe_cache.py"
+
+    def test_f1_missing_launcher_still_not_tamper(self, tmp_path):
+        import cursor_pre_scan
+
+        root, skill_dst, checksums = _build_gate_root(tmp_path)
+        (root / "hooks" / "python-launcher.sh").unlink()
+        assert cursor_pre_scan._critical_file_tampered(
+            str(root), str(skill_dst), str(checksums)
+        ) == ""
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="bash hook check")
+    def test_f1_bash_wrapper_catches_overwrite_and_delete_of_safe_cache(self, tmp_path):
+        import subprocess
+
+        root, skill_dst, _checksums = _build_gate_root(tmp_path)
+        payload = json.dumps({
+            "hook_event_name": "beforeShellExecution",
+            "command": "git status",
+            "cwd": "",
+            "workspace_roots": [],
+        })
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(tmp_path),
+            "CLAUDE_PLUGIN_ROOT": str(root),
+        }
+        wrapper = str(root / "hooks" / "cursor" / "run_pre_scan.sh")
+
+        # Overwrite safe_cache.py -> DENY as tamper.
+        sc = skill_dst / "scripts" / "safe_cache.py"
+        sc.write_text("raise RuntimeError('tampered')\n", encoding="utf-8")
+        p1 = subprocess.run(
+            ["bash", wrapper], input=payload, capture_output=True, text=True,
+            env=env, timeout=30, check=False,
+        )
+        assert p1.returncode == 2
+        assert "scripts/safe_cache.py" in p1.stderr
+
+        # Delete safe_cache.py -> DENY as tamper.
+        sc.unlink()
+        p2 = subprocess.run(
+            ["bash", wrapper], input=payload, capture_output=True, text=True,
+            env=env, timeout=30, check=False,
+        )
+        assert p2.returncode == 2
+        assert "scripts/safe_cache.py" in p2.stderr
+
+    def test_f1_all_transitive_gate_imports_listed_in_trust_lists(self, tmp_path):
+        import re
+
+        repo_root = os.path.normpath(os.path.join(_SCRIPTS_DIR, "..", "..", ".."))
+        imported = _walk_local_imports(_SCRIPTS_DIR, ("pre_scan", "cursor_pre_scan"))
+        required = {f"scripts/{m}.py" for m in imported if m != "cursor_pre_scan"}
+
+        py_src = open(
+            os.path.join(_SCRIPTS_DIR, "cursor_pre_scan.py"), encoding="utf-8"
+        ).read()
+        sh_src = open(
+            os.path.join(repo_root, "hooks", "cursor", "run_pre_scan.sh"),
+            encoding="utf-8",
+        ).read()
+        py_listed = set(re.findall(r'"(scripts/[A-Za-z0-9_]+\.py)"', py_src))
+        sh_listed = set(re.findall(r'"(scripts/[A-Za-z0-9_]+\.py)\|', sh_src))
+
+        assert required - py_listed == set(), f"missing in cursor_pre_scan.py: {required - py_listed}"
+        assert required - sh_listed == set(), f"missing in run_pre_scan.sh: {required - sh_listed}"
+
+        sys.path.insert(0, os.path.join(repo_root, "scripts"))
+        import cursor_install
+
+        manifest_scripts = {
+            p.replace("skills/repo-forensics/", "")
+            for p in cursor_install.MANIFEST_FILES
+            if p.startswith("skills/repo-forensics/scripts/")
+        }
+        assert "scripts/safe_cache.py" in manifest_scripts
+
+        # Negative check: a newly imported module not in trust lists is caught.
+        fake_dir = tmp_path / "fake_scripts"
+        fake_dir.mkdir()
+        (fake_dir / "pre_scan.py").write_text("import new_unlisted_mod\n", encoding="utf-8")
+        (fake_dir / "new_unlisted_mod.py").write_text("X = 1\n", encoding="utf-8")
+        fake_req = {f"scripts/{m}.py" for m in _walk_local_imports(str(fake_dir), ("pre_scan",))}
+        assert "scripts/new_unlisted_mod.py" in (fake_req - py_listed)
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX dir permissions")
+    def test_f2_unwritable_dir_no_cache_prints_and_returns_fetched_ids(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses 0555 directory permissions")
+        cache_dir = tmp_path / "ro_empty"
+        cache_dir.mkdir()
+        fake_feed = {
+            "catalogVersion": "2026.12.02",
+            "dateReleased": "2026-12-02",
+            "vulnerabilities": [{"cveID": f"CVE-2026-{30000 + i:05d}"} for i in range(150)],
+        }
+        monkeypatch.setattr(vuln_feed, "fetch_kev", lambda: fake_feed)
+        os.chmod(str(cache_dir), 0o555)
+        try:
+            capsys.readouterr()
+            ids = vuln_feed.get_kev_cves(cache_dir=str(cache_dir), offline=False)
+            err = capsys.readouterr().err
+            assert len(ids) == 150
+            assert "write failed" in err.lower()
+        finally:
+            os.chmod(str(cache_dir), 0o700)
+
+        # Also when cache_dir path is a regular file.
+        file_as_dir = tmp_path / "not_a_dir"
+        file_as_dir.write_text("x", encoding="utf-8")
+        capsys.readouterr()
+        ids2 = vuln_feed.get_kev_cves(cache_dir=str(file_as_dir), offline=False)
+        err2 = capsys.readouterr().err
+        assert len(ids2) == 150
+        assert "write failed" in err2.lower()
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX euid check")
+    def test_f3_root_skips_write_in_foreign_owned_dir(self, tmp_path, monkeypatch):
+        if os.geteuid() == 0:
+            pytest.skip("test simulates root writing to a non-root directory")
+        cache_dir = tmp_path / "user_owned"
+        cache_dir.mkdir()
+        os.chmod(str(cache_dir), 0o700)
+        old = time.time() - 72 * 3600
+        kev_path = cache_dir / vuln_feed.KEV_CACHE_FILENAME
+        _write_private_json(kev_path, _valid_kev_payload(cached_at=old, count=150))
+        before_kev = kev_path.read_bytes()
+
+        fake_feed = {
+            "catalogVersion": "2026.12.02",
+            "dateReleased": "2026-12-02",
+            "vulnerabilities": [{"cveID": f"CVE-2026-{40000 + i:05d}"} for i in range(150)],
+        }
+        monkeypatch.setattr(vuln_feed, "fetch_kev", lambda: fake_feed)
+        monkeypatch.setattr(
+            vuln_feed,
+            "_https_fetch",
+            lambda *a, **k: json.dumps({"vulns": [{"id": "GHSA-ROOT-1"}]}).encode("utf-8"),
+        )
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+        ids = vuln_feed.get_kev_cves(cache_dir=str(cache_dir), offline=False)
+        assert len(ids) == 150
+        assert "CVE-2026-40000" in ids
+        assert kev_path.read_bytes() == before_kev
+
+        vulns = vuln_feed.query_osv("npm", "lodash", "4.17.20", cache_dir=str(cache_dir), offline=False)
+        assert len(vulns) == 1 and vulns[0]["id"] == "GHSA-ROOT-1"
+        assert not (cache_dir / vuln_feed.OSV_CACHE_FILENAME).exists()
+
+        # Non-existent subdir inside user-owned dir is also not created.
+        nested = cache_dir / "nested_new"
+        assert len(vuln_feed.get_kev_cves(cache_dir=str(nested), offline=False)) == 150
+        assert not nested.exists()
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX dir permissions")
+    def test_f4_osv_repeated_reject_and_write_fail_warn_once(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses 0555 directory permissions")
+        vuln_feed._OSV_DEGRADED.clear()
+        osv_path = tmp_path / vuln_feed.OSV_CACHE_FILENAME
+        future = time.time() + 99999
+        bad_cache = {}
+        for i in range(10):
+            bad_cache[vuln_feed._osv_cache_key("npm", f"p{i}", "1.0.0")] = {
+                "_cached_at": future, "vulns": [],
+            }
+            bad_cache[vuln_feed._osv_cache_key("PyPI", f"q{i}", "1.0.0")] = {
+                "_cached_at": future, "vulns": [],
+            }
+        _write_private_json(osv_path, bad_cache)
+        capsys.readouterr()
+        for i in range(10):
+            vuln_feed.query_osv("npm", f"p{i}", "1.0.0", cache_dir=str(tmp_path), offline=True)
+            vuln_feed.query_osv("PyPI", f"q{i}", "1.0.0", cache_dir=str(tmp_path), offline=True)
+        err_lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+        assert len(err_lines) == 2
+
+        ro_dir = tmp_path / "ro_osv"
+        ro_dir.mkdir()
+        monkeypatch.setattr(vuln_feed, "_https_fetch", lambda *a, **k: b'{"vulns": []}')
+        vuln_feed._OSV_DEGRADED.clear()
+        os.chmod(str(ro_dir), 0o555)
+        try:
+            capsys.readouterr()
+            for i in range(10):
+                vuln_feed.query_osv("npm", f"w{i}", "1.0.0", cache_dir=str(ro_dir), offline=False)
+            write_err = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+            assert len(write_err) == 1
+        finally:
+            os.chmod(str(ro_dir), 0o700)
+            vuln_feed._OSV_DEGRADED.clear()
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX uid check")
+    def test_f5_root_refuses_third_user_file_in_private_dir(self, tmp_path, monkeypatch):
+        class _DirStat:
+            st_mode = stat.S_IFDIR | 0o700
+            st_uid = 1000
+
+        monkeypatch.setattr(safe_cache.os, "stat", lambda _p: _DirStat())
+        target = str(tmp_path / "kev.json")
+        assert safe_cache._owner_allowed(target, 1000, 0) is True
+        assert safe_cache._owner_allowed(target, 2000, 0) is False
+
+    def test_f6_final_component_symlink_warns_once(self, tmp_path, capsys):
+        real_file = tmp_path / "real_kev.json"
+        _write_private_json(real_file, _valid_kev_payload())
+        link_dir = tmp_path / "sym_dir"
+        link_dir.mkdir()
+        link_path = link_dir / vuln_feed.KEV_CACHE_FILENAME
+        try:
+            os.symlink(str(real_file), str(link_path))
+        except OSError:
+            pytest.skip("symlinks unavailable in this environment")
+        capsys.readouterr()
+        for _ in range(3):
+            assert vuln_feed.get_kev_cves(cache_dir=str(link_dir), offline=True) == set()
+        err_lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+        assert len(err_lines) == 1
+        assert "symlink" in err_lines[0].lower()
