@@ -117,8 +117,7 @@ _COMPOSER_INSTALL_RE = _PmPattern(
     _COMPOSER_TOOL, _COMPOSER_GLOBAL + _COMPOSER_INSTALL_CMDS, tool_regex=True)
 # create-project vendor/pkg [directory] [version]: installs and runs the
 # package's scripts exactly like require. Unique from `cr`.
-_COMPOSER_CREATE_PROJECT_RE = _PmPattern(
-    _COMPOSER_TOOL, _abbrev('create-project', 2), tool_regex=True)
+_COMPOSER_CREATE_PROJECT_RE = _PmPattern(_COMPOSER_TOOL, _abbrev('create-project', 2), tool_regex=True)
 
 INSTALL_PATTERNS = [
     # uv/pnpm must precede pip/npm: the patterns are unanchored, so
@@ -583,10 +582,8 @@ def _ps_tokens(command, dialect='shell'):
     are inspected only at their execution sites. Remove PowerShell backtick
     escapes from names and join escaped line continuations. Comments are inert.
     """
-    tokens = _PsTokens()
-    nesting = fragments = 0
-    last_end = -1
-    parts = []
+    tokens = _PsTokens(); tokens.eq_glued = {}
+    nesting = fragments = 0; last_end = -1; parts = []
     def finish_word():
         if parts:
             tokens[-1] = tokens[-1][0], ''.join(parts)
@@ -644,9 +641,9 @@ def _ps_tokens(command, dialect='shell'):
             if end == i + 1:
                 i = end + 1
                 continue
-            tokens.append(('symbol', '('))
-            tokens.extend(_ps_tokens(command[i + 1:end], dialect))
-            tokens.append(('symbol', ')'))
+            sub = _ps_tokens(command[i + 1:end], dialect); tokens.append(('symbol', '('))
+            tokens.eq_glued.update({len(tokens) + k: v for k, v in sub.eq_glued.items()})
+            tokens.extend(sub); tokens.append(('symbol', ')'))
             i = end + 1
         elif c in "'\"":
             quote, value = c, []
@@ -705,6 +702,8 @@ def _ps_tokens(command, dialect='shell'):
             tokens.append(('symbol', ';'))
             i += 2
         elif c in '|;(){}&,=':
+            if c == '=':
+                tokens.eq_glued[len(tokens)] = (last_end == i, i + 1 < n and not command[i + 1].isspace() and command[i + 1] not in '|;(){}&,<>')
             finish_word()
             last_end = -1
             if c in '({':
@@ -2444,9 +2443,9 @@ def _detect_install_command(command):
     try:
         if detects_powershell_execution(executable, heredocs_masked=True):
             return 'pipe_to_shell', None
+        git_block = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
     except _PsInspectionLimit as limit:
         return 'inspection_limit', str(limit)
-    git_block = pre_scan_extras.detect_git_exec_config(executable)
     if git_block:
         return 'git_exec_config', git_block
     for pattern, ptype in INSTALL_PATTERNS:
@@ -2462,21 +2461,22 @@ def extract_package_names(pattern_type, match):
         return []
     if pattern_type in ('npm_runner', 'pypi_runner'):
         return pre_scan_extras.extract_runner_packages(pattern_type, match)
-    if pattern_type not in ('pip_install', 'npm_install', 'yarn_add', 'gem_install',
-                            'cargo_install', 'go_install', 'brew_install', 'openclaw_install',
-                            'uv_install', 'bun_install', 'pnpm_install', 'composer_install'):
+    if pattern_type not in ('pip_install', 'npm_install', 'yarn_add', 'gem_install', 'cargo_install', 'go_install', 'brew_install', 'openclaw_install', 'uv_install', 'bun_install', 'pnpm_install', 'composer_install'):
         return []
     cleaned = INSTALL_FLAGS.sub('', match.group(1)).strip()
-    names = [n.strip().strip('\'"') for n in cleaned.split()]
-    names = [n for n in names if n and not n.startswith('-')]
+    # Shell quotes do not reach the package manager: `npm i "pkg@1.0.0"` and
+    # `composer require 'vendor/pkg:1.0'` install the unquoted token.
+    names = [n for n in (n.strip().strip('\'"') for n in cleaned.split()) if n and not n.startswith('-')]
     if pattern_type in ('pip_install', 'uv_install'):
         names = [re.split(r'[>=<!\[\];@]', n)[0] for n in names]
     if pattern_type == 'composer_install':
-        names = _normalize_composer_tokens(
-            names, create_project=match.re is _COMPOSER_CREATE_PROJECT_RE.re)
+        names = _normalize_composer_tokens(names, create_project=match.re is _COMPOSER_CREATE_PROJECT_RE.re)
     return names
 
 
+# npm-family installers pin versions as `name@version`, which the pip/uv strip
+# in extract_package_names() deliberately leaves untouched. These are the
+# pattern types whose tokens get the split treatment below.
 NPM_FAMILY_INSTALLS = ('npm_install', 'yarn_add', 'pnpm_install', 'bun_install', 'npm_runner')
 
 
@@ -2760,8 +2760,7 @@ def check_pypi_pinned_versions(pattern_type, match, iocs=None):
         versions = iocs.get('compromised_versions_pypi', {})
         if not versions:
             return []
-        return pypi_pins.blocked_by(
-            pypi_pins.parse_install_args(pre_scan_extras.pypi_pin_tail(pattern_type, match, _install_tail)), versions)
+        return pypi_pins.blocked_by(pypi_pins.parse_install_args(pre_scan_extras.pypi_pin_tail(pattern_type, match, _install_tail)), versions)
     except Exception:
         return []
 
@@ -2939,6 +2938,7 @@ def _decide(command):
         return hook_adapter.DENY, '[repo-forensics] BLOCKED: ' + match + '; command could not be fully inspected.'
     if pattern_type == 'git_exec_config':
         return hook_adapter.DENY, match
+    # Pipe-to-shell: instant block
     if pattern_type == 'pipe_to_shell':
         if has_pipe_to_shell(command) and not is_inert_quote_carrier(command):
             return hook_adapter.DENY, BLOCK_LEGACY_PIPE
