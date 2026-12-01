@@ -8,27 +8,30 @@ import stat
 import sys
 
 DEFAULT_MAX_JSON_DEPTH = 32
+_WARNED_REFUSALS = set()
 
 
-def _has_symlink_parent(path):
-    """True if any non-system parent directory of path is a symlink."""
-    parent = os.path.dirname(os.path.abspath(path))
-    seen = set()
-    while parent and parent not in seen:
-        seen.add(parent)
-        head, tail = os.path.split(parent)
-        if not tail:
-            break
-        # Skip root-level OS symlinks (e.g. /var -> /private/var on macOS).
-        if head == os.path.sep and tail in ("var", "tmp", "etc"):
-            break
-        try:
-            if stat.S_ISLNK(os.lstat(parent).st_mode):
-                return True
-        except OSError:
-            return True
-        parent = head
-    return False
+def _warn_once(path, reason, msg):
+    key = (os.path.abspath(path), reason)
+    if key not in _WARNED_REFUSALS:
+        _WARNED_REFUSALS.add(key)
+        print(msg, file=sys.stderr)
+
+
+def _owner_allowed(path, st_uid, euid):
+    if st_uid == euid:
+        return True
+    if euid != 0:
+        return False
+    try:
+        dir_st = os.stat(os.path.dirname(os.path.abspath(path)))
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(dir_st.st_mode)
+        and not (dir_st.st_mode & 0o022)
+        and st_uid == dir_st.st_uid
+    )
 
 
 def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
@@ -37,8 +40,6 @@ def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
     Rejects symlinks unless follow_symlinks=True. Returns (bytes, mtime) or
     (None, None).
     """
-    if not follow_symlinks and _has_symlink_parent(path):
-        return None, None
     try:
         st_pre = os.stat(path) if follow_symlinks else os.lstat(path)
         if not stat.S_ISREG(st_pre.st_mode) or st_pre.st_size > max_bytes:
@@ -63,19 +64,16 @@ def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
             os.close(fd)
             return None, None
         if not follow_symlinks and hasattr(os, "geteuid"):
-            if st.st_uid != os.geteuid():
+            euid = os.geteuid()
+            if not _owner_allowed(path, st.st_uid, euid):
                 os.close(fd)
-                print(
-                    f"[!] Refusing cache file {path}: owner uid {st.st_uid} != euid {os.geteuid()}",
-                    file=sys.stderr,
-                )
+                _warn_once(path, "owner",
+                    f"[!] Refusing cache file {path}: owner uid {st.st_uid} != euid {euid}")
                 return None, None
             if st.st_mode & 0o022:
                 os.close(fd)
-                print(
-                    f"[!] Refusing cache file {path}: group/other writable mode {oct(stat.S_IMODE(st.st_mode))}",
-                    file=sys.stderr,
-                )
+                _warn_once(path, "mode",
+                    f"[!] Refusing cache file {path}: group/other writable mode {oct(stat.S_IMODE(st.st_mode))}")
                 return None, None
         mtime = st.st_mtime
         f = os.fdopen(fd, "rb")
@@ -98,10 +96,7 @@ def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
 
 
 def read_regular_file_bytes(path, max_bytes, follow_symlinks=False):
-    raw, _mtime = read_regular_file_with_mtime(
-        path, max_bytes, follow_symlinks=follow_symlinks
-    )
-    return raw
+    return read_regular_file_with_mtime(path, max_bytes, follow_symlinks=follow_symlinks)[0]
 
 
 def exceeds_max_depth(obj, max_depth=DEFAULT_MAX_JSON_DEPTH):
@@ -122,35 +117,21 @@ def exceeds_max_depth(obj, max_depth=DEFAULT_MAX_JSON_DEPTH):
     return False
 
 
-def read_json_cache_file_with_mtime(
-    path, max_bytes, max_depth=DEFAULT_MAX_JSON_DEPTH, follow_symlinks=False
-):
-    """Safely read and parse a JSON cache file. Returns (data, mtime) or (None, None)."""
-    raw, mtime = read_regular_file_with_mtime(
-        path, max_bytes, follow_symlinks=follow_symlinks
-    )
+def read_json_cache_file(path, max_bytes, max_depth=DEFAULT_MAX_JSON_DEPTH, follow_symlinks=False):
+    """Safely read and parse a JSON cache file. Returns None on any error."""
+    raw = read_regular_file_bytes(path, max_bytes, follow_symlinks=follow_symlinks)
     if raw is None:
-        return None, None
+        return None
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
-        return None, None
+        return None
     if exceeds_max_depth(data, max_depth=max_depth):
-        return None, None
-    return data, mtime
-
-
-def read_json_cache_file(
-    path, max_bytes, max_depth=DEFAULT_MAX_JSON_DEPTH, follow_symlinks=False
-):
-    """Safely read and parse a JSON cache file. Returns None on any error."""
-    data, _mtime = read_json_cache_file_with_mtime(
-        path, max_bytes, max_depth=max_depth, follow_symlinks=follow_symlinks
-    )
+        return None
     return data
 
 
-def is_valid_cached_at(val, now):
+def is_valid_cached_at(val, now, max_future=300):
     """True iff val is a finite, non-bool, non-negative, non-future timestamp."""
     # bool is an int subclass; non-finite floats (NaN/inf) defeat every
     # comparison below; every int is finite. Compare without float
@@ -161,6 +142,6 @@ def is_valid_cached_at(val, now):
         return False
     # Reject negative (pre-epoch) and future-dated timestamps (clock skew
     # attack -> eternal cache).
-    if val < 0 or val > now + 300:
+    if val < 0 or val > now + max_future:
         return False
     return True

@@ -220,16 +220,235 @@ class TestKevFableFindings:
             assert vuln_feed._osv_is_degraded("npm") is True
         vuln_feed._OSV_DEGRADED.clear()
 
-    def test_finding_11_symlinked_cache_dir_rejected(self, tmp_path):
+
+class TestKev2FableFixes:
+    """Tests for kev2-fable.md findings A-H."""
+
+    def test_a_online_rejected_osv_entry_requeries_and_heals(self, tmp_path, monkeypatch, capsys):
+        osv_path = tmp_path / vuln_feed.OSV_CACHE_FILENAME
+        key = vuln_feed._osv_cache_key("npm", "lodash", "4.17.20")
+        valid_vuln = {"id": "GHSA-1", "aliases": [], "summary": "ok", "severity": None, "fixed_in": []}
+        bad_cases = [
+            {"_cached_at": time.time(), "vulns": [valid_vuln, 5]},
+            {"_cached_at": time.time() + 600, "vulns": [valid_vuln]},
+            ["not-a-dict"],
+        ]
+
+        for bad_entry in bad_cases:
+            vuln_feed._OSV_DEGRADED.clear()
+            _write_private_json(osv_path, {key: bad_entry})
+            fetches = []
+
+            def _fake_fetch(_url, _max_bytes, body=None, **_kw):
+                fetches.append(body)
+                pkg = body["package"]["name"]
+                return json.dumps({
+                    "vulns": [{"id": f"GHSA-{pkg}", "aliases": [], "summary": "real"}]
+                }).encode("utf-8")
+
+            monkeypatch.setattr(vuln_feed, "_https_fetch", _fake_fetch)
+            capsys.readouterr()
+            lodash_res = vuln_feed.query_osv("npm", "lodash", "4.17.20", cache_dir=str(tmp_path), offline=False)
+            express_res = vuln_feed.query_osv("npm", "express", "4.18.0", cache_dir=str(tmp_path), offline=False)
+            err_lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+
+            assert len(lodash_res) == 1 and lodash_res[0]["id"] == "GHSA-lodash"
+            assert len(express_res) == 1 and express_res[0]["id"] == "GHSA-express"
+            assert len(fetches) == 2
+            assert len(err_lines) == 1
+            assert vuln_feed._osv_is_degraded("npm") is False
+            healed = json.loads(osv_path.read_text(encoding="utf-8"))
+            assert healed[key]["vulns"][0]["id"] == "GHSA-lodash"
+        vuln_feed._OSV_DEGRADED.clear()
+
+    def test_b_symlinked_cache_dir_works_final_symlink_refused(self, tmp_path):
         real_dir = tmp_path / "real_cache"
         real_dir.mkdir()
-        _write_private_json(real_dir / vuln_feed.KEV_CACHE_FILENAME, _valid_kev_payload())
+        now = time.time()
+        _write_private_json(real_dir / vuln_feed.KEV_CACHE_FILENAME, _valid_kev_payload(cached_at=now))
+        osv_key = vuln_feed._osv_cache_key("npm", "lodash", "4.17.20")
+        _write_private_json(
+            real_dir / vuln_feed.OSV_CACHE_FILENAME,
+            {osv_key: {"_cached_at": now, "vulns": [{"id": "GHSA-1", "aliases": [], "summary": "x", "severity": None, "fixed_in": []}]}},
+        )
+        _write_private_json(
+            real_dir / ioc_manager.CACHE_FILENAME,
+            {"_cached_at": now, "c2_ips": ["198.51.100.42"], "malicious_domains": []},
+        )
+
         link_dir = tmp_path / "link_cache"
         try:
             os.symlink(str(real_dir), str(link_dir))
         except OSError:
             pytest.skip("symlinks unavailable in this environment")
-        assert vuln_feed.get_kev_cves(cache_dir=str(link_dir), offline=True) == set()
+
+        assert len(vuln_feed.get_kev_cves(cache_dir=str(link_dir), offline=True)) == 150
+        osv_res = vuln_feed.query_osv("npm", "lodash", "4.17.20", cache_dir=str(link_dir), offline=True)
+        assert len(osv_res) == 1 and osv_res[0]["id"] == "GHSA-1"
+        iocs = ioc_manager.get_iocs(cache_dir=str(link_dir))
+        assert iocs["_ioc_degraded"] is False
+        assert "198.51.100.42" in iocs["c2_ips"]
+
+        # Final-component symlink is still refused.
+        target = tmp_path / "real_kev.json"
+        _write_private_json(target, _valid_kev_payload(cached_at=now))
+        final_dir = tmp_path / "final_link_dir"
+        final_dir.mkdir()
+        os.symlink(str(target), str(final_dir / vuln_feed.KEV_CACHE_FILENAME))
+        assert vuln_feed.get_kev_cves(cache_dir=str(final_dir), offline=True) == set()
+
+    def test_c_clock_step_last_resort_with_future_mtime(self, tmp_path):
+        kev_path = tmp_path / vuln_feed.KEV_CACHE_FILENAME
+        future = time.time() + 600
+        _write_private_json(kev_path, _valid_kev_payload(cached_at=future, count=150))
+        os.utime(str(kev_path), (future, future))
+        assert len(vuln_feed.get_kev_cves(cache_dir=str(tmp_path), offline=True)) == 150
+        assert vuln_feed.cache_freshness(str(kev_path), 24)["status"] == "RECHECK_REQUIRED"
+
+    def test_d_offline_expired_osv_entry_warns_once_per_ecosystem_and_reports_stale(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        now = time.time()
+        old = now - 30 * 86400
+        _write_private_json(tmp_path / vuln_feed.KEV_CACHE_FILENAME, _valid_kev_payload(cached_at=now))
+        osv_path = tmp_path / vuln_feed.OSV_CACHE_FILENAME
+        v = {"id": "GHSA-1", "aliases": [], "summary": "old", "severity": None, "fixed_in": []}
+        _write_private_json(
+            osv_path,
+            {
+                vuln_feed._osv_cache_key("npm", "lodash", "4.17.20"): {"_cached_at": old, "vulns": [v]},
+                vuln_feed._osv_cache_key("npm", "minimist", "1.2.5"): {"_cached_at": old, "vulns": [v]},
+                vuln_feed._osv_cache_key("PyPI", "requests", "2.25.0"): {"_cached_at": old, "vulns": [v]},
+                vuln_feed._osv_cache_key("npm", "express", "4.18.0"): {"_cached_at": now, "vulns": []},
+            },
+        )
+        monkeypatch.setattr(vuln_feed, "_cache_dir", lambda cache_dir=None: str(tmp_path))
+        capsys.readouterr()
+
+        assert vuln_feed.query_osv("npm", "lodash", "4.17.20", cache_dir=str(tmp_path), offline=True) == []
+        assert vuln_feed.query_osv("npm", "minimist", "1.2.5", cache_dir=str(tmp_path), offline=True) == []
+        err_npm = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+        assert len(err_npm) == 1
+
+        assert vuln_feed.query_osv("PyPI", "requests", "2.25.0", cache_dir=str(tmp_path), offline=True) == []
+        err_pypi = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+        assert len(err_pypi) == 1
+
+        assert vuln_feed.cache_freshness(str(osv_path), 24)["status"] == "STALE"
+        assert scan_dependencies._vuln_cache_freshness_status() == "STALE"
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX mode check")
+    def test_e_refusal_warns_once_per_path_per_process(self, tmp_path, capsys):
+        osv_path = tmp_path / vuln_feed.OSV_CACHE_FILENAME
+        osv_path.write_text("{}", encoding="utf-8")
+        os.chmod(str(osv_path), 0o664)
+        capsys.readouterr()
+        for i in range(40):
+            assert vuln_feed.query_osv("npm", f"pkg{i}", "1.0.0", cache_dir=str(tmp_path), offline=True) == []
+        err_lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+        assert len(err_lines) == 1
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX owner/mode check")
+    def test_f_root_accepts_dir_owner_when_private_refuses_writable_dir(self, tmp_path, monkeypatch):
+        if os.geteuid() == 0:
+            pytest.skip("test simulates root reading a non-root user's cache")
+        cache_dir = tmp_path / "user_cache"
+        cache_dir.mkdir()
+        os.chmod(str(cache_dir), 0o700)
+        _write_private_json(cache_dir / vuln_feed.KEV_CACHE_FILENAME, _valid_kev_payload())
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+        assert len(vuln_feed.get_kev_cves(cache_dir=str(cache_dir), offline=True)) == 150
+
+        os.chmod(str(cache_dir), 0o775)
+        assert vuln_feed.get_kev_cves(cache_dir=str(cache_dir), offline=True) == set()
+
+        os.chmod(str(cache_dir), 0o777)
+        assert vuln_feed.get_kev_cves(cache_dir=str(cache_dir), offline=True) == set()
+
+        os.chmod(str(cache_dir), 0o700)
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX dir permissions")
+    def test_g_unwritable_cache_dir_returns_false_without_crashing(self, tmp_path, monkeypatch):
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses 0555 directory permissions")
+        cache_dir = tmp_path / "ro_cache"
+        cache_dir.mkdir()
+        old = time.time() - 72 * 3600
+        _write_private_json(cache_dir / vuln_feed.KEV_CACHE_FILENAME, _valid_kev_payload(cached_at=old))
+        fake_feed = {
+            "catalogVersion": "2026.12.02",
+            "dateReleased": "2026-12-02",
+            "vulnerabilities": [{"cveID": f"CVE-2026-{20000 + i:05d}"} for i in range(150)],
+        }
+        monkeypatch.setattr(vuln_feed, "fetch_kev", lambda: fake_feed)
+        os.chmod(str(cache_dir), 0o555)
+        try:
+            ok, msg = vuln_feed.update_kev_cache(cache_dir=str(cache_dir))
+            assert ok is False
+            assert "write failed" in msg.lower()
+            # get_kev_cves falls back cleanly to stale cache instead of raising PermissionError.
+            assert len(vuln_feed.get_kev_cves(cache_dir=str(cache_dir), offline=False)) == 150
+        finally:
+            os.chmod(str(cache_dir), 0o700)
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX mode check")
+    def test_h1_group_writable_0660_refused(self, tmp_path):
+        p = tmp_path / "group_writable.json"
+        p.write_text("{}", encoding="utf-8")
+        os.chmod(str(p), 0o660)
+        assert safe_cache.read_regular_file_bytes(str(p), 1024) is None
+
+    def test_h2_last_resort_rejects_beyond_3600s_future_and_negative(self, tmp_path):
+        kev_path = tmp_path / vuln_feed.KEV_CACHE_FILENAME
+        _write_private_json(kev_path, _valid_kev_payload(cached_at=time.time() + 3601, count=150))
+        assert vuln_feed.get_kev_cves(cache_dir=str(tmp_path), offline=True) == set()
+        _write_private_json(kev_path, _valid_kev_payload(cached_at=-1, count=150))
+        assert vuln_feed.get_kev_cves(cache_dir=str(tmp_path), offline=True) == set()
+
+    def test_h3_osv_non_dict_entry_rejected_offline(self, tmp_path, capsys):
+        vuln_feed._OSV_DEGRADED.clear()
+        osv_path = tmp_path / vuln_feed.OSV_CACHE_FILENAME
+        key = vuln_feed._osv_cache_key("npm", "lodash", "4.17.20")
+        _write_private_json(osv_path, {key: ["not-a-dict"]})
+        capsys.readouterr()
+        assert vuln_feed.query_osv("npm", "lodash", "4.17.20", cache_dir=str(tmp_path), offline=True) == []
+        err_lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+        assert len(err_lines) == 1
+        assert vuln_feed._osv_is_degraded("npm") is True
+        vuln_feed._OSV_DEGRADED.clear()
+
+    def test_h4_suggest_severity_non_dict_severity(self):
+        assert vuln_feed._suggest_severity({"severity": ["CVSS_V3"]}, in_kev=False) == "medium"
+        assert vuln_feed._suggest_severity({"severity": "HIGH"}, in_kev=False) == "medium"
+
+    def test_h5_osv_recursion_error_handled(self, tmp_path, monkeypatch):
+        vuln_feed._OSV_DEGRADED.clear()
+        monkeypatch.setattr(vuln_feed, "_https_fetch", lambda *a, **k: b"{}")
+
+        def _boom(*_a, **_kw):
+            raise RecursionError("deep")
+
+        monkeypatch.setattr(vuln_feed.json, "loads", _boom)
+        assert vuln_feed.query_osv("npm", "lodash", "4.17.20", cache_dir=str(tmp_path), offline=False) == []
+        assert vuln_feed._osv_is_degraded("npm") is True
+        vuln_feed._OSV_DEGRADED.clear()
+
+    def test_h6_post_open_fstat_non_regular_refused(self, tmp_path, monkeypatch):
+        f = tmp_path / "regular.json"
+        _write_private_json(f, {"ok": 1})
+        real_st = os.lstat(str(f))
+
+        class _FifoStat:
+            st_mode = stat.S_IFIFO | 0o600
+            st_ino = real_st.st_ino
+            st_dev = real_st.st_dev
+            st_uid = real_st.st_uid
+            st_mtime = real_st.st_mtime
+            st_size = real_st.st_size
+
+        monkeypatch.setattr(safe_cache.os, "fstat", lambda _fd: _FifoStat())
+        assert safe_cache.read_regular_file_bytes(str(f), 1024) is None
 
 
 class TestMutationRowGuards:

@@ -144,27 +144,15 @@ _CACHE_FILE_MAX_BYTES = 50 * 1024 * 1024  # hard ceiling for any cache read
 
 
 def _load_cache(path, max_age_hours):
-    data, mtime = safe_cache.read_json_cache_file_with_mtime(path, _CACHE_FILE_MAX_BYTES)
+    data = safe_cache.read_json_cache_file(path, _CACHE_FILE_MAX_BYTES)
     if not isinstance(data, dict):
         return None
     cached_at = data.get("_cached_at")
     now = time.time()
-    if not safe_cache.is_valid_cached_at(cached_at, now):
-        # Last resort only: a modest clock step backward (up to 1h) falls back
-        # to file mtime (matching ioc_manager). Far-future timestamps (+24h),
-        # non-finite/non-numeric values, and missing _cached_at stay rejected.
-        if (max_age_hours is None
-                and mtime is not None
-                and isinstance(cached_at, (int, float))
-                and not isinstance(cached_at, bool)
-                and (not isinstance(cached_at, float) or math.isfinite(cached_at))
-                and now + 300 < cached_at <= now + 3600
-                and safe_cache.is_valid_cached_at(mtime, now)):
-            cached_at = mtime
-        else:
-            return None
-    # max_age_hours=None waives ONLY the age limit (stale-cache last
-    # resort); every other gate above still applies.
+    # Last resort waives age limit and tolerates a modest backward clock step (1h).
+    max_future = 3600 if max_age_hours is None else 300
+    if not safe_cache.is_valid_cached_at(cached_at, now, max_future=max_future):
+        return None
     if max_age_hours is not None and cached_at < now - max_age_hours * 3600:
         return None
     return data
@@ -197,8 +185,10 @@ def cache_freshness(path, max_age_hours, now=None):
             return {"status": "RECHECK_REQUIRED", "checked_at": None}
     checked_at = float(cached_at)
     age = max(0.0, now - checked_at)
+    abs_path = os.path.abspath(path)
+    stale = age > max_age_hours * 3600 or any(p == abs_path for p, _ in _OSV_STALE_WARNED)
     return {
-        "status": "FRESH" if age <= max_age_hours * 3600 else "STALE",
+        "status": "STALE" if stale else "FRESH",
         "checked_at": checked_at,
         "age_seconds": age,
     }
@@ -300,7 +290,10 @@ def update_kev_cache(cache_dir=None):
         "count": len(cve_ids),
         "cve_ids": cve_ids,
     }
-    _atomic_write(_cache_path(KEV_CACHE_FILENAME, cache_dir), payload)
+    try:
+        _atomic_write(_cache_path(KEV_CACHE_FILENAME, cache_dir), payload)
+    except OSError as e:
+        return False, f"KEV cache write failed: {e}"
     return True, f"KEV catalog cached: {len(cve_ids)} CVEs (v{payload['catalogVersion']})"
 
 
@@ -388,6 +381,17 @@ def _osv_cache_key(ecosystem, name, version):
 # when OSV is briefly rate-limiting (429) or down (5xx). Not persisted.
 _OSV_DEGRADED = {}
 _OSV_DEGRADED_TTL_SEC = 60
+_OSV_STALE_WARNED = set()
+
+
+def _osv_note_stale_hit(ecosystem, cache_dir=None):
+    key = (os.path.abspath(_cache_path(OSV_CACHE_FILENAME, cache_dir)), ecosystem)
+    if key not in _OSV_STALE_WARNED:
+        _OSV_STALE_WARNED.add(key)
+        print(
+            f"[!] OSV cache has expired entries for {ecosystem} (offline); results may be incomplete",
+            file=sys.stderr,
+        )
 
 
 def _osv_is_degraded(ecosystem):
@@ -460,27 +464,23 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     entry = cache.get(key)
     now = time.time()
     if entry is not None:
-        if isinstance(entry, dict):
-            cached_at = entry.get("_cached_at")
-            vulns_cached = entry.get("vulns")
-            if (safe_cache.is_valid_cached_at(cached_at, now)
-                    and isinstance(vulns_cached, list)
-                    and all(_is_valid_cached_osv_vuln(v) for v in vulns_cached)):
-                age_h = (now - cached_at) / 3600
-                if age_h <= OSV_CACHE_MAX_AGE_HOURS:
-                    return vulns_cached
-            else:
-                print(
-                    f"[!] OSV cache entry rejected for {ecosystem}/{name}@{version}",
-                    file=sys.stderr,
-                )
-                _osv_mark_degraded(ecosystem)
+        cached_at = entry.get("_cached_at") if isinstance(entry, dict) else None
+        vulns_cached = entry.get("vulns") if isinstance(entry, dict) else None
+        if (isinstance(entry, dict)
+                and safe_cache.is_valid_cached_at(cached_at, now)
+                and isinstance(vulns_cached, list)
+                and all(_is_valid_cached_osv_vuln(v) for v in vulns_cached)):
+            if (now - cached_at) / 3600 <= OSV_CACHE_MAX_AGE_HOURS:
+                return vulns_cached
+            if offline:
+                _osv_note_stale_hit(ecosystem, cache_dir)
         else:
             print(
                 f"[!] OSV cache entry rejected for {ecosystem}/{name}@{version}",
                 file=sys.stderr,
             )
-            _osv_mark_degraded(ecosystem)
+            if offline:
+                _osv_mark_degraded(ecosystem)
 
     if offline:
         return []
