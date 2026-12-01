@@ -304,7 +304,6 @@ class TestStSa001AndStSt001:
 
     @pytest.mark.parametrize("rel,content", [
         ("base_events.py", "# don't log parameters: they may contain sensitive information\n"),
-        ("version.py", "# don't change, don't track in version control\n"),
         ("auth.js", "// never log secrets or tokens\n"),
     ])
     def test_benign_st_st_001_comment_goes_quiet(self, rel, content):

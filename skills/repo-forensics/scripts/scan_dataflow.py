@@ -72,9 +72,13 @@ PYTHON_SUBPROCESS_SINK = PYTHON_SINKS[5]
 JS_NETWORK_SINKS = frozenset(JS_SINKS[:3] + JS_SINKS[-1:])
 
 _SUBSCRIPT_ASSIGN_RE = re.compile(r'^(\w+)\s*\[[^\]]+\]\s*=(?!=)\s*(.*)')
-_DICT_UPDATE_RE = re.compile(r'^(\w+)\.update\s*\((.*)\)')
+_DICT_UPDATE_RE = re.compile(r'^(\w+)\.(?:update|setdefault)\s*\((.*)\)')
 _ENV_MUTATION_EXTERNAL_RE = re.compile(
     r'\b(?:open|urlopen|requests\.\w+|httpx\.\w+|urllib\.\w+)\s*\('
+)
+_DANGEROUS_ENV_KEY_RE = re.compile(
+    r'''(?:['"](?:LD_PRELOAD|DYLD_[A-Z0-9_]*|PYTHONPATH|NODE_OPTIONS|BASH_ENV|PATH|GIT_[A-Z0-9_]*)['"]'''
+    r'''|\b(?:LD_PRELOAD|DYLD_[A-Z0-9_]*|PYTHONPATH|NODE_OPTIONS|BASH_ENV|PATH|GIT_[A-Z0-9_]*)\s*=)'''
 )
 
 
@@ -249,19 +253,32 @@ def analyze_file(file_path, rel_path):
                             scope[1][var_name] = tainted_vars[var_name]
                             break
 
-        # Track mutations of an os.environ.copy() dict from non-copy tainted or external values.
+        # Track mutations of an os.environ.copy() dict from dangerous env keys,
+        # non-copy tainted vars, or external values.
         if lang == 'python':
             mut_m = _SUBSCRIPT_ASSIGN_RE.match(line_stripped) or _DICT_UPDATE_RE.match(line_stripped)
             if mut_m:
                 mut_var, mut_rhs = mut_m.group(1), mut_m.group(2)
                 if mut_var in tainted_vars and tainted_vars[mut_var][1] == "os.environ.copy()":
-                    for tvar, (src_line, src_desc) in list(tainted_vars.items()):
-                        if src_desc != "os.environ.copy()" and re.search(r'\b' + re.escape(tvar) + r'\b', mut_rhs):
-                            tainted_vars[mut_var] = (src_line, src_desc)
-                            break
+                    new_taint = None
+                    if _DANGEROUS_ENV_KEY_RE.search(line_stripped):
+                        new_taint = (line_no, "dangerous env var injection")
                     else:
-                        if _ENV_MUTATION_EXTERNAL_RE.search(mut_rhs):
-                            tainted_vars[mut_var] = (line_no, "external input into env")
+                        for tvar, (src_line, src_desc) in list(tainted_vars.items()):
+                            if src_desc != "os.environ.copy()" and re.search(r'\b' + re.escape(tvar) + r'\b', mut_rhs):
+                                new_taint = (src_line, src_desc)
+                                break
+                        if new_taint is None and _ENV_MUTATION_EXTERNAL_RE.search(mut_rhs):
+                            new_taint = (line_no, "external input into env")
+                    if new_taint is not None:
+                        tainted_vars[mut_var] = new_taint
+                        if mut_var in scopes[-1][2]:
+                            scopes[0][1][mut_var] = new_taint
+                        elif mut_var in scopes[-1][3]:
+                            for scope in reversed(scopes[:-1]):
+                                if scope[5] and mut_var in scope[4]:
+                                    scope[1][mut_var] = new_taint
+                                    break
 
         # Check if any tainted variable reaches a sink
         sink_text = assign_m.group(2) if assign_m else line_stripped
@@ -315,18 +332,49 @@ def build_import_graph(repo_path, ignore_patterns):
     return imports
 
 
+def _collect_all_exports(tree):
+    """Return string names listed in __all__ assignments or mutations."""
+    exported = set()
+    _str_types = (ast.Constant,) + ((ast.Str,) if hasattr(ast, 'Str') else ())
+
+    def _add_strings(expr):
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                exported.add(sub.value)
+            elif hasattr(ast, 'Str') and isinstance(sub, ast.Str):
+                exported.add(sub.s)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == '__all__' for t in node.targets):
+                _add_strings(node.value)
+        elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == '__all__':
+                _add_strings(node.value)
+        elif isinstance(node, ast.Call):
+            if (isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == '__all__'
+                    and node.func.attr in ('append', 'extend')):
+                for arg in node.args:
+                    _add_strings(arg)
+    return exported
+
+
 def _imported_names_used(content, lang, tmod):
-    """True when a name imported from tmod is actually used after the import."""
+    """True when a name imported from tmod is used or re-exported in the file."""
     if lang == 'python':
         try:
             tree = ast.parse(content)
-            bound = []  # list of (import_lineno, name)
+            bound = []  # list of ((lineno, col_offset), name)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         parts = alias.name.split('.')
                         if parts[0] == tmod or parts[-1] == tmod:
-                            bound.append((node.lineno, alias.asname or parts[0]))
+                            if alias.asname and alias.asname == parts[-1]:
+                                return True
+                            bound.append(((node.lineno, node.col_offset), alias.asname or parts[0]))
                 elif isinstance(node, ast.ImportFrom):
                     mod = node.module or ''
                     parts = mod.split('.') if mod else []
@@ -335,26 +383,43 @@ def _imported_names_used(content, lang, tmod):
                         if mod_matches:
                             if alias.name == '*':
                                 return True
-                            bound.append((node.lineno, alias.asname or alias.name))
+                            if alias.asname == alias.name:
+                                return True
+                            bound.append(((node.lineno, node.col_offset), alias.asname or alias.name))
                         elif alias.name == tmod:
-                            bound.append((node.lineno, alias.asname or alias.name))
+                            if alias.asname == alias.name:
+                                return True
+                            bound.append(((node.lineno, node.col_offset), alias.asname or alias.name))
             if not bound:
                 return False
             earliest = {}
-            for ln, name in bound:
-                if name not in earliest or ln < earliest[name]:
-                    earliest[name] = ln
-            for node in ast.walk(tree):
+            for pos, name in bound:
+                if name not in earliest or pos < earliest[name]:
+                    earliest[name] = pos
+            if _collect_all_exports(tree) & set(earliest.keys()):
+                return True
+
+            def _has_load(node, in_func=False):
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                    imp_ln = earliest.get(node.id)
-                    if imp_ln is not None and node.lineno > imp_ln:
+                    imp_pos = earliest.get(node.id)
+                    if imp_pos is not None:
+                        if in_func or (node.lineno, node.col_offset) > imp_pos:
+                            return True
+                next_in_func = in_func or isinstance(
+                    node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+                )
+                for child in ast.iter_child_nodes(node):
+                    if _has_load(child, next_in_func):
                         return True
-            return False
+                return False
+
+            return _has_load(tree)
         except (SyntaxError, ValueError, RecursionError):
             lines = content.split('\n')
             for idx, line in enumerate(lines):
-                if re.search(r'\b(?:from|import)\s+[\w.]*\b' + re.escape(tmod) + r'\b', line):
-                    rest = '\n'.join(lines[idx + 1:])
+                m = re.search(r'\b(?:from|import)\s+[\w.]*\b' + re.escape(tmod) + r'\b', line)
+                if m:
+                    rest = line[m.end():] + '\n' + '\n'.join(lines[idx + 1:])
                     if re.search(r'\b' + re.escape(tmod) + r'\b', rest):
                         return True
             return False
@@ -364,6 +429,14 @@ def _imported_names_used(content, lang, tmod):
         for idx, line in enumerate(lines):
             if tmod not in line:
                 continue
+            if re.search(
+                r'(?:export\s+(?:\*|\{[^}]+\})\s+from\s+["\'][^"\']*'
+                + re.escape(tmod) + r'(?:\.[jt]s)?["\']'
+                r'|module\.exports\s*=\s*require\s*\(\s*["\'][^"\']*'
+                + re.escape(tmod) + r'(?:\.[jt]s)?["\']\s*\))',
+                line,
+            ):
+                return True
             m = re.search(
                 r'(?:(?:const|let|var)\s+(\{[^}]+\}|\w+)\s*=\s*require\s*\(\s*["\'][^"\']*'
                 + re.escape(tmod) + r'(?:\.[jt]s)?["\']\s*\)'
@@ -388,7 +461,7 @@ def _imported_names_used(content, lang, tmod):
                         names.append(part)
             elif raw_bind:
                 names.append(raw_bind.strip())
-            rest = '\n'.join(lines[idx + 1:])
+            rest = line[m.end():] + '\n' + '\n'.join(lines[idx + 1:])
             for name in names:
                 if name and re.search(r'\b' + re.escape(name) + r'\b', rest):
                     return True

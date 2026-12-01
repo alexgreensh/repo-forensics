@@ -30,7 +30,21 @@ HEX_PATTERN = re.compile(r'(?:0x)?[a-fA-F0-9]{64,}')
 _SHA256SUM_LINE = re.compile(r'[a-fA-F0-9]{64} [ *]\S.*')
 _SHA256SUM_NAMES = {'checksums.sha256', 'sha256sums'}
 _BINARY_LITERAL = re.compile(r'^0[bB][01]+$')
+_BINARY_SAFE_ASSIGN = re.compile(
+    r'(?i)\b\w*(?:mask|bits|table|flags)\s*(?::[^=]+)?=\s*$'
+)
 _JSON_CHECKSUM_NAMES = re.compile(r'(?i)(?:checksums?|sha256sums?|hashes?|digests?|manifest)\.json$')
+
+
+def _is_benign_binary_literal(stripped, match):
+    """Quiet 0b literals only when <= 64 bits or assigned to *mask/*bits/*table/*flags."""
+    matched = match.group(0)
+    if not _BINARY_LITERAL.fullmatch(matched):
+        return False
+    if len(matched) - 2 <= 64:
+        return True
+    before = stripped[:match.start()]
+    return _BINARY_SAFE_ASSIGN.search(before) is not None
 
 
 def _is_repeated_hex_run(text):
@@ -298,7 +312,7 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
             # once-per-file detect_encoded_blobs pass above).
             for m in HEX_PATTERN.finditer(stripped):
                 matched = m.group(0)
-                if (_BINARY_LITERAL.fullmatch(matched)
+                if (_is_benign_binary_literal(stripped, m)
                         or _is_repeated_hex_run(matched)
                         or _is_sha256_manifest_hash(rel_path, stripped, m)
                         or _is_json_checksum_manifest_hash(rel_path, stripped, m)

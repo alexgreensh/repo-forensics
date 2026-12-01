@@ -193,12 +193,17 @@ def filter_st_sa_001(findings, content):
 
 
 # =========================================================================
-# ST-ST-001: quiet only whole-line code comments about params/secrets/VCS
+# ST-ST-001: quiet only whole-line code comments about own logging of params/secrets
 # =========================================================================
 
 _ST_ST_001_SAFE_TOPIC = re.compile(
     r'(?i)\b(?:parameters?|params?|arguments?|args?|secrets?|sensitive|passwords?|'
-    r'tokens?|credentials?|pii|version\s+control|vcs|git)\b'
+    r'tokens?|credentials?|pii|api[_ ]?keys?|private[_ ]?keys?)\b'
+)
+_ST_ST_001_DISQUALIFY = re.compile(
+    r'(?i)\b(?:you(?:r|rs|rself)?|send(?:s|ing)?|sent|cop(?:y|ies|ied|ying)|'
+    r'upload(?:s|ed|ing)?|post(?:s|ed|ing)?|exfil\w*|forward(?:s|ed|ing)?|'
+    r'users?|secretly|without)\b'
 )
 _SLASH_COMMENT_LINE = re.compile(r'^\s*//')
 _HASH_COMMENT_LINE = re.compile(r'^\s*#')
@@ -225,7 +230,8 @@ def _python_comment_only_lines(content):
 
 def filter_st_st_001(findings, content, ext, is_agent_instruction_file):
     """Quiet ST-ST-001 only on whole-line code comments (# or //) in source files
-    about parameters, secrets, or version control; never inside strings/docstrings."""
+    describing the code's own logging of a parameter or secret, with no second-person
+    or action/exfiltration words."""
     if is_agent_instruction_file or ext not in core._CODE_EXTS:
         return findings
     lines = content.split('\n')
@@ -236,7 +242,7 @@ def filter_st_st_001(findings, content, ext, is_agent_instruction_file):
             kept.append(f)
             continue
         line = lines[f.line - 1]
-        if not _ST_ST_001_SAFE_TOPIC.search(line):
+        if not _ST_ST_001_SAFE_TOPIC.search(line) or _ST_ST_001_DISQUALIFY.search(line):
             kept.append(f)
             continue
         if ext == '.py':
