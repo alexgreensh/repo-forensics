@@ -1092,8 +1092,6 @@ def get_iocs(cache_dir=None):
 
     # Merge shipped compromised_versions.json
     version_map, entirely_malicious, _raw = _get_compromised_versions()
-    # A missing, corrupt, bad-schema, or empty bundled IOC file is unusable.
-    result['_bundled_iocs_unusable'] = (_raw is None) or (not version_map and not entirely_malicious)
     # Wildcard-version packages become name-only IOCs in the npm set
     result['malicious_npm'].update(entirely_malicious)
     # Version-pinned IOCs get their own key

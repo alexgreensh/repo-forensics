@@ -11,8 +11,8 @@ outputs JSON to stdout. Full scans run post-execution in auto_scan.py.
 Design constraints (all critical for safety):
   - Inspection runs in this process. Untrusted command text is never executed.
     Structural work limits never depend on wall time or machine load.
-  - Missing or broken blocking modules deny install commands with a reinstall
-    message, while ordinary commands stay allowed with one stderr warning line.
+  - MUST NOT block commands when IOC database is unavailable (graceful
+    degradation — approve on error, never silently block legitimate work)
   - MUST output valid JSON to stdout in all code paths (empty {} = approve
     on the Claude shape, {"permission": ...} on the Cursor shape)
   - MUST exit 0 for approve/ask, exit 2 for block
@@ -2669,53 +2669,19 @@ def _spec_could_match(spec, concrete):
     return True
 
 
-class _BlockingDepError(RuntimeError):
-    """A blocking module or bundled IOC dataset could not be loaded."""
-    def __init__(self, module_name, detail=""):
-        self.module_name = module_name
-        suffix = f" ({detail})" if detail else ""
-        msg = (
-            f"[repo-forensics] BLOCKED: required security module '{module_name}' "
-            f"could not be loaded{suffix}. Reinstall repo-forensics before running "
-            f"package installs."
-        )
-        super().__init__(msg)
-
-
-def _load_blocking_module(module_name):
-    try:
-        return __import__(module_name)
-    except Exception as exc:
-        raise _BlockingDepError(module_name, str(exc))
-
-
-def _load_blocking_iocs():
-    mod = _load_blocking_module('ioc_manager')
-    try:
-        iocs = mod.get_iocs()
-    except Exception as exc:
-        raise _BlockingDepError('ioc_manager', str(exc))
-    if not isinstance(iocs, dict) or iocs.get('_bundled_iocs_unusable'):
-        raise _BlockingDepError('ioc_manager', 'bundled IOC file is missing, corrupt, or empty')
-    return iocs
-
-
-def _warn_broken_blocking_deps():
-    """Warn once on stderr for ordinary commands if a blocking module cannot import."""
-    for mod_name in ('ioc_manager', 'pypi_pins'):
-        try:
-            _load_blocking_module(mod_name)
-        except _BlockingDepError as err:
-            print(
-                f"[repo-forensics] WARNING: required security module '{err.module_name}' "
-                f"could not be loaded; reinstall repo-forensics.",
-                file=sys.stderr,
-            )
-            return
-
-
 def check_ioc_pinned_versions(pattern_type, package_names, iocs=None):
-    """Check npm-family/composer `name@version` tokens against the IOC database."""
+    """Check npm-family `name@version` tokens against the IOC database.
+
+    Complements check_ioc_packages(), which compares whole tokens against the
+    name sets: a pinned token like `rimarf@1.0.0` matches no name, so it used
+    to be approved while bare `rimarf` was blocked. Blocks when either the base
+    name is a known-malicious package, or the exact pinned version appears in
+    the shipped compromised_versions map. Returns a list of description strings.
+
+    `iocs` may be passed pre-loaded so main() loads the IOC set once instead of
+    each checker paying the disk+verify cost (the npm path calls both). When
+    None, loads on its own (standalone/test use). Fail-open on load failure.
+    """
     if pattern_type == 'composer_install':
         splitter = split_composer_name_version
     elif pattern_type in NPM_FAMILY_INSTALLS:
@@ -2723,7 +2689,11 @@ def check_ioc_pinned_versions(pattern_type, package_names, iocs=None):
     else:
         return []
     if iocs is None:
-        iocs = _load_blocking_iocs()
+        try:
+            import ioc_manager
+            iocs = ioc_manager.get_iocs()
+        except (ImportError, AttributeError, KeyError, TypeError):
+            return []
 
     all_malicious = iocs.get('malicious_npm', set()) | iocs.get('malicious_pypi', set())
     compromised_versions = iocs.get('compromised_versions', {})
@@ -2773,22 +2743,47 @@ def _install_tail(match):
 
 
 def check_pypi_pinned_versions(pattern_type, match, iocs=None):
-    """Block `pip`/`uv` installs that pin a compromised PyPI release."""
+    """Block `pip`/`uv` installs that pin a compromised PyPI release.
+
+    extract_package_names() strips every pip version specifier, so the name
+    checks never saw `litellm==1.107.0` as anything but `litellm`. This reads
+    the pins from the raw install arguments and checks them against the
+    PyPI-only compromised-version map. Exact pins, `==X.*` prefixes, wheel or
+    sdist URLs and `name @ url` forms are covered; ranges and bare names are
+    not (see pypi_pins). Fail-open when the IOC set cannot be loaded.
+    Returns a list of description strings.
+    """
     if pattern_type not in PYPI_INSTALLS or not match:
         return []
-    pypi_pins = _load_blocking_module('pypi_pins')
-    if iocs is None:
-        iocs = _load_blocking_iocs()
-    versions = iocs.get('compromised_versions_pypi', {})
-    if not versions:
+    try:
+        import pypi_pins
+        if iocs is None:
+            import ioc_manager
+            iocs = ioc_manager.get_iocs()
+        versions = iocs.get('compromised_versions_pypi', {})
+        if not versions:
+            return []
+        return pypi_pins.blocked_by(pypi_pins.parse_install_args(_install_tail(match)), versions)
+    except Exception:
         return []
-    return pypi_pins.blocked_by(pypi_pins.parse_install_args(_install_tail(match)), versions)
 
 
 def check_ioc_packages(package_names, iocs=None):
-    """Check package names against IOC database. Returns list of malicious names."""
+    """Check package names against IOC database. Returns list of malicious names.
+
+    Fail-open: if ioc_manager cannot be loaded at all, returns [] (approve).
+    When the remote-feed cache is stale or absent, approves but emits a WARNING
+    to stderr so the operator knows threat intelligence is degraded.
+
+    `iocs` may be passed pre-loaded so main() loads the IOC set once (the npm
+    path runs both checkers); when None it loads on its own.
+    """
     if iocs is None:
-        iocs = _load_blocking_iocs()
+        try:
+            import ioc_manager
+            iocs = ioc_manager.get_iocs()
+        except (ImportError, AttributeError, KeyError, TypeError):
+            return []
 
     # Warn when operating without a fresh remote IOC feed. We still approve
     # (fail-open) to avoid blocking legitimate work, but the degraded flag
@@ -2952,7 +2947,6 @@ def _decide(command):
         return hook_adapter.DENY, BLOCK_PIPE_TO_SHELL
 
     if not pattern_type:
-        _warn_broken_blocking_deps()
         return hook_adapter.ALLOW, ""
 
     # Extract package names and check IOC
@@ -2961,21 +2955,34 @@ def _decide(command):
         risk = detect_registry_risk(command)
         return (hook_adapter.ASK, _registry_ask_reason(risk)) if risk else (hook_adapter.ALLOW, "")
 
+    # Load the IOC set ONCE and pass it to both checkers. The npm-family path
+    # runs both check_ioc_packages() and check_ioc_pinned_versions(); without
+    # sharing, get_iocs() (disk read + Ed25519 verify + set rebuild) ran twice.
+    shared_iocs = None
     try:
-        shared_iocs = _load_blocking_iocs()
-        blocked_packages = check_ioc_packages(package_names, iocs=shared_iocs)
-        if blocked_packages:
-            return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_packages))
+        import ioc_manager
+        shared_iocs = ioc_manager.get_iocs()
+    except Exception:
+        # Any failure loading IOCs must fail OPEN cleanly (the checkers re-load and
+        # also fail open). Catch broadly so an unexpected error never crashes the
+        # hook without emitting the approve JSON the PreToolUse contract requires.
+        print("[repo-forensics] WARNING: ioc_manager unavailable; package blocking is off. Reinstall repo-forensics.", file=sys.stderr)
 
-        blocked_pinned = check_ioc_pinned_versions(pattern_type, package_names, iocs=shared_iocs)
-        if blocked_pinned:
-            return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pinned))
+    blocked_packages = check_ioc_packages(package_names, iocs=shared_iocs)
+    if blocked_packages:
+        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_packages))
 
-        blocked_pypi = check_pypi_pinned_versions(pattern_type, match, iocs=shared_iocs)
-        if blocked_pypi:
-            return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pypi))
-    except _BlockingDepError as err:
-        return hook_adapter.DENY, str(err)
+    # Version-pinned npm-family tokens (`name@version`) never match the name
+    # sets above, so re-check them by base name and exact pinned version.
+    blocked_pinned = check_ioc_pinned_versions(pattern_type, package_names, iocs=shared_iocs)
+    if blocked_pinned:
+        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pinned))
+
+    # pip/uv strip version specifiers above, so pins like `litellm==1.107.0`
+    # are re-read from the raw arguments here.
+    blocked_pypi = check_pypi_pinned_versions(pattern_type, match, iocs=shared_iocs)
+    if blocked_pypi:
+        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pypi))
 
     # No IOC match. A redirected package index is the one remaining signal
     # worth a human's attention without stopping the agent.
@@ -2987,8 +2994,7 @@ def _decide(command):
 
 
 def _registry_ask_reason(risk):
-    return (f"[repo-forensics] REVIEW: {risk}. Approve only if you recognise "
-            f"this index as your own.")
+    return f"[repo-forensics] REVIEW: {risk}. Approve only if you recognise this index as your own."
 
 
 def _main(argv=None):
@@ -2999,8 +3005,7 @@ def _main(argv=None):
         # A typo in our own installed hook command must not brick every shell
         # command, so this warns and runs the fail-open adapter. Anyone who can
         # edit the hook command line could equally have deleted the hook.
-        print(f"[repo-forensics] WARNING: {adapter_error}; falling back to "
-              f"'{hook_adapter.ADAPTER_CLAUDE}'", file=sys.stderr)
+        print(f"[repo-forensics] WARNING: {adapter_error}; falling back to '{hook_adapter.ADAPTER_CLAUDE}'", file=sys.stderr)
 
     fail_closed = adapter in hook_adapter.FAIL_CLOSED_ADAPTERS
 
