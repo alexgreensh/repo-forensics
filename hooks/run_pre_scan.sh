@@ -27,6 +27,28 @@ case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
     *) _RF_RELATIVE_HOME=1; unset HOME ;;
 esac
+_rf_clean_path=""
+_rf_had_ifs=0
+if [ "${IFS+x}" = "x" ]; then
+    _rf_had_ifs=1
+    _rf_old_ifs="$IFS"
+fi
+set -f
+IFS=:
+for _rf_p in ${PATH:-}; do
+    case "$_rf_p" in
+        /*) _rf_clean_path="${_rf_clean_path:+$_rf_clean_path:}$_rf_p" ;;
+    esac
+done
+set +f
+if [ "$_rf_had_ifs" = "1" ]; then
+    IFS="$_rf_old_ifs"
+else
+    unset IFS
+fi
+PATH="$_rf_clean_path"
+export PATH
+unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
@@ -41,6 +63,13 @@ if [ "$_RF_RELATIVE_HOME" = "1" ]; then
         case "${XDG_CACHE_HOME:-}" in
             /*|[A-Za-z]:[\\/]*) ;;
             *) export XDG_CACHE_HOME="$_RF_TMP_HOME/.cache" ;;
+        esac
+    else
+        # Fallback to an empty absolute folder so Python never resolves the real account home.
+        export HOME="/var/empty"
+        case "${XDG_CACHE_HOME:-}" in
+            /*|[A-Za-z]:[\\/]*) ;;
+            *) export XDG_CACHE_HOME="/var/empty" ;;
         esac
     fi
 fi

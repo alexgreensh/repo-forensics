@@ -26,14 +26,12 @@ case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
     *) _RF_RELATIVE_HOME=1; unset HOME ;;
 esac
-export PYTHONSAFEPATH=1
-export PYTHONNOUSERSITE=1
-# --- repo-forensics: python-env-sanitize end ---
-
-# Drop empty, "." and relative PATH entries so cwd binaries cannot win lookups,
-# then append trusted system roots as a floor for stripped/non-FHS environments.
 _rf_clean_path=""
-_rf_old_ifs="$IFS"
+_rf_had_ifs=0
+if [ "${IFS+x}" = "x" ]; then
+    _rf_had_ifs=1
+    _rf_old_ifs="$IFS"
+fi
 set -f
 IFS=:
 for _rf_p in ${PATH:-}; do
@@ -42,10 +40,20 @@ for _rf_p in ${PATH:-}; do
     esac
 done
 set +f
-IFS="$_rf_old_ifs"
-unset _rf_old_ifs _rf_p
-PATH="${_rf_clean_path:+$_rf_clean_path:}/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
-unset _rf_clean_path
+if [ "$_rf_had_ifs" = "1" ]; then
+    IFS="$_rf_old_ifs"
+else
+    unset IFS
+fi
+PATH="$_rf_clean_path"
+export PATH
+unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
+export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
+# --- repo-forensics: python-env-sanitize end ---
+
+# Append trusted system roots as a floor for stripped/non-FHS environments.
+PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
 if [ -n "${HOME:-}" ]; then
     PATH="$PATH:$HOME/.nix-profile/bin"
 fi
@@ -283,7 +291,7 @@ unset _rf_env_var _rf_env_val _rf_env_abs
 _RF_PRIVATE_HOME=""
 if [ "$_RF_RELATIVE_HOME" = "1" ]; then
     echo "[repo-forensics] Relative HOME ignored; using private temp folder for cache." >&2
-    _RF_PRIVATE_HOME="$(mktemp -d)"
+    _RF_PRIVATE_HOME="$(mktemp -d 2>/dev/null)" && [ -n "$_RF_PRIVATE_HOME" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
     mkdir -p "$_RF_PRIVATE_HOME/cache"
     export HOME="$_RF_PRIVATE_HOME"
     export XDG_CACHE_HOME="$_RF_PRIVATE_HOME/cache"
@@ -384,7 +392,7 @@ if $UPDATE_VULNS && ! $OFFLINE; then
     echo "[*] Updating CISA KEV catalog..."
     "${PYTHON[@]}" "$SKILL_DIR/vuln_feed.py" --update || true
 fi
-TMPDIR=$(mktemp -d)
+TMPDIR=$(mktemp -d 2>/dev/null) && [ -n "$TMPDIR" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
 # shellcheck disable=SC2329  # invoked indirectly via trap
 cleanup() { local _saved=$?; trap - EXIT INT TERM; set +e; local _j; _j=$(jobs -p 2>/dev/null); [ -n "$_j" ] && kill -TERM $_j 2>/dev/null; wait 2>/dev/null; exec 3>&- 2>/dev/null; rm -rf "$TMPDIR" ${_RF_PRIVATE_HOME:+"$_RF_PRIVATE_HOME"}; exit "$_saved"; }
 trap cleanup EXIT INT TERM

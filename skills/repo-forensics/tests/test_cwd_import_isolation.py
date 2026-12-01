@@ -180,6 +180,18 @@ def test_safe_exec_rejects_cwd_and_scanned_root_tools(tmp_path):
     assert resolved is not None and os.path.isabs(resolved)
     assert os.path.realpath(resolved) == os.path.realpath(str(good))
 
+    # Reject a shutil.which result outside the cleaned PATH entries (Windows Python < 3.12 cwd fallback)
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+    cwd_fake = other_cwd / ("mytool.exe" if os.name == "nt" else "mytool")
+    cwd_fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    cwd_fake.chmod(0o755)
+    with mock.patch.object(_safe_exec.shutil, "which", return_value=str(cwd_fake)):
+        assert _safe_exec.resolve_tool("mytool", scanned_root=str(scanned), path_env=str(trusted)) is None
+
+    # scan_provenance imports _safe_exec.resolve_tool instead of duplicating it
+    assert scan_provenance._resolve_tool is _safe_exec.resolve_tool
+
 
 def test_probe_npm_npmrc_and_registry_pinning(tmp_path):
     repo_with_npmrc = tmp_path / "with_npmrc"
@@ -293,3 +305,208 @@ def test_session_hook_sigterm_kills_deep_scan_scanners(tmp_path):
             except OSError:
                 pass
         _kill_pgroup(pgid, proc)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mktemp shim test")
+def test_run_forensics_mktemp_failure_exits_99(tmp_path):
+    """Both mktemp calls in run_forensics.sh emit one stderr line and exit 99 on failure."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    (repo_dir / "README.md").write_text("clean\n", encoding="utf-8")
+
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_mktemp = fake_bin / "mktemp"
+    fake_mktemp.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_mktemp.chmod(0o755)
+
+    bad_path = str(fake_bin) + ":" + os.environ.get("PATH", "/usr/bin:/bin")
+
+    # 1. Main TMPDIR mktemp failure (normal absolute HOME)
+    env_abs = _isolated_env(tmp_path, {"PATH": bad_path})
+    res_main = subprocess.run(
+        sh_argv(RUN_FORENSICS, str(repo_dir), "--skill-scan", "--offline", "--format", "json"),
+        cwd=str(tmp_path),
+        env=env_abs,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res_main.returncode == 99, "Expected exit 99, got %d stderr=%r" % (res_main.returncode, res_main.stderr)
+    err_lines = [ln for ln in res_main.stderr.splitlines() if ln.strip()]
+    assert len(err_lines) == 1, "Expected 1 stderr line, got %r" % (err_lines,)
+    assert "temp" in err_lines[0].lower()
+
+    # 2. Relative-HOME private folder mktemp failure
+    env_rel = _isolated_env(tmp_path, {"PATH": bad_path, "HOME": "."})
+    res_rel = subprocess.run(
+        sh_argv(RUN_FORENSICS, str(repo_dir), "--skill-scan", "--offline", "--format", "json"),
+        cwd=str(tmp_path),
+        env=env_rel,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res_rel.returncode == 99, "Expected exit 99 on relative HOME, got %d stderr=%r" % (
+        res_rel.returncode, res_rel.stderr
+    )
+    rel_err_lines = [ln for ln in res_rel.stderr.splitlines() if ln.strip()]
+    assert any("temp" in ln.lower() for ln in rel_err_lines)
+    assert rel_err_lines[-1].lower().find("cannot create temp") != -1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group signal test")
+def test_proc_group_sigkills_term_ignoring_stub_without_timeout_tool(tmp_path):
+    """On a PATH without timeout/gtimeout, a TERM-ignoring stub (sleeping <=10s)
+    must be SIGKILLed immediately after the leader exits, on both timeout and signal paths."""
+    import _proc_group
+
+    harness_scripts = tmp_path / "harness" / "scripts"
+    harness_repo = tmp_path / "harness" / "repo"
+    pid_dir = tmp_path / "pids"
+    for d in (harness_scripts, harness_repo, pid_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (harness_repo / "README.md").write_text("clean\n", encoding="utf-8")
+
+    # Patch harness runner copy: single TERM-ignoring scanner and no timeout tool
+    runner_text = open(RUN_FORENSICS, "r", encoding="utf-8").read()
+    runner_text, n_full = re.subn(
+        r"FULL_SCANNERS=\(\n.*?\n\)",
+        'FULL_SCANNERS=(\n    "term_ign:scan_term_ign.py"\n)',
+        runner_text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    assert n_full == 1
+    runner_text = runner_text.replace('TIMEOUT_CMD="$_RF_TIMEOUT_CMD"', 'TIMEOUT_CMD=""')
+    runner_dst = harness_scripts / "run_forensics.sh"
+    runner_dst.write_text(runner_text, encoding="utf-8")
+    runner_dst.chmod(0o755)
+
+    (harness_scripts / "scan_term_ign.py").write_text(
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "p = os.path.join(os.environ['RF_TEST_PID_DIR'], 'stub.pid')\n"
+        "open(p, 'w').write(str(os.getpid()))\n"
+        "time.sleep(10)\n",
+        encoding="utf-8",
+    )
+
+    # Filter any directory containing timeout or gtimeout out of PATH
+    no_timeout_path = os.pathsep.join(
+        d for d in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep)
+        if d and not os.path.exists(os.path.join(d, "timeout"))
+        and not os.path.exists(os.path.join(d, "gtimeout"))
+    ) or "/usr/bin:/bin"
+
+    def _wait_pid_file(pf, limit=8.0):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            if pf.exists():
+                raw = pf.read_text(encoding="utf-8").strip()
+                if raw.isdigit():
+                    return int(raw)
+            time.sleep(0.05)
+        return None
+
+    def _is_alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def _assert_dead_quickly(pid, limit=3.0):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            if not _is_alive(pid):
+                return
+            time.sleep(0.05)
+        assert not _is_alive(pid), "TERM-ignoring stub pid %d survived cleanup" % pid
+
+    # 1. Timeout path (kill_process_group via run_tracked_subprocess)
+    pid_file = pid_dir / "stub.pid"
+    env = _isolated_env(tmp_path, {"RF_TEST_PID_DIR": str(pid_dir), "PATH": no_timeout_path})
+    driver_to = tmp_path / "driver_timeout.py"
+    driver_to.write_text(
+        "import subprocess, sys\n"
+        "sys.path.insert(0, %r)\n"
+        "import _proc_group\n"
+        "try:\n"
+        "    _proc_group.run_tracked_subprocess(['bash', %r, %r, '--offline', '--format', 'json'], timeout=2, cwd=%r, start_new_session=True)\n"
+        "except subprocess.TimeoutExpired:\n"
+        "    pass\n"
+        % (SCRIPTS_DIR, str(runner_dst), str(harness_repo), str(tmp_path)),
+        encoding="utf-8",
+    )
+    stub_pid = None
+    p1 = subprocess.Popen(
+        [sys.executable, str(driver_to)],
+        cwd=str(tmp_path),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        stub_pid = _wait_pid_file(pid_file)
+        assert stub_pid is not None, "TERM-ignoring stub did not start (timeout path)"
+        p1.wait(timeout=8.0)
+        _assert_dead_quickly(stub_pid)
+    finally:
+        if stub_pid is not None:
+            try:
+                os.kill(stub_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        _kill_pgroup(os.getpgid(p1.pid) if p1.poll() is None else None, p1)
+
+    # 2. Signal path (kill_registered_children via SIGTERM to driver)
+    if pid_file.exists():
+        pid_file.unlink()
+    driver_sig = tmp_path / "driver_sigterm.py"
+    driver_sig.write_text(
+        "import sys\n"
+        "sys.path.insert(0, %r)\n"
+        "import _proc_group\n"
+        "_proc_group.install_signal_handlers()\n"
+        "_proc_group.run_tracked_subprocess(['bash', %r, %r, '--offline', '--format', 'json'], timeout=10, cwd=%r, start_new_session=True)\n"
+        % (SCRIPTS_DIR, str(runner_dst), str(harness_repo), str(tmp_path)),
+        encoding="utf-8",
+    )
+    stub_pid2 = None
+    p2 = subprocess.Popen(
+        [sys.executable, str(driver_sig)],
+        cwd=str(tmp_path),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        stub_pid2 = _wait_pid_file(pid_file)
+        assert stub_pid2 is not None, "TERM-ignoring stub did not start (signal path)"
+        os.kill(p2.pid, signal.SIGTERM)
+        p2.wait(timeout=5.0)
+        _assert_dead_quickly(stub_pid2)
+    finally:
+        if stub_pid2 is not None:
+            try:
+                os.kill(stub_pid2, signal.SIGKILL)
+            except OSError:
+                pass
+        _kill_pgroup(os.getpgid(p2.pid) if p2.poll() is None else None, p2)
+
+    # 3. Guard: kill_process_group must NOT call killpg when pgid != proc.pid
+    fake_proc = mock.MagicMock()
+    fake_proc.pid = 999999
+    with mock.patch.object(os, "killpg") as mock_killpg:
+        _proc_group.kill_process_group(123456, fake_proc, grace=0.0)
+        mock_killpg.assert_not_called()
+        fake_proc.kill.assert_called_once()

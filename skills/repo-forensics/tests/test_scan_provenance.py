@@ -439,7 +439,7 @@ class TestZeroDepInvariant:
         stdlib = {
             "os", "sys", "time", "json", "shutil", "subprocess", "tempfile",
         }
-        allowed = stdlib | {"forensics_core"}
+        allowed = stdlib | {"forensics_core", "_safe_exec"}
         imported_roots = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

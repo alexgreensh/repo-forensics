@@ -551,3 +551,109 @@ def test_guard_no_unsafe_home_with_real_hook_root():
         "    run('run_session_scan.sh')\n"
     )
     assert _check_source_for_unsafe_hook_home(good_sample, "synthetic.py") == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+@pytest.mark.parametrize("rel_hook", ["run_pre_scan.sh", os.path.join("cursor", "run_pre_scan.sh")])
+def test_pre_scan_mktemp_failure_sets_empty_abs_home(tmp_path, rel_hook):
+    """When mktemp fails after a relative HOME, pre-scan wrappers must set HOME
+    to an empty absolute folder rather than leaving HOME unset."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    stub_root, _ = _make_stub_plugin_root(tmp_path)
+    real_account_home = os.path.expanduser("~")
+
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_mktemp = fake_bin / "mktemp"
+    fake_mktemp.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_mktemp.chmod(0o755)
+
+    env = _isolated_env(tmp_path, {
+        "CLAUDE_PLUGIN_ROOT": str(stub_root),
+        "CURSOR_PLUGIN_ROOT": str(stub_root),
+        "PATH": str(fake_bin) + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": ".",
+    })
+    pre_block_ev = json.dumps({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo BLOCK_ME"},
+    })
+    res = _run_in_pgroup(
+        sh_argv(os.path.join(HOOKS_DIR, rel_hook)),
+        cwd=repo_dir,
+        env=env,
+        input_text=pre_block_ev,
+        timeout=30,
+    )
+    assert res.returncode == 2, "%s rc=%d stderr=%s" % (rel_hook, res.returncode, res.stderr)
+    verdict = json.loads(res.stdout)
+    stub_env = verdict["env"]
+    assert stub_env["HOME"] == "/var/empty", "Expected HOME=/var/empty, got %r" % (stub_env["HOME"],)
+    assert os.path.isabs(stub_env["HOME"])
+    assert stub_env["expanduser"] == "/var/empty"
+    assert os.path.realpath(stub_env["expanduser"]) != os.path.realpath(real_account_home)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+@pytest.mark.parametrize("path_mode", ["first_dot", "first_empty", "last_empty"])
+def test_hooks_drop_relative_and_empty_path_entries(tmp_path, path_mode):
+    """All six hooks must filter relative and empty PATH entries before the
+    first external command so cwd marker tools never execute."""
+    import stat
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    exe_log = tmp_path / "hook_exe.log"
+    for tool in ("mktemp", "mkdir", "date", "stat", "dirname", "cat"):
+        marker = repo_dir / tool
+        marker.write_text("#!/bin/sh\necho %s >> %s\nexit 0\n" % (tool, str(exe_log)), encoding="utf-8")
+        marker.chmod(marker.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    stub_root, stub_log = _make_stub_plugin_root(tmp_path)
+    base_path = os.environ.get("PATH", "/usr/bin:/bin")
+    if path_mode == "first_dot":
+        tainted_path = ".:" + base_path
+    elif path_mode == "first_empty":
+        tainted_path = ":" + base_path
+    else:
+        tainted_path = base_path + ":"
+
+    env = _isolated_env(tmp_path, {
+        "CLAUDE_PLUGIN_ROOT": str(stub_root),
+        "CURSOR_PLUGIN_ROOT": str(stub_root),
+        "PATH": tainted_path,
+        "REPO_FORENSICS_OFFLINE": "1",
+        "REPO_FORENSICS_DISABLE_SCAN_GUARD": "1",
+    })
+    pre_ev = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo hi"}})
+    ses_ev = json.dumps({"hook_event_name": "SessionStart", "source": "startup"})
+    auto_ev = json.dumps({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "git clone https://example.invalid/org/demo.git " + str(repo_dir)},
+        "tool_response": {"stdout": ""},
+    })
+
+    for rel_hook, payload in (
+        ("run_pre_scan.sh", pre_ev),
+        (os.path.join("cursor", "run_pre_scan.sh"), pre_ev),
+        ("run_session_scan.sh", ses_ev),
+        (os.path.join("cursor", "run_session_scan.sh"), ses_ev),
+        ("run_auto_scan.sh", auto_ev),
+        (os.path.join("cursor", "run_auto_scan.sh"), auto_ev),
+    ):
+        res = _run_in_pgroup(
+            sh_argv(os.path.join(HOOKS_DIR, rel_hook)),
+            cwd=repo_dir,
+            env=env,
+            input_text=payload,
+            timeout=30,
+        )
+        assert res.returncode == 0, "%s (%s) rc=%d stderr=%s" % (rel_hook, path_mode, res.returncode, res.stderr)
+
+    calls = [json.loads(line) for line in stub_log.read_text(encoding="utf-8").splitlines() if line]
+    assert len(calls) == 6
+    hits = _read_marker_hits(exe_log)
+    assert hits == [], "CWD marker tool executed under PATH=%s: %r" % (path_mode, hits)

@@ -43,6 +43,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
+from _safe_exec import resolve_tool as _resolve_tool
 
 SCANNER_NAME = "provenance"
 
@@ -269,40 +270,6 @@ def _classify_output(res):
     # 4. Non-zero with only ambiguous or unrecognized wording -> unchecked
     #    (silent). No tampering phrase was present, so we do NOT CRITICAL.
     return "unchecked"
-
-
-def _inside_dir(candidate, root):
-    try:
-        real_root = os.path.realpath(root)
-        if os.path.commonpath((real_root, os.path.realpath(candidate))) == real_root:
-            return True
-        abs_root = os.path.abspath(root)
-        return os.path.commonpath((abs_root, os.path.abspath(candidate))) == abs_root
-    except ValueError:
-        return False
-
-
-def _resolve_tool(name, scanned_root=None):
-    """Resolve *name* to an absolute path outside *scanned_root*."""
-    raw = os.environ.get("PATH", "")
-    kept = [
-        p for p in raw.split(os.pathsep)
-        if p and os.path.isabs(p) and not (scanned_root and _inside_dir(p, scanned_root))
-    ]
-    clean_path = os.pathsep.join(kept)
-    try:
-        found = shutil.which(name, path=clean_path) if clean_path else None
-    except TypeError:
-        found = shutil.which(name)
-    if not found:
-        return None
-    if not os.path.isabs(found):
-        found = os.path.abspath(found)
-    if not os.path.isabs(found):
-        return None
-    if scanned_root and _inside_dir(found, scanned_root):
-        return None
-    return found
 
 
 def probe_npm(repo_path, deadline=None):

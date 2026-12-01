@@ -40,16 +40,23 @@ def sanitize_search_path(path_env=None, scanned_root=None):
 
 
 def resolve_tool(name, scanned_root=None, path_env=None):
-    """Resolve *name* to an absolute executable path outside *scanned_root*.
+    """Resolve *name* to an absolute executable path inside a cleaned PATH entry.
 
-    Returns None when the tool is not found or only resolves inside the
-    scanned directory or via a relative path.
+    Returns None when the tool is not found, resolves outside the cleaned
+    absolute PATH entries (e.g. Windows Python < 3.12 cwd fallback), or lies
+    inside *scanned_root*.
     """
     if not name:
         return None
     clean_path = sanitize_search_path(path_env=path_env, scanned_root=scanned_root)
     if not clean_path:
         return None
+    allowed_dirs = set()
+    for entry in clean_path.split(os.pathsep):
+        if not entry:
+            continue
+        allowed_dirs.add(os.path.normcase(os.path.abspath(entry)))
+        allowed_dirs.add(os.path.normcase(os.path.realpath(entry)))
     try:
         found = shutil.which(name, path=clean_path)
     except TypeError:
@@ -61,5 +68,11 @@ def resolve_tool(name, scanned_root=None, path_env=None):
     if not os.path.isabs(found):
         return None
     if scanned_root and _inside_dir(found, scanned_root):
+        return None
+    found_dir = os.path.dirname(found)
+    if (
+        os.path.normcase(os.path.abspath(found_dir)) not in allowed_dirs
+        and os.path.normcase(os.path.realpath(found_dir)) not in allowed_dirs
+    ):
         return None
     return found

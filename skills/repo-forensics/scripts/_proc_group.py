@@ -29,27 +29,38 @@ def kill_process_group(pgid, proc, grace=1.0):
     """Terminate a POSIX process group (escalating to SIGKILL), or fall back to proc."""
     import subprocess
     killpg = getattr(os, "killpg", None)
+    getpgrp = getattr(os, "getpgrp", None)
     sigterm = getattr(signal, "SIGTERM", None)
     sigkill = getattr(signal, "SIGKILL", None)
+    my_pgrp = getpgrp() if getpgrp is not None else None
+    own_group = bool(
+        pgid
+        and killpg is not None
+        and pgid != my_pgrp
+        and (proc is None or pgid == proc.pid)
+    )
 
-    if pgid and killpg is not None:
+    if own_group:
         try:
             if sigterm is not None:
                 killpg(pgid, sigterm)
         except OSError:
             pass
+        exited = False
         if proc is not None:
             try:
                 proc.wait(timeout=max(0.0, grace))
-                return
+                exited = True
             except (subprocess.TimeoutExpired, OSError):
                 pass
+        # Always SIGKILL the child's own group once after the leader exits or
+        # times out so TERM-ignoring descendants cannot survive as orphans.
         if sigkill is not None:
             try:
                 killpg(pgid, sigkill)
             except OSError:
                 pass
-        if proc is not None:
+        if proc is not None and not exited:
             try:
                 proc.wait(timeout=1.0)
             except (subprocess.TimeoutExpired, OSError):
@@ -99,7 +110,7 @@ def kill_registered_children(grace=0.5):
 
     distinct_pgids = set()
     for pgid, proc in items:
-        if pgid and killpg is not None and pgid != my_pgrp:
+        if pgid and killpg is not None and pgid == proc.pid and pgid != my_pgrp:
             distinct_pgids.add(pgid)
             try:
                 if sigterm is not None:
@@ -114,24 +125,28 @@ def kill_registered_children(grace=0.5):
 
     deadline = time.monotonic() + max(0.0, grace)
     for pgid, proc in items:
+        exited = False
         try:
             proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-            continue
+            exited = True
         except (subprocess.TimeoutExpired, OSError):
             pass
+        # Always SIGKILL the child's own group once after the leader exits or
+        # times out so TERM-ignoring descendants cannot survive as orphans.
         if pgid in distinct_pgids and sigkill is not None:
             try:
                 killpg(pgid, sigkill)
             except OSError:
                 pass
-        try:
-            proc.kill()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=0.5)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+        if not exited:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=0.5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
 
 
 def _handle_termination_signal(signum, _frame):
