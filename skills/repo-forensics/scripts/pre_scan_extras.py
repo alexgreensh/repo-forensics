@@ -164,10 +164,17 @@ _GIT_FILTER_LFS_RE = re.compile(r'^git-lfs(?:\.exe)?\s+(?:clean|smudge|filter-pr
 _GIT_SUBCMDS_TAKING_CONFIG = frozenset({'clone', 'init'})
 _GIT_GLOBAL_VAL_FLAGS = frozenset({'-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix'})
 _GIT_EXTRA_PREFIX_WORDS = frozenset({'elif', 'while', 'until'})
+_GIT_HINT_RE = re.compile(r'g[\'"\\]*i[\'"\\]*t', re.I)
+_LINE_CONT_RE = re.compile(r'\\\r?\n')
+_GIT_SAFE_CONFIG_FILES = frozenset({
+    '', '/dev/null', 'nul', '~/.gitconfig', '$home/.gitconfig', '${home}/.gitconfig',
+})
+_FIND_EXEC_FLAGS = frozenset({'-exec', '-execdir', '-ok', '-okdir'})
 _GIT_ENV_TO_KEY = {
     'git_ssh_command': 'core.sshcommand',
     'git_editor': 'core.editor',
     'git_pager': 'core.pager',
+    'pager': 'core.pager',
     'git_external_diff': 'diff.external',
     'git_askpass': 'core.askpass',
 }
@@ -273,6 +280,8 @@ def _is_git_exec_key_armed(raw_key, value, from_env=False):
         return from_env or not _is_safe_editor(v)
     if key == 'gpg.program':
         return from_env or bool(_SHELL_META_RE.search(v)) or v_low not in _GIT_GPG_INERT
+    if key == 'protocol.ext.allow':
+        return from_env or v_low in ('always', 'user')
     if section == 'credential' and leaf == 'helper':
         if from_env:
             return True
@@ -311,6 +320,9 @@ def _check_git_env(env_map):
     for env_name, git_key in _GIT_ENV_TO_KEY.items():
         if env_name in env_map and _is_git_exec_key_armed(git_key, env_map[env_name], from_env=False):
             return _git_block_msg(env_name.upper(), source='env')
+    for cfg_env in ('git_config_global', 'git_config_system'):
+        if cfg_env in env_map and env_map[cfg_env].strip().lower() not in _GIT_SAFE_CONFIG_FILES:
+            return _git_block_msg(cfg_env.upper(), source='env')
     params = env_map.get('git_config_parameters', '').strip()
     if params:
         import shlex
@@ -417,6 +429,11 @@ def _check_git_argv(tokens, start, stop, eq_glued):
                     if _is_git_exec_key_armed(k, '', from_env=True):
                         return _git_block_msg(k, source='--config-env')
                     continue
+            if tok == '--exec-path' or tok.startswith('--exec-path='):
+                _, has_eq, _, rhs, i = _read_glued_word(tokens, i, stop, eq_glued)
+                if has_eq and rhs.strip():
+                    return _git_block_msg('--exec-path', source='flag')
+                continue
             if tok in _GIT_GLOBAL_VAL_FLAGS:
                 if i + 1 < stop and tokens[i + 1] == ('symbol', '=') and eq_glued.get(i + 1, (False, False))[0]:
                     _, _, _, _, i = _read_glued_word(tokens, i, stop, eq_glued)
@@ -453,10 +470,181 @@ def _check_git_argv(tokens, start, stop, eq_glued):
     return None
 
 
+def _shell_cmd_name(tokens, index):
+    """Return normalized command basename, allowing quoted shell program names."""
+    kind, value = tokens[index]
+    if kind not in ('word', 'string', 'double'):
+        return ''
+    return value.lower().replace('`', '').replace('\\', '/').rsplit('/', 1)[-1]
+
+
+def _scan_git_stmt(tokens, stmt_start, stmt_end, eq_glued, stmt_env, exported_env, shell_vars, ps, depth):
+    if depth > 8:
+        raise ps._PsInspectionLimit('executable nesting limit exceeded')
+    local_assigns = {}
+    cur = stmt_start
+    while cur < stmt_end:
+        kind, val = tokens[cur]
+        if kind == 'symbol':
+            cur += 1
+            continue
+        if (kind == 'word' and cur + 1 < stmt_end
+                and tokens[cur + 1] == ('symbol', '=')
+                and eq_glued.get(cur + 1, (False, False))[0]
+                and _ENV_NAME_RE.match(val)):
+            _, _, lhs, rhs, cur = _read_glued_word(tokens, cur, stmt_end, eq_glued)
+            stmt_env[lhs.lower()] = rhs
+            local_assigns[lhs.lower()] = rhs
+            continue
+        name = _shell_cmd_name(tokens, cur)
+        if not name:
+            break
+        if name == 'export':
+            k = cur + 1
+            while k < stmt_end:
+                if tokens[k][1].startswith('-'):
+                    k += 1
+                    continue
+                _, has_eq, lhs, rhs, k = _read_glued_word(tokens, k, stmt_end, eq_glued)
+                key_l = lhs.lower()
+                if has_eq:
+                    exported_env[key_l] = rhs
+                    stmt_env[key_l] = rhs
+                elif key_l in shell_vars:
+                    exported_env[key_l] = shell_vars[key_l]
+                    stmt_env[key_l] = shell_vars[key_l]
+            reason = _check_git_env(exported_env)
+            if reason:
+                return reason
+            break
+        if name == 'env':
+            k = cur + 1
+            while k < stmt_end:
+                tok_k = tokens[k][1]
+                if tok_k == '--':
+                    k += 1
+                    break
+                if tok_k in ('-S', '--split-string'):
+                    if k + 1 < stmt_end and tokens[k + 1] == ('symbol', '=') and eq_glued.get(k + 1, (False, False))[0]:
+                        _, _, _, rhs, k = _read_glued_word(tokens, k, stmt_end, eq_glued)
+                        reason = _scan_git_tokens(rhs, ps, depth + 1)
+                        if reason:
+                            return reason
+                        continue
+                    if k + 1 < stmt_end:
+                        reason = _scan_git_tokens(tokens[k + 1][1], ps, depth + 1)
+                        if reason:
+                            return reason
+                        k += 2
+                        continue
+                if tok_k.startswith('-S') and len(tok_k) > 2:
+                    reason = _scan_git_tokens(tok_k[2:], ps, depth + 1)
+                    if reason:
+                        return reason
+                    k += 1
+                    continue
+                if tok_k.startswith('-'):
+                    k += 1
+                    if k < stmt_end and tokens[k] == ('symbol', '='):
+                        k += 2
+                    elif tok_k in ps._PS_LAUNCH_OPTIONS.get('env', ()) and k < stmt_end:
+                        k += 1
+                    continue
+                _, has_eq, lhs, rhs, next_k = _read_glued_word(tokens, k, stmt_end, eq_glued)
+                if has_eq and _ENV_NAME_RE.match(lhs):
+                    stmt_env[lhs.lower()] = rhs
+                    k = next_k
+                    continue
+                break
+            cur = k
+            continue
+        if name == 'find':
+            k = cur + 1
+            while k < stmt_end:
+                if tokens[k][1].lower() in _FIND_EXEC_FLAGS and k + 1 < stmt_end:
+                    exec_start = k + 1
+                    exec_end = exec_start
+                    while exec_end < stmt_end and tokens[exec_end] not in (('word', '+'), ('word', '\\')):
+                        exec_end += 1
+                    reason = _scan_git_stmt(
+                        tokens, exec_start, exec_end, eq_glued,
+                        dict(stmt_env), exported_env, shell_vars, ps, depth + 1,
+                    )
+                    if reason:
+                        return reason
+                    k = exec_end + 1
+                    continue
+                k += 1
+            break
+        if name in ps._PS_LAUNCHERS or name in _GIT_EXTRA_PREFIX_WORDS:
+            if name in ('watch', 'flock'):
+                for sub, _ in ps._ps_embedded_programs(tokens, cur, stmt_end):
+                    reason = _scan_git_tokens(sub, ps, depth + 1)
+                    if reason:
+                        return reason
+            cur += 1
+            consumed_cpu = False
+            while cur < stmt_end and (tokens[cur][1].startswith('-') or (name in ('cmd', 'cmd.exe') and tokens[cur][1] in ('/c', '/k'))):
+                flag = tokens[cur][1]
+                cur += 1
+                if flag == '--':
+                    break
+                if cur < stmt_end and tokens[cur] == ('symbol', '='):
+                    cur += 2
+                elif flag in ps._PS_LAUNCH_OPTIONS.get(name, ()) and cur < stmt_end:
+                    cur += 1
+                    consumed_cpu = consumed_cpu or name == 'taskset'
+            if name in ('timeout', 'chroot', 'flock', 'chrt') or (name == 'taskset' and not consumed_cpu):
+                cur += 1
+            continue
+        if name in ps._PS_SHELL:
+            k = cur + 1
+            while k < stmt_end:
+                tok_k = tokens[k][1]
+                if tok_k == '--':
+                    break
+                if ps._ps_code_flag(tok_k, name) and k + 1 < stmt_end:
+                    reason = _scan_git_tokens(tokens[k + 1][1], ps, depth + 1)
+                    if reason:
+                        return reason
+                    break
+                if tok_k.startswith('-'):
+                    k += 1
+                    continue
+                break
+            break
+        if name == 'eval':
+            if cur + 1 < stmt_end:
+                reason = _scan_git_tokens(' '.join(v for _, v in tokens[cur + 1:stmt_end]), ps, depth + 1)
+                if reason:
+                    return reason
+            break
+        if name in ('git', 'git.exe'):
+            reason = _check_git_env(stmt_env)
+            if reason:
+                return reason
+            reason = _check_git_argv(tokens, cur + 1, stmt_end, eq_glued)
+            if reason:
+                return reason
+            break
+        for sub, _ in ps._ps_embedded_programs(tokens, cur, stmt_end):
+            reason = _scan_git_tokens(sub, ps, depth + 1)
+            if reason:
+                return reason
+        break
+    if cur >= stmt_end and local_assigns:
+        shell_vars.update(local_assigns)
+    return None
+
+
 def _scan_git_tokens(command, ps, depth=0):
     if depth > 8:
         raise ps._PsInspectionLimit('executable nesting limit exceeded')
-    if not command or 'git' not in command.lower():
+    if not command:
+        return None
+    if '\\' in command:
+        command = _LINE_CONT_RE.sub('', command)
+    if not _GIT_HINT_RE.search(command):
         return None
     tokens = ps._ps_tokens(command, 'shell')
     eq_glued = getattr(tokens, 'eq_glued', {})
@@ -467,7 +655,14 @@ def _scan_git_tokens(command, ps, depth=0):
     steps = 0
     while stmt_start < n:
         stmt_end = stmt_start
-        while stmt_end < n and not (tokens[stmt_end][0] == 'symbol' and tokens[stmt_end][1] in _STMT_SEPS):
+        while stmt_end < n:
+            if tokens[stmt_end][0] == 'symbol' and tokens[stmt_end][1] in _STMT_SEPS:
+                # Keep find's `{}` placeholder inside the current statement.
+                if (tokens[stmt_end][1] == '{' and stmt_end + 1 < n
+                        and tokens[stmt_end + 1] == ('symbol', '}')):
+                    stmt_end += 2
+                    continue
+                break
             stmt_end += 1
             steps += 1
             if not steps % 64:
@@ -486,142 +681,12 @@ def _scan_git_tokens(command, ps, depth=0):
                         reason = _scan_git_tokens(sub, ps, depth + 1)
                         if reason:
                             return reason
-        stmt_env = dict(exported_env)
-        local_assigns = {}
-        cur = stmt_start
-        while cur < stmt_end:
-            kind, val = tokens[cur]
-            if kind == 'symbol':
-                cur += 1
-                continue
-            if (kind == 'word' and cur + 1 < stmt_end
-                    and tokens[cur + 1] == ('symbol', '=')
-                    and eq_glued.get(cur + 1, (False, False))[0]
-                    and _ENV_NAME_RE.match(val)):
-                _, _, lhs, rhs, cur = _read_glued_word(tokens, cur, stmt_end, eq_glued)
-                stmt_env[lhs.lower()] = rhs
-                local_assigns[lhs.lower()] = rhs
-                continue
-            name = ps._ps_name(tokens, cur)
-            if not name:
-                break
-            if name == 'export':
-                k = cur + 1
-                while k < stmt_end:
-                    if tokens[k][1].startswith('-'):
-                        k += 1
-                        continue
-                    _, has_eq, lhs, rhs, k = _read_glued_word(tokens, k, stmt_end, eq_glued)
-                    key_l = lhs.lower()
-                    if has_eq:
-                        exported_env[key_l] = rhs
-                        stmt_env[key_l] = rhs
-                    elif key_l in shell_vars:
-                        exported_env[key_l] = shell_vars[key_l]
-                        stmt_env[key_l] = shell_vars[key_l]
-                reason = _check_git_env(exported_env)
-                if reason:
-                    return reason
-                break
-            if name == 'env':
-                k = cur + 1
-                while k < stmt_end:
-                    tok_k = tokens[k][1]
-                    if tok_k == '--':
-                        k += 1
-                        break
-                    if tok_k in ('-S', '--split-string'):
-                        if k + 1 < stmt_end and tokens[k + 1] == ('symbol', '=') and eq_glued.get(k + 1, (False, False))[0]:
-                            _, _, _, rhs, k = _read_glued_word(tokens, k, stmt_end, eq_glued)
-                            reason = _scan_git_tokens(rhs, ps, depth + 1)
-                            if reason:
-                                return reason
-                            continue
-                        if k + 1 < stmt_end:
-                            reason = _scan_git_tokens(tokens[k + 1][1], ps, depth + 1)
-                            if reason:
-                                return reason
-                            k += 2
-                            continue
-                    if tok_k.startswith('-S') and len(tok_k) > 2:
-                        reason = _scan_git_tokens(tok_k[2:], ps, depth + 1)
-                        if reason:
-                            return reason
-                        k += 1
-                        continue
-                    if tok_k.startswith('-'):
-                        k += 1
-                        if k < stmt_end and tokens[k] == ('symbol', '='):
-                            k += 2
-                        elif tok_k in ps._PS_LAUNCH_OPTIONS.get('env', ()) and k < stmt_end:
-                            k += 1
-                        continue
-                    _, has_eq, lhs, rhs, next_k = _read_glued_word(tokens, k, stmt_end, eq_glued)
-                    if has_eq and _ENV_NAME_RE.match(lhs):
-                        stmt_env[lhs.lower()] = rhs
-                        k = next_k
-                        continue
-                    break
-                cur = k
-                continue
-            if name in ps._PS_LAUNCHERS or name in _GIT_EXTRA_PREFIX_WORDS:
-                if name in ('watch', 'flock'):
-                    for sub, _ in ps._ps_embedded_programs(tokens, cur, stmt_end):
-                        reason = _scan_git_tokens(sub, ps, depth + 1)
-                        if reason:
-                            return reason
-                cur += 1
-                consumed_cpu = False
-                while cur < stmt_end and (tokens[cur][1].startswith('-') or (name in ('cmd', 'cmd.exe') and tokens[cur][1] in ('/c', '/k'))):
-                    flag = tokens[cur][1]
-                    cur += 1
-                    if flag == '--':
-                        break
-                    if cur < stmt_end and tokens[cur] == ('symbol', '='):
-                        cur += 2
-                    elif flag in ps._PS_LAUNCH_OPTIONS.get(name, ()) and cur < stmt_end:
-                        cur += 1
-                        consumed_cpu = consumed_cpu or name == 'taskset'
-                if name in ('timeout', 'chroot', 'flock', 'chrt') or (name == 'taskset' and not consumed_cpu):
-                    cur += 1
-                continue
-            if name in ps._PS_SHELL:
-                k = cur + 1
-                while k < stmt_end:
-                    tok_k = tokens[k][1]
-                    if tok_k == '--':
-                        break
-                    if ps._ps_code_flag(tok_k, name) and k + 1 < stmt_end:
-                        reason = _scan_git_tokens(tokens[k + 1][1], ps, depth + 1)
-                        if reason:
-                            return reason
-                        break
-                    if tok_k.startswith('-'):
-                        k += 1
-                        continue
-                    break
-                break
-            if name == 'eval':
-                if cur + 1 < stmt_end:
-                    reason = _scan_git_tokens(' '.join(v for _, v in tokens[cur + 1:stmt_end]), ps, depth + 1)
-                    if reason:
-                        return reason
-                break
-            if name in ('git', 'git.exe'):
-                reason = _check_git_env(stmt_env)
-                if reason:
-                    return reason
-                reason = _check_git_argv(tokens, cur + 1, stmt_end, eq_glued)
-                if reason:
-                    return reason
-                break
-            for sub, _ in ps._ps_embedded_programs(tokens, cur, stmt_end):
-                reason = _scan_git_tokens(sub, ps, depth + 1)
-                if reason:
-                    return reason
-            break
-        if cur >= stmt_end and local_assigns:
-            shell_vars.update(local_assigns)
+        reason = _scan_git_stmt(
+            tokens, stmt_start, stmt_end, eq_glued,
+            dict(exported_env), exported_env, shell_vars, ps, depth,
+        )
+        if reason:
+            return reason
         stmt_start = stmt_end + 1
     return None
 
@@ -629,7 +694,11 @@ def _scan_git_tokens(command, ps, depth=0):
 def detect_git_exec_config(command, ps=None):
     """Return a block reason string if command runs git with an exec-capable
     -c / --config-env / GIT_* env override, else None."""
-    if not command or 'git' not in command.lower():
+    if not command:
+        return None
+    if '\\' in command:
+        command = _LINE_CONT_RE.sub('', command)
+    if not _GIT_HINT_RE.search(command):
         return None
     if ps is None:
         import pre_scan as ps
