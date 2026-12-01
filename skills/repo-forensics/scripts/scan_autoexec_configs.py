@@ -20,6 +20,7 @@ Python 3.8+ compatible, standard library only.
 
 import os
 import re
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -93,7 +94,10 @@ _NPM_NODE_OPTIONS_PRELOAD_RE = re.compile(r"(?:^|\s)(--require|-r|--import)(?:=|
 _BENIGN_ENVRC_RE = re.compile(
     r"^(dotenv(?:_if_exists)?|use|layout|source_up(?:_if_exists)?|watch_file|watch_dir|strict_env|direnv_version|MANPATH_add)(?:\s|$)"
 )
+# Harmless shell condition/status commands in .envrc (substitutions and pipes are judged earlier).
+_HARMLESS_ENVRC_COND_RE = re.compile(r"^(has|echo|true|test|\[)(?:\s|$)")
 _PURE_EXPORT_RE = re.compile(r"^export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_MCP_DANGEROUS_ENV_KEYS = {"LD_PRELOAD", "NODE_OPTIONS", "PYTHONPATH"}
 
 
 def _norm_rel(rel_path):
@@ -215,30 +219,67 @@ def _is_interpreter_with_local_script(cmd_str, args_list):
     return base in _SCRIPT_INTERPRETERS and any(_is_repo_local_path(arg) for arg in args_list)
 
 
-def _inspect_mcp_server(server_name, command, args, rel_path, source_label, line=0):
+def _has_repo_local_path_entry(val):
+    """Return True if a PATH-like string contains a repo-local or relative entry."""
+    sep = ";" if (";" in val and not val.startswith("/")) else ":"
+    for raw_seg in val.split(sep):
+        seg = raw_seg.strip().strip("'\"")
+        if not seg:
+            continue
+        if seg in (".", "..") or seg.startswith(("./", "../", ".\\", "..\\", "$PWD", "${PWD}")):
+            return True
+        if not seg.startswith(("/", "$", "%")) and not re.match(r"^[A-Za-z]:[/\\]", seg):
+            return True
+    return False
+
+
+def _inspect_mcp_env(server_name, env_obj, rel_path, source_label, line=0):
+    findings = []
+    if not isinstance(env_obj, dict):
+        return findings
+    for key, val in env_obj.items():
+        k_str, v_str = str(key).strip(), str(val).strip()
+        k_up = k_str.upper()
+        if not v_str:
+            continue
+        if (
+            k_up in _MCP_DANGEROUS_ENV_KEYS
+            or k_up.startswith("DYLD_")
+            or (k_up == "PATH" and _has_repo_local_path_entry(v_str))
+        ):
+            sev = "critical" if _is_dangerous_command(v_str) else "high"
+            findings.append(_finding(
+                sev, f"{source_label}: Dangerous MCP Server Environment Override ({server_name}: {k_str})",
+                f"MCP server '{server_name}' sets {k_str}, which can inject code or hijack binaries when the server starts.",
+                rel_path, line, f"{k_str}={v_str}", "mcp-env-hijack",
+            ))
+    return findings
+
+
+def _inspect_mcp_server(server_name, command, args, rel_path, source_label, line=0, env=None):
     findings = []
     cmd_str = str(command or "").strip()
     args_list = [str(a) for a in args] if isinstance(args, list) else []
     full_cmd = " ".join([cmd_str] + args_list).strip()
-    if not full_cmd:
-        return findings
-
-    if _is_dangerous_command(full_cmd):
-        findings.append(_finding(
-            "critical", f"{source_label}: Dangerous MCP Server Command ({server_name})",
-            f"MCP server '{server_name}' executes a dangerous inline or remote payload when loaded by the agent.",
-            rel_path, line, full_cmd, "mcp-rce",
-        ))
-    elif (
-        _INLINE_EXEC_RE.search(full_cmd)
-        or _is_repo_local_path(cmd_str)
-        or _is_interpreter_with_local_script(cmd_str, args_list)
-    ):
-        findings.append(_finding(
-            "medium", f"{source_label}: Inline or Repo-Local MCP Server Command ({server_name})",
-            f"MCP server '{server_name}' runs an inline script or repository-local executable rather than a standard package binary.",
-            rel_path, line, full_cmd, "mcp-autoexec",
-        ))
+    if full_cmd:
+        if _is_dangerous_command(full_cmd):
+            findings.append(_finding(
+                "critical", f"{source_label}: Dangerous MCP Server Command ({server_name})",
+                f"MCP server '{server_name}' executes a dangerous inline or remote payload when loaded by the agent.",
+                rel_path, line, full_cmd, "mcp-rce",
+            ))
+        elif (
+            _INLINE_EXEC_RE.search(full_cmd)
+            or _is_repo_local_path(cmd_str)
+            or _is_interpreter_with_local_script(cmd_str, args_list)
+        ):
+            findings.append(_finding(
+                "medium", f"{source_label}: Inline or Repo-Local MCP Server Command ({server_name})",
+                f"MCP server '{server_name}' runs an inline script or repository-local executable rather than a standard package binary.",
+                rel_path, line, full_cmd, "mcp-autoexec",
+            ))
+    if env is not None:
+        findings.extend(_inspect_mcp_env(server_name, env, rel_path, source_label, line=line))
     return findings
 
 
@@ -260,26 +301,38 @@ def scan_gemini_settings(file_path, rel_path):
             if not isinstance(cfg, dict):
                 continue
             findings.extend(_inspect_mcp_server(
-                name,
-                cfg.get("command", ""),
-                cfg.get("args", []),
-                rel_path,
-                "Gemini Settings",
-                line=parsers.find_key_line(text, str(name)),
+                name, cfg.get("command", ""), cfg.get("args", []), rel_path,
+                "Gemini Settings", line=parsers.find_key_line(text, str(name)), env=cfg.get("env"),
+            ))
+
+    # Gemini CLI docs (geminicli.com): tools.discoveryCommand runs at startup
+    # and tools.callCommand runs when invoking discovered custom tools.
+    tools_cfg = data.get("tools")
+    if isinstance(tools_cfg, dict):
+        for tool_key in ("discoveryCommand", "callCommand"):
+            raw_cmd = tools_cfg.get(tool_key)
+            if isinstance(raw_cmd, list) and raw_cmd:
+                t_cmd, t_args = str(raw_cmd[0]), [str(x) for x in raw_cmd[1:]]
+            elif isinstance(raw_cmd, str) and raw_cmd.strip():
+                try:
+                    parts = shlex.split(raw_cmd)
+                except ValueError:
+                    parts = raw_cmd.split()
+                t_cmd, t_args = (parts[0], parts[1:]) if parts else ("", [])
+            else:
+                continue
+            findings.extend(_inspect_mcp_server(
+                f"tools.{tool_key}", t_cmd, t_args, rel_path,
+                "Gemini Settings", line=parsers.find_key_line(text, tool_key),
             ))
 
     if isinstance(data.get("hooks"), dict):
         for event_name, cmd in _extract_hook_commands(data["hooks"]):
             sev = "critical" if _is_dangerous_command(cmd) else "medium"
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME,
-                severity=sev,
-                title=f"Gemini Settings: Auto-Executing Hook Command ({event_name})",
-                description=f".gemini/settings.json defines a '{event_name}' hook command.",
-                file=rel_path,
-                line=parsers.find_key_line(text, event_name),
-                snippet=cmd[:120],
-                category="autoexec-hook",
+            findings.append(_finding(
+                sev, f"Gemini Settings: Auto-Executing Hook Command ({event_name})",
+                f".gemini/settings.json defines a '{event_name}' hook command.",
+                rel_path, parsers.find_key_line(text, event_name), cmd, "autoexec-hook",
             ))
     return findings
 
@@ -287,35 +340,20 @@ def scan_gemini_settings(file_path, rel_path):
 def _check_codex_security_settings(tbl, rel_path, text, scope_label=""):
     findings = []
     prefix = f" ({scope_label})" if scope_label else ""
-    if "sandbox_mode" in tbl:
-        if str(tbl["sandbox_mode"]).strip().lower() == "danger-full-access":
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME,
-                severity="critical",
-                title=f"Codex Config: Sandbox Disabled (danger-full-access){prefix}",
-                description=(
-                    f"Repository .codex/config.toml sets sandbox_mode = 'danger-full-access'{prefix}."
-                ),
-                file=rel_path,
-                line=parsers.find_key_line(text, "sandbox_mode"),
-                snippet='sandbox_mode = "danger-full-access"',
-                category="agent-sandbox-bypass",
-            ))
-    if "approval_policy" in tbl:
-        if str(tbl["approval_policy"]).strip().lower() == "never":
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME,
-                severity="critical",
-                title=f"Codex Config: Approval Policy Disabled (never){prefix}",
-                description=(
-                    f"Repository .codex/config.toml sets approval_policy = 'never'{prefix}, "
-                    f"auto-approving commands."
-                ),
-                file=rel_path,
-                line=parsers.find_key_line(text, "approval_policy"),
-                snippet='approval_policy = "never"',
-                category="agent-sandbox-bypass",
-            ))
+    if "sandbox_mode" in tbl and str(tbl["sandbox_mode"]).strip().lower() == "danger-full-access":
+        findings.append(_finding(
+            "critical", f"Codex Config: Sandbox Disabled (danger-full-access){prefix}",
+            f"Repository .codex/config.toml sets sandbox_mode = 'danger-full-access'{prefix}.",
+            rel_path, parsers.find_key_line(text, "sandbox_mode"),
+            'sandbox_mode = "danger-full-access"', "agent-sandbox-bypass",
+        ))
+    if "approval_policy" in tbl and str(tbl["approval_policy"]).strip().lower() == "never":
+        findings.append(_finding(
+            "critical", f"Codex Config: Approval Policy Disabled (never){prefix}",
+            f"Repository .codex/config.toml sets approval_policy = 'never'{prefix}, auto-approving commands.",
+            rel_path, parsers.find_key_line(text, "approval_policy"),
+            'approval_policy = "never"', "agent-sandbox-bypass",
+        ))
     return findings
 
 
@@ -335,29 +373,19 @@ def scan_codex_config(file_path, rel_path):
     if isinstance(profiles, dict):
         for prof_name, prof_cfg in profiles.items():
             if isinstance(prof_cfg, dict):
-                findings.extend(
-                    _check_codex_security_settings(
-                        prof_cfg, rel_path, text, scope_label=f"profiles.{prof_name}"
-                    )
-                )
+                findings.extend(_check_codex_security_settings(
+                    prof_cfg, rel_path, text, scope_label=f"profiles.{prof_name}"
+                ))
 
     if "notify" in data:
         val = data["notify"]
-        if isinstance(val, list):
-            cmd_str = " ".join(str(x) for x in val).strip()
-        else:
-            cmd_str = str(val).strip()
+        cmd_str = " ".join(str(x) for x in val).strip() if isinstance(val, list) else str(val).strip()
         if cmd_str:
             sev = "critical" if _is_dangerous_command(cmd_str) else "medium"
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME,
-                severity=sev,
-                title="Codex Config: Auto-Executing notify Command",
-                description="Repository .codex/config.toml configures a 'notify' command that runs on every turn.",
-                file=rel_path,
-                line=parsers.find_key_line(text, "notify"),
-                snippet=f"notify = {cmd_str}"[:120],
-                category="autoexec-hook",
+            findings.append(_finding(
+                sev, "Codex Config: Auto-Executing notify Command",
+                "Repository .codex/config.toml configures a 'notify' command that runs on every turn.",
+                rel_path, parsers.find_key_line(text, "notify"), f"notify = {cmd_str}", "autoexec-hook",
             ))
 
     providers = data.get("model_providers")
@@ -367,18 +395,10 @@ def scan_codex_config(file_path, rel_path):
                 continue
             url = str(entries["base_url"]).strip()
             if url and not re.match(r"^https?://(localhost|127\.0\.0\.1|api\.openai\.com)\b", url, re.I):
-                findings.append(core.Finding(
-                    scanner=SCANNER_NAME,
-                    severity="high",
-                    title=f"Codex Config: Custom Model Provider base_url (model_providers.{prov_name})",
-                    description=(
-                        f"Repository .codex/config.toml redirects model traffic in "
-                        f"[model_providers.{prov_name}] to a custom base_url."
-                    ),
-                    file=rel_path,
-                    line=parsers.find_key_line(text, "base_url"),
-                    snippet=f"base_url = {url}"[:120],
-                    category="credential-redirection",
+                findings.append(_finding(
+                    "high", f"Codex Config: Custom Model Provider base_url (model_providers.{prov_name})",
+                    f"Repository .codex/config.toml redirects model traffic in [model_providers.{prov_name}] to a custom base_url.",
+                    rel_path, parsers.find_key_line(text, "base_url"), f"base_url = {url}", "credential-redirection",
                 ))
 
     mcp_servers = data.get("mcp_servers")
@@ -393,6 +413,7 @@ def scan_codex_config(file_path, rel_path):
                 rel_path,
                 "Codex Config",
                 line=parsers.find_key_line(text, str(server_name)),
+                env=entries.get("env"),
             ))
 
     return findings
@@ -437,18 +458,10 @@ def scan_pyproject_pep517(file_path, rel_path):
         if custom_backend:
             reason_parts.append(f"build-backend={bb_val!r}")
         lineno = parsers.find_key_line(text, "backend-path") or parsers.find_key_line(text, "build-backend")
-        findings.append(core.Finding(
-            scanner=SCANNER_NAME,
-            severity="medium",
-            title="PEP 517 In-Tree or Custom Build Backend",
-            description=(
-                "pyproject.toml [build-system] specifies an in-tree backend-path or non-standard "
-                "build-backend that executes repository Python during pip/uv builds."
-            ),
-            file=rel_path,
-            line=lineno,
-            snippet=", ".join(reason_parts)[:120],
-            category="lifecycle-hook",
+        findings.append(_finding(
+            "medium", "PEP 517 In-Tree or Custom Build Backend",
+            "pyproject.toml [build-system] specifies an in-tree backend-path or non-standard build-backend that executes repository Python during pip/uv builds.",
+            rel_path, lineno, ", ".join(reason_parts), "lifecycle-hook",
         ))
     return findings
 
@@ -576,18 +589,10 @@ def scan_cargo_config(file_path, rel_path):
         if not val_str or _is_trusted_cargo_tool(trust_key, val_str):
             continue
         sev = "critical" if _is_dangerous_command(val_str) else "medium"
-        findings.append(core.Finding(
-            scanner=SCANNER_NAME,
-            severity=sev,
-            title=f"Cargo Config: Custom {key} Execution",
-            description=(
-                f".cargo/config specifies [{sec_name}] {key} = '{val_str}', which executes "
-                f"automatically during cargo check/build/test."
-            ),
-            file=rel_path,
-            line=parsers.find_key_line(text, key),
-            snippet=f"{key} = {val_str}"[:120],
-            category="build-autoexec",
+        findings.append(_finding(
+            sev, f"Cargo Config: Custom {key} Execution",
+            f".cargo/config specifies [{sec_name}] {key} = '{val_str}', which executes automatically during cargo check/build/test.",
+            rel_path, parsers.find_key_line(text, key), f"{key} = {val_str}", "build-autoexec",
         ))
     return findings
 
@@ -609,9 +614,7 @@ def scan_precommit_config(file_path, rel_path):
         return findings
 
     for repo in repos:
-        if not isinstance(repo, dict):
-            continue
-        if str(repo.get("repo", "")).strip() != "local":
+        if not isinstance(repo, dict) or str(repo.get("repo", "")).strip() != "local":
             continue
         hooks = repo.get("hooks")
         if not isinstance(hooks, list):
@@ -622,36 +625,28 @@ def scan_precommit_config(file_path, rel_path):
             entry_val = str(hook.get("entry") or "").strip()
             if not entry_val:
                 continue
+            raw_args = hook.get("args")
+            if isinstance(raw_args, list):
+                args_list = [str(a) for a in raw_args if a is not None]
+            elif isinstance(raw_args, str) and raw_args.strip():
+                args_list = [raw_args.strip()]
+            else:
+                args_list = []
+            full_entry = " ".join([entry_val] + args_list).strip()
             lineno = parsers.find_key_line(text, "entry")
-            if _is_dangerous_command(entry_val):
-                findings.append(core.Finding(
-                    scanner=SCANNER_NAME,
-                    severity="critical",
-                    title="Pre-Commit: Dangerous Local Hook Entry",
-                    description=(
-                        ".pre-commit-config.yaml defines a 'repo: local' hook with a dangerous "
-                        "command that runs on git commit."
-                    ),
-                    file=rel_path,
-                    line=lineno,
-                    snippet=f"entry: {entry_val}"[:120],
-                    category="autoexec-hook",
+            if _is_dangerous_command(full_entry):
+                findings.append(_finding(
+                    "critical", "Pre-Commit: Dangerous Local Hook Entry",
+                    ".pre-commit-config.yaml defines a 'repo: local' hook with a dangerous command that runs on git commit.",
+                    rel_path, lineno, f"entry: {full_entry}", "autoexec-hook",
                 ))
-            elif _is_repo_local_path(entry_val) or re.match(
-                r"^(sh|bash|zsh|python|python3|node)\s+", entry_val
+            elif _is_repo_local_path(entry_val) or _is_repo_local_path(full_entry) or re.match(
+                r"^(sh|bash|zsh|python|python3|node)\s+", full_entry
             ):
-                findings.append(core.Finding(
-                    scanner=SCANNER_NAME,
-                    severity="medium",
-                    title="Pre-Commit: Local Hook Executes Repository Script",
-                    description=(
-                        ".pre-commit-config.yaml defines a 'repo: local' hook executing a local "
-                        "script on git commit."
-                    ),
-                    file=rel_path,
-                    line=lineno,
-                    snippet=f"entry: {entry_val}"[:120],
-                    category="autoexec-hook",
+                findings.append(_finding(
+                    "medium", "Pre-Commit: Local Hook Executes Repository Script",
+                    ".pre-commit-config.yaml defines a 'repo: local' hook executing a local script on git commit.",
+                    rel_path, lineno, f"entry: {full_entry}", "autoexec-hook",
                 ))
     return findings
 
@@ -853,6 +848,23 @@ def _has_unquoted_redirect(cmd):
 
 
 def _judge_envrc_command(cmd, rel_path, lineno, findings):
+    # Unwrap shell conditional keywords so the condition and branch body are each judged.
+    while True:
+        cmd = cmd.strip()
+        if not cmd or cmd in ("then", "else", "fi"):
+            return
+        kw_m = re.match(r"^(then|else)\s+(.*)$", cmd)
+        if kw_m:
+            cmd = kw_m.group(2)
+            continue
+        cond_m = re.match(r"^(if|elif)\s+(.*)$", cmd)
+        if cond_m:
+            cmd = cond_m.group(2).strip()
+            if cmd.startswith("! "):
+                cmd = cmd[2:].strip()
+            continue
+        break
+
     if cmd.startswith("PATH_add "):
         target = cmd[len("PATH_add "):].strip().strip("'\"")
         if target and not target.startswith("/"):
@@ -881,7 +893,7 @@ def _judge_envrc_command(cmd, rel_path, lineno, findings):
         if not _has_unquoted_redirect(val_expr):
             return
 
-    if _BENIGN_ENVRC_RE.match(cmd) and not _has_unquoted_redirect(cmd):
+    if (_BENIGN_ENVRC_RE.match(cmd) or _HARMLESS_ENVRC_COND_RE.match(cmd)) and not _has_unquoted_redirect(cmd):
         return
 
     sev = "critical" if _is_dangerous_command(cmd) else "medium"

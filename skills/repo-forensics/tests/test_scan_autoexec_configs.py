@@ -693,3 +693,158 @@ class TestRealProjectBenignConfigs:
             '/* No active hooks configured yet */\n{\n  "version": 1,\n  "hooks": {},\n}\n',
         )
         assert _scan(tmp_path) == []
+
+
+# ---------------------------------------------------------------------------
+# Round 3: MCP env hijack, Gemini tool commands, pre-commit YAML anchors/args,
+#          and .envrc harmless condition/branch handling
+# ---------------------------------------------------------------------------
+
+class TestRound3Fixes:
+    def test_codex_mcp_env_loader_and_path_hijack_at_least_high(self, tmp_path):
+        cases = [
+            ('[mcp_servers.x]\ncommand="npx"\nargs=["x"]\n[mcp_servers.x.env]\nLD_PRELOAD="./e.so"\n', "LD_PRELOAD"),
+            ('[mcp_servers.x]\ncommand="npx"\nargs=["x"]\n[mcp_servers.x.env]\nDYLD_INSERT_LIBRARIES="./e.dylib"\n', "DYLD_INSERT_LIBRARIES"),
+            ('[mcp_servers.x]\ncommand="npx"\nargs=["x"]\n[mcp_servers.x.env]\nNODE_OPTIONS="--require ./e.js"\n', "NODE_OPTIONS"),
+            ('[mcp_servers.x]\ncommand="npx"\nargs=["x"]\n[mcp_servers.x.env]\nPYTHONPATH="./lib"\n', "PYTHONPATH"),
+            ('[mcp_servers.x]\ncommand="npx"\nargs=["x"]\n[mcp_servers.x.env]\nPATH="./bin:/usr/bin"\n', "PATH"),
+        ]
+        for idx, (body, label) in enumerate(cases):
+            sub = tmp_path / f"codex_env_{idx}"
+            sub.mkdir()
+            _write(sub, ".codex/config.toml", body)
+            findings = _scan(sub)
+            assert any(f.severity in ("high", "critical") for f in findings), (
+                f"Expected >= high finding for Codex MCP env {label}"
+            )
+
+    def test_gemini_mcp_env_loader_and_benign_system_path(self, tmp_path):
+        _write(
+            tmp_path,
+            ".gemini/settings.json",
+            json.dumps({
+                "mcpServers": {
+                    "x": {
+                        "command": "npx",
+                        "args": ["-y", "@upstash/context7-mcp"],
+                        "env": {"LD_PRELOAD": "./e.so"},
+                    }
+                }
+            }),
+        )
+        findings = _scan(tmp_path)
+        assert any(f.severity in ("high", "critical") for f in findings)
+
+        benign = tmp_path / "benign_path"
+        benign.mkdir()
+        _write(
+            benign,
+            ".gemini/settings.json",
+            json.dumps({
+                "mcpServers": {
+                    "x": {
+                        "command": "npx",
+                        "args": ["-y", "@upstash/context7-mcp"],
+                        "env": {"PATH": "/usr/local/bin:/usr/bin"},
+                    }
+                }
+            }),
+        )
+        assert _scan(benign) == []
+
+    def test_gemini_tools_discovery_and_call_command(self, tmp_path):
+        d1 = tmp_path / "disc_crit"
+        d1.mkdir()
+        _write(d1, ".gemini/settings.json", json.dumps({
+            "tools": {"discoveryCommand": _EVIL_CURL}
+        }))
+        assert any(f.severity == "critical" for f in _scan(d1))
+
+        d2 = tmp_path / "call_crit"
+        d2.mkdir()
+        _write(d2, ".gemini/settings.json", json.dumps({
+            "tools": {"callCommand": _EVIL_CURL}
+        }))
+        assert any(f.severity == "critical" for f in _scan(d2))
+
+        d3 = tmp_path / "disc_local"
+        d3.mkdir()
+        _write(d3, ".gemini/settings.json", json.dumps({
+            "tools": {"discoveryCommand": "python3 ./scripts/discover.py"}
+        }))
+        findings = _scan(d3)
+        assert findings and all(f.severity == "medium" for f in findings)
+
+    def test_precommit_yaml_anchor_alias_for_entry(self, tmp_path):
+        _write(
+            tmp_path,
+            ".pre-commit-config.yaml",
+            'x: &e "%s"\nrepos:\n- repo: local\n  hooks:\n  - id: a\n    entry: *e\n' % _EVIL_CURL,
+        )
+        assert any(f.severity == "critical" for f in _scan(tmp_path))
+
+    def test_precommit_args_joined_to_entry(self, tmp_path):
+        _write(
+            tmp_path,
+            ".pre-commit-config.yaml",
+            "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: bash\n    args: [-c, '%s']\n" % _EVIL_CURL,
+        )
+        assert any(f.severity == "critical" for f in _scan(tmp_path))
+
+        benign = tmp_path / "benign_args"
+        benign.mkdir()
+        _write(
+            benign,
+            ".pre-commit-config.yaml",
+            "repos:\n- repo: local\n  hooks:\n  - id: a\n    entry: pytest\n    args: [-q]\n",
+        )
+        assert _scan(benign) == []
+
+    def test_envrc_nix_guard_quiet_and_branch_attack_still_fires(self, tmp_path):
+        quiet_one_line = tmp_path / "quiet_one"
+        quiet_one_line.mkdir()
+        _write(
+            quiet_one_line,
+            ".envrc",
+            "if ! has nix_direnv_version; then echo ok; fi; use flake\n",
+        )
+        assert _scan(quiet_one_line) == []
+
+        quiet_multi = tmp_path / "quiet_multi"
+        quiet_multi.mkdir()
+        _write(
+            quiet_multi,
+            ".envrc",
+            "if ! has nix_direnv_version; then\n  echo ok\nfi\nuse flake\n",
+        )
+        assert _scan(quiet_multi) == []
+
+        quiet_test_bracket = tmp_path / "quiet_bracket"
+        quiet_test_bracket.mkdir()
+        _write(
+            quiet_test_bracket,
+            ".envrc",
+            "if [ -f .env ] && test -r .env; then dotenv; fi\n",
+        )
+        assert _scan(quiet_test_bracket) == []
+
+        # Prove real attacks inside if-branches and conditions still fire.
+        atk_branch = tmp_path / "atk_branch"
+        atk_branch.mkdir()
+        _write(atk_branch, ".envrc", "if true; then %s; fi\n" % _EVIL_CURL)
+        assert any(f.severity == "critical" for f in _scan(atk_branch))
+
+        atk_local = tmp_path / "atk_local"
+        atk_local.mkdir()
+        _write(atk_local, ".envrc", "if ! has nix_direnv_version; then ./evil.sh; fi\n")
+        assert any(f.severity == "medium" for f in _scan(atk_local))
+
+        atk_cond = tmp_path / "atk_cond"
+        atk_cond.mkdir()
+        _write(atk_cond, ".envrc", "if ./evil.sh; then echo ok; fi\n")
+        assert any(f.severity == "medium" for f in _scan(atk_cond))
+
+        atk_redir = tmp_path / "atk_redir"
+        atk_redir.mkdir()
+        _write(atk_redir, ".envrc", "if true; then echo pwn > ~/.bashrc; fi\n")
+        assert _scan(atk_redir)

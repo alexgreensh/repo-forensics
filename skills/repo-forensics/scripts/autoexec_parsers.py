@@ -581,10 +581,11 @@ def _split_yaml_mapping_line(text):
 
 
 class _YamlFlowParser:
-    def __init__(self, text):
+    def __init__(self, text, anchors=None):
         self.text = text
         self.n = len(text)
         self.pos = 0
+        self.anchors = {} if anchors is None else anchors
 
     def _skip_ws(self):
         while self.pos < self.n and self.text[self.pos] in " \t\r\n":
@@ -592,19 +593,36 @@ class _YamlFlowParser:
 
     def parse(self):
         self._skip_ws()
-        val = self._parse_node()
+        val = self._parse_node(0)
         self._skip_ws()
         return val
 
-    def _parse_node(self):
+    def _read_anchor_name(self):
+        start = self.pos
+        while self.pos < self.n and self.text[self.pos] not in " \t\r\n,[]{}":
+            self.pos += 1
+        return self.text[start:self.pos]
+
+    def _parse_node(self, depth=0):
         self._skip_ws()
-        if self.pos >= self.n:
+        if self.pos >= self.n or depth > 32:
             return None
         ch = self.text[self.pos]
+        if ch == "*":
+            self.pos += 1
+            name = self._read_anchor_name()
+            return self.anchors.get(name, "*" + name)
+        if ch == "&":
+            self.pos += 1
+            name = self._read_anchor_name()
+            val = self._parse_node(depth + 1)
+            if name:
+                self.anchors[name] = val
+            return val
         if ch == "{":
-            return self._parse_map()
+            return self._parse_map(depth + 1)
         if ch == "[":
-            return self._parse_seq()
+            return self._parse_seq(depth + 1)
         if ch in ('"', "'"):
             return self._parse_quoted()
         return self._parse_plain()
@@ -640,7 +658,7 @@ class _YamlFlowParser:
             self.pos += 1
         return _unquote_yaml_scalar(self.text[start:self.pos])
 
-    def _parse_seq(self):
+    def _parse_seq(self, depth=0):
         self.pos += 1
         items = []
         while True:
@@ -650,7 +668,7 @@ class _YamlFlowParser:
             if self.text[self.pos] == "]":
                 self.pos += 1
                 return items
-            items.append(self._parse_node())
+            items.append(self._parse_node(depth + 1))
             self._skip_ws()
             if self.pos < self.n and self.text[self.pos] == ",":
                 self.pos += 1
@@ -660,7 +678,7 @@ class _YamlFlowParser:
             else:
                 raise ConfigParseError("Expected ',' or ']' in YAML flow sequence")
 
-    def _parse_map(self):
+    def _parse_map(self, depth=0):
         self.pos += 1
         mapping = {}
         while True:
@@ -678,8 +696,12 @@ class _YamlFlowParser:
             if self.pos >= self.n or self.text[self.pos] != ":":
                 raise ConfigParseError("Expected ':' in YAML flow mapping")
             self.pos += 1
-            val = self._parse_node()
-            mapping[key] = val
+            val = self._parse_node(depth + 1)
+            if key == "<<" and isinstance(val, dict):
+                for mk, mv in val.items():
+                    mapping.setdefault(mk, mv)
+            else:
+                mapping[key] = val
             self._skip_ws()
             if self.pos < self.n and self.text[self.pos] == ",":
                 self.pos += 1
@@ -691,6 +713,8 @@ class _YamlFlowParser:
 
 
 _BLOCK_SCALAR_RE = re.compile(r"^([|>])([+-]?)(\d*)([+-]?)$")
+_YAML_ANCHOR_RE = re.compile(r"^&([^\s,\[\]{}]+)(?:\s+(.*))?$")
+_YAML_ALIAS_RE = re.compile(r"^\*([^\s,\[\]{}]+)$")
 
 
 def _parse_yaml_block_scalar(lines, start_idx, parent_indent, header):
@@ -800,21 +824,21 @@ def _next_content_line(lines, idx):
     return idx, -1, ""
 
 
-def _parse_yaml_block(lines, idx, min_indent):
+def _parse_yaml_block(lines, idx, min_indent, anchors):
     idx, indent, stripped = _next_content_line(lines, idx)
     if indent < 0 or indent < min_indent:
         return None, idx
     if stripped.startswith(("{", "[")):
         flow_text, idx = _collect_flow_block(lines, idx + 1, stripped)
-        return _YamlFlowParser(flow_text).parse(), idx
+        return _YamlFlowParser(flow_text, anchors).parse(), idx
     if stripped == "-" or stripped.startswith("- "):
-        return _parse_yaml_seq(lines, idx, indent)
+        return _parse_yaml_seq(lines, idx, indent, anchors)
     if _split_yaml_mapping_line(stripped) is not None:
-        return _parse_yaml_map(lines, idx, indent)
-    return _unquote_yaml_scalar(stripped), idx + 1
+        return _parse_yaml_map(lines, idx, indent, anchors)
+    return _parse_yaml_value(lines, idx + 1, indent, stripped, anchors)
 
 
-def _parse_yaml_seq(lines, idx, seq_indent):
+def _parse_yaml_seq(lines, idx, seq_indent, anchors):
     items = []
     while True:
         nxt_idx, indent, stripped = _next_content_line(lines, idx)
@@ -823,12 +847,12 @@ def _parse_yaml_seq(lines, idx, seq_indent):
         idx = nxt_idx + 1
         rest = stripped[1:].lstrip(" ")
         if not rest:
-            val, idx = _parse_yaml_block(lines, idx, seq_indent + 1)
+            val, idx = _parse_yaml_block(lines, idx, seq_indent + 1, anchors)
             items.append(val)
             continue
         if rest.startswith(("{", "[")):
             flow_text, idx = _collect_flow_block(lines, idx, rest)
-            items.append(_YamlFlowParser(flow_text).parse())
+            items.append(_YamlFlowParser(flow_text, anchors).parse())
             continue
         kv = _split_yaml_mapping_line(rest)
         if kv is not None:
@@ -836,35 +860,50 @@ def _parse_yaml_seq(lines, idx, seq_indent):
             item_indent = seq_indent + (len(stripped) - len(rest))
             key, val_str = kv
             entry = {}
-            entry[key], idx = _parse_yaml_value(lines, idx, item_indent, val_str)
+            val, idx = _parse_yaml_value(lines, idx, item_indent, val_str, anchors)
+            if key == "<<" and isinstance(val, dict):
+                for mk, mv in val.items():
+                    entry.setdefault(mk, mv)
+            else:
+                entry[key] = val
             # Merge any subsequent sibling keys at item_indent.
-            more, idx = _parse_yaml_map(lines, idx, item_indent, initial=entry)
+            more, idx = _parse_yaml_map(lines, idx, item_indent, anchors, initial=entry)
             items.append(more)
-        elif _BLOCK_SCALAR_RE.match(rest):
-            val, idx = _parse_yaml_block_scalar(lines, idx, seq_indent, rest)
-            items.append(val)
         else:
-            items.append(_unquote_yaml_scalar(rest))
+            val, idx = _parse_yaml_value(lines, idx, seq_indent, rest, anchors)
+            items.append(val)
     return items, idx
 
 
-def _parse_yaml_value(lines, idx, key_indent, val_str):
+def _parse_yaml_value(lines, idx, key_indent, val_str, anchors, depth=0):
+    if depth > 32:
+        return val_str, idx
     if not val_str:
         nxt_idx, nxt_indent, nxt_stripped = _next_content_line(lines, idx)
         if nxt_indent > key_indent or (
             nxt_indent == key_indent and (nxt_stripped == "-" or nxt_stripped.startswith("- "))
         ):
-            return _parse_yaml_block(lines, nxt_idx, nxt_indent)
+            return _parse_yaml_block(lines, nxt_idx, nxt_indent, anchors)
         return None, idx
+    alias_m = _YAML_ALIAS_RE.match(val_str)
+    if alias_m:
+        return anchors.get(alias_m.group(1), val_str), idx
+    anchor_m = _YAML_ANCHOR_RE.match(val_str)
+    if anchor_m:
+        anchor_name = anchor_m.group(1)
+        rest = (anchor_m.group(2) or "").strip()
+        val, idx = _parse_yaml_value(lines, idx, key_indent, rest, anchors, depth=depth + 1)
+        anchors[anchor_name] = val
+        return val, idx
     if _BLOCK_SCALAR_RE.match(val_str):
         return _parse_yaml_block_scalar(lines, idx, key_indent, val_str)
     if val_str.startswith(("{", "[")):
         flow_text, idx = _collect_flow_block(lines, idx, val_str)
-        return _YamlFlowParser(flow_text).parse(), idx
+        return _YamlFlowParser(flow_text, anchors).parse(), idx
     return _unquote_yaml_scalar(val_str), idx
 
 
-def _parse_yaml_map(lines, idx, map_indent, initial=None):
+def _parse_yaml_map(lines, idx, map_indent, anchors, initial=None):
     mapping = {} if initial is None else initial
     while True:
         nxt_idx, indent, stripped = _next_content_line(lines, idx)
@@ -877,13 +916,19 @@ def _parse_yaml_map(lines, idx, map_indent, initial=None):
             break
         key, val_str = kv
         idx = nxt_idx + 1
-        mapping[key], idx = _parse_yaml_value(lines, idx, map_indent, val_str)
+        val, idx = _parse_yaml_value(lines, idx, map_indent, val_str, anchors)
+        if key == "<<" and isinstance(val, dict):
+            for mk, mv in val.items():
+                mapping.setdefault(mk, mv)
+        else:
+            mapping[key] = val
     return mapping, idx
 
 
 def parse_yaml(text):
-    """Parse a YAML document supporting quoted keys, block scalars, and flow style."""
+    """Parse a YAML document supporting quoted keys, block scalars, flow style, and anchors."""
     cleaned = strip_bom(text)
     lines = cleaned.splitlines()
-    val, _ = _parse_yaml_block(lines, 0, 0)
+    anchors = {}
+    val, _ = _parse_yaml_block(lines, 0, 0, anchors)
     return val
