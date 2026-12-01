@@ -193,7 +193,7 @@ def _bwrap_usable():
     try:
         probe = subprocess.run(
             [_BWRAP_EXEC] + _bwrap_fs_args(_bwrap_extra_binds(shell))
-            + _BWRAP_NS_ARGS + ["--chdir", "/tmp"] + [shell, "-c", "pass"],
+            + _BWRAP_NS_ARGS + ["--chdir", "/tmp"] + [shell, "-I", "-c", "pass"],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=3, cwd="/",
         )
     except (OSError, subprocess.TimeoutExpired):

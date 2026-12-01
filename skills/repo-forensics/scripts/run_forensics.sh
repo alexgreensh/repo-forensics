@@ -186,7 +186,7 @@ _PY_PROBE='import sys; print("PY3OK") if sys.version_info >= (3, 8) else print("
 _py_check() {
     # $1 = candidate command (single word like python3)
     local out
-    out=$(_rf_bounded "$1" -c "$_PY_PROBE" 2>/dev/null) || return 1
+    out=$(_rf_bounded "$1" -I -c "$_PY_PROBE" 2>/dev/null) || return 1
     [ "$out" = "PY3OK" ]
 }
 PYTHON=()
@@ -197,7 +197,7 @@ for candidate in python3 python; do
     fi
 done
 if [ ${#PYTHON[@]} -eq 0 ] && command -v py >/dev/null 2>&1; then
-    if _rf_bounded py -3 -c "$_PY_PROBE" 2>/dev/null | grep -q '^PY3OK$'; then
+    if _rf_bounded py -3 -I -c "$_PY_PROBE" 2>/dev/null | grep -q '^PY3OK$'; then
         PYTHON=(py -3)
     fi
 fi
@@ -445,13 +445,16 @@ run_scanner() {
         local elapsed=$(( $(date +%s) - start_time ))
         local findings=0
         if [ -f "$output_file" ] && [ -s "$output_file" ]; then
-            findings=$("${PYTHON[@]}" -c "
+            # -I keeps cwd off sys.path so a scanned repo cannot hijack imports.
+            findings=$("${PYTHON[@]}" -I -c '
 import json, sys
 try:
-    d = json.load(open('$output_file'))
-    print(len(d.get('findings', d.get('results', []))))
-except: print(0)
-" 2>/dev/null || echo 0)
+    with open(sys.argv[1]) as fh:
+        d = json.load(fh)
+    print(len(d.get("findings", d.get("results", []))))
+except Exception:
+    print(0)
+' "$output_file" 2>/dev/null || echo 0)
         fi
         if [ "$exit_code" -eq 0 ]; then
             echo "[OK] $name: $findings findings (${elapsed}s)" >&2
