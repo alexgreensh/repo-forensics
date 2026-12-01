@@ -527,7 +527,7 @@ class TestMutationRowGuards:
 
         def _fake_update(cache_dir=None):
             _write_private_json(kev_path, poisoned)
-            return True, "ok"
+            return True, "ok", None
 
         real_load = vuln_feed._load_cache
         calls = []
@@ -538,7 +538,7 @@ class TestMutationRowGuards:
                 return stale_good
             return real_load(path, max_age_hours)
 
-        monkeypatch.setattr(vuln_feed, "update_kev_cache", _fake_update)
+        monkeypatch.setattr(vuln_feed, "_update_kev_cache", _fake_update)
         monkeypatch.setattr(vuln_feed, "_load_cache", _spy_load)
 
         res = vuln_feed.get_kev_cves(cache_dir=str(tmp_path), offline=False)

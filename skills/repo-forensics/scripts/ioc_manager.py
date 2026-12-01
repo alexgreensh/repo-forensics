@@ -23,13 +23,7 @@ IOC feed format (hosted JSON):
 Created by Alex Greenshpun
 """
 
-import os
-import re
-import sys
-import json
-import stat
-import tempfile
-import time
+import json, os, re, stat, sys, tempfile, time
 
 # Ensure sibling modules (forensics_core, etc.) are importable regardless of
 # how this module gets loaded — direct CLI, hook subprocess, or daemon
@@ -39,13 +33,11 @@ _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-_SAFE_CACHE_REQUIRED = (
-    "read_json_cache_file", "read_regular_file_bytes",
-    "read_regular_file_with_mtime", "exceeds_max_depth", "is_valid_cached_at",
-)
+_SAFE_CACHE_REQUIRED = ("read_json_cache_file", "read_regular_file_bytes", "read_regular_file_with_mtime",
+                        "exceeds_max_depth", "is_valid_cached_at")
 try:
     import safe_cache
-    if not all(hasattr(safe_cache, _n) for _n in _SAFE_CACHE_REQUIRED):
+    if not all(callable(getattr(safe_cache, _n, None)) for _n in _SAFE_CACHE_REQUIRED):
         _SAFE_CACHE_ERROR = "incomplete safe_cache module"
         safe_cache = None
     else:
@@ -55,6 +47,7 @@ except Exception as _safe_cache_err:
     _SAFE_CACHE_ERROR = str(_safe_cache_err)
 
 _SAFE_CACHE_WARNED = False
+_ROOT_WRITE_WARNED = set()
 
 
 def _warn_no_safe_cache():
@@ -63,11 +56,7 @@ def _warn_no_safe_cache():
     if not _SAFE_CACHE_WARNED:
         _SAFE_CACHE_WARNED = True
         detail = f" ({_SAFE_CACHE_ERROR})" if _SAFE_CACHE_ERROR else ""
-        print(
-            f"[repo-forensics] WARNING: safe_cache unavailable{detail}; "
-            "skipping local IOC cache and using bundled IOC data.",
-            file=sys.stderr,
-        )
+        print(f"[repo-forensics] WARNING: safe_cache unavailable{detail}; skipping local IOC cache and using bundled IOC data.", file=sys.stderr)
 
 
 def _read_bundled_json(path, max_bytes):
@@ -76,10 +65,17 @@ def _read_bundled_json(path, max_bytes):
         return safe_cache.read_json_cache_file(path, max_bytes, follow_symlinks=True)
     _warn_no_safe_cache()
     try:
-        with open(path, "rb") as f:
-            st = os.fstat(f.fileno())
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        try:
+            st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
                 return None
+            f = os.fdopen(fd, "rb")
+            fd = None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        with f:
             raw = f.read(max_bytes + 1)
         if len(raw) > max_bytes:
             return None
@@ -381,9 +377,7 @@ def _mark_refresh_refused(reason, cache_dir=None):
     until a verified refresh succeeds, so the last-known-good cache reads as
     stale/degraded even while its mtime is still fresh. Best-effort write."""
     try:
-        path = _refused_marker_path(cache_dir)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        _atomic_write_bytes(path, json.dumps(
+        _atomic_write_bytes(_refused_marker_path(cache_dir), json.dumps(
             {"refused_at": time.time(), "reason": reason}).encode(), mode=0o600)
     except OSError:
         pass
@@ -403,9 +397,7 @@ def refresh_refused(cache_dir=None):
 def _mark_signed_seen(cache_dir=None):
     """Record that a valid signed feed was observed here at least once."""
     try:
-        path = _signed_seen_path(cache_dir)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        _atomic_write_bytes(path, b"1", mode=0o600)
+        _atomic_write_bytes(_signed_seen_path(cache_dir), b"1", mode=0o600)
     except OSError:
         pass
 
@@ -416,6 +408,13 @@ def _has_seen_signed(cache_dir=None):
 
 def _atomic_write_bytes(path, data, mode=0o600):
     """Atomic binary write (temp + fsync + rename) for the detached signature."""
+    skip_fn = getattr(safe_cache, "should_skip_root_write", None)
+    if skip_fn(path) if callable(skip_fn) else (hasattr(os, "geteuid") and os.geteuid() == 0):
+        d_abs = os.path.dirname(os.path.abspath(path))
+        if d_abs not in _ROOT_WRITE_WARNED:
+            _ROOT_WRITE_WARNED.add(d_abs)
+            print("[!] Skipping IOC cache write as root in non-root directory", file=sys.stderr)
+        raise PermissionError("skipping cache write as root in non-root directory")
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".sig")
@@ -830,7 +829,10 @@ def update_iocs(feed_url=None, cache_dir=None, sig_url=None):
             or sum(len(data[key]) for key in required_lists) == 0):
         _mark_refresh_refused("feed structure invalid", cache_dir)
         return False, "IOC feed structure invalid: refresh refused, last known-good cache preserved - " + _stale_note(cache_dir)
-    _save_signed_cache(raw, sig, cache_dir)
+    try:
+        _save_signed_cache(raw, sig, cache_dir)
+    except OSError as e:
+        return False, f"IOC cache write failed: {e}"
     _clear_refresh_refused(cache_dir)
     version = data.get('version', 'unknown')
     c2_count = len(data.get('c2_ips', []))

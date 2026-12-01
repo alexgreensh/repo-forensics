@@ -305,9 +305,6 @@ def update_kev_cache(cache_dir=None):
     return ok, msg
 
 
-_ORIG_UPDATE_KEV_CACHE = update_kev_cache
-
-
 def _extract_valid_kev_cves(cached):
     """Return the set of distinct well-formed CVE IDs from a KEV cache dict,
     or None if cve_ids is missing or contains any non-string item."""
@@ -349,11 +346,7 @@ def get_kev_cves(cache_dir=None, offline=False):
               file=sys.stderr)
         cached = None
     if cached is None and not offline:
-        if update_kev_cache is _ORIG_UPDATE_KEV_CACHE:
-            ok, msg, fetched = _update_kev_cache(cache_dir)
-        else:
-            ok, msg = update_kev_cache(cache_dir)
-            fetched = None
+        ok, msg, fetched = _update_kev_cache(cache_dir)
         if not ok and fetched is not None:
             safe_cache._warn_once(path, "kev_write", f"[!] {msg}")
         if fetched is not None:
