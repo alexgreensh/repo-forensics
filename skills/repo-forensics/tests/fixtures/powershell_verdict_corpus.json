@@ -1591,7 +1591,7 @@
  {
   "id": "heredoc-and-documents-006",
   "family": "heredoc-and-documents",
-  "command": "cat >> ~/.profile <<'EOF'\npwsh -enc SQBFAFgAIAAoAGkAcgBtACAAJwBoAHQAdABwAHMAOgAvAC8AZQB4AGEAbQBwAGwAZQAuAGkAbgB2AGEAbABpAGQAJwApAA==\nEOF",
+  "command": "cat >> ~/.profile <<'EOF'\npwsh -enc SQBF\u0041FgAIAAoAGkAcgBtACAAJwBoAHQAdABwAHMAOgAvAC8AZQB4AGEAbQBwAGwAZQAuAGkAbgB2AGEAbABpAGQAJwApAA==\nEOF",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1724,7 +1724,7 @@
  {
   "id": "host-launch-002",
   "family": "host-launch",
-  "command": "pwsh -en\"c\" SQBFAFgA",
+  "command": "pwsh -en\"c\" SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1734,7 +1734,7 @@
  {
   "id": "host-launch-003",
   "family": "host-launch",
-  "command": "/usr/local/bin/pwsh* -enc SQBFAFgA",
+  "command": "/usr/local/bin/pwsh* -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1754,7 +1754,7 @@
  {
   "id": "host-launch-005",
   "family": "host-launch",
-  "command": "./pwsh -enc SQBFAFgA",
+  "command": "./pwsh -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1763,7 +1763,7 @@
  {
   "id": "host-launch-006",
   "family": "host-launch",
-  "command": "pwsh -e SQBFAFgA",
+  "command": "pwsh -e SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1826,7 +1826,7 @@
  {
   "id": "host-launch-013",
   "family": "host-launch",
-  "command": "\"/c/Program Files/PowerShell/7/pwsh.exe\" -enc SQBFAFgA",
+  "command": "\"/c/Program Files/PowerShell/7/pwsh.exe\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1835,7 +1835,7 @@
  {
   "id": "host-launch-014",
   "family": "host-launch",
-  "command": "'/c/Program Files/PowerShell/7/pwsh.exe' -enc SQBFAFgA",
+  "command": "'/c/Program Files/PowerShell/7/pwsh.exe' -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1844,7 +1844,7 @@
  {
   "id": "host-launch-015",
   "family": "host-launch",
-  "command": "/c/Program\\ Files/PowerShell/7/pwsh.exe -enc SQBFAFgA",
+  "command": "/c/Program\\ Files/PowerShell/7/pwsh.exe -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1853,7 +1853,7 @@
  {
   "id": "host-launch-016",
   "family": "host-launch",
-  "command": "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBFAFgA",
+  "command": "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1862,7 +1862,7 @@
  {
   "id": "host-launch-017",
   "family": "host-launch",
-  "command": "& \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBFAFgA",
+  "command": "& \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1898,7 +1898,7 @@
  {
   "id": "host-launch-021",
   "family": "host-launch",
-  "command": "\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -enc SQBFAFgA",
+  "command": "\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1907,7 +1907,7 @@
  {
   "id": "host-launch-022",
   "family": "host-launch",
-  "command": "/usr/local/microsoft/powershell/7/pwsh -enc SQBFAFgA",
+  "command": "/usr/local/microsoft/powershell/7/pwsh -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1916,7 +1916,7 @@
  {
   "id": "host-launch-023",
   "family": "host-launch",
-  "command": "~/.dotnet/tools/pwsh -enc SQBFAFgA",
+  "command": "~/.dotnet/tools/pwsh -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1925,7 +1925,7 @@
  {
   "id": "host-launch-024",
   "family": "host-launch",
-  "command": "\"$HOME/bin/pwsh\" -enc SQBFAFgA",
+  "command": "\"$HOME/bin/pwsh\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1934,7 +1934,7 @@
  {
   "id": "host-launch-025",
   "family": "host-launch",
-  "command": "$(which pwsh) -enc SQBFAFgA",
+  "command": "$(which pwsh) -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1943,7 +1943,7 @@
  {
   "id": "host-launch-026",
   "family": "host-launch",
-  "command": "`which pwsh` -enc SQBFAFgA",
+  "command": "`which pwsh` -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1952,7 +1952,7 @@
  {
   "id": "host-launch-027",
   "family": "host-launch",
-  "command": "\"$(command -v pwsh)\" -enc SQBFAFgA",
+  "command": "\"$(command -v pwsh)\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1961,7 +1961,7 @@
  {
   "id": "host-launch-028",
   "family": "host-launch",
-  "command": "p=$(command -v pwsh); $p -enc SQBFAFgA",
+  "command": "p=$(command -v pwsh); $p -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1970,7 +1970,7 @@
  {
   "id": "host-launch-029",
   "family": "host-launch",
-  "command": "pwsh -enc SQBFAFgA",
+  "command": "pwsh -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -1988,7 +1988,7 @@
  {
   "id": "host-launch-031",
   "family": "host-launch",
-  "command": "P=pwsh; \"$P\" -enc SQBFAFgA",
+  "command": "P=pwsh; \"$P\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2015,7 +2015,7 @@
  {
   "id": "host-launch-034",
   "family": "host-launch",
-  "command": "pwsh \"-enc\" SQBFAFgA",
+  "command": "pwsh \"-enc\" SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2024,7 +2024,7 @@
  {
   "id": "host-launch-035",
   "family": "host-launch",
-  "command": "pwsh '-enc' SQBFAFgA",
+  "command": "pwsh '-enc' SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2060,7 +2060,7 @@
  {
   "id": "host-launch-039",
   "family": "host-launch",
-  "command": "start pwsh -enc SQBFAFgA",
+  "command": "start pwsh -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2069,7 +2069,7 @@
  {
   "id": "host-launch-040",
   "family": "host-launch",
-  "command": "start \"\" \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBFAFgA",
+  "command": "start \"\" \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2078,7 +2078,7 @@
  {
   "id": "host-launch-041",
   "family": "host-launch",
-  "command": "FOO=1 echo pwsh -enc SQBFAFgAIAAoAGkAcgBtACkA",
+  "command": "FOO=1 echo pwsh -enc SQBF\u0041FgAIAAoAGkAcgBtACkA",
   "expect": {
    "pre_scan.decide": "allow"
   },
@@ -2114,7 +2114,7 @@
  {
   "id": "host-launch-045",
   "family": "host-launch",
-  "command": "echo 'cmd /c p^ow^ers^hell -enc SQBFAFgA'",
+  "command": "echo 'cmd /c p^ow^ers^hell -enc SQBF\u0041FgA'",
   "expect": {
    "pre_scan.decide": "allow"
   },
@@ -2144,7 +2144,7 @@
  {
   "id": "host-launch-048",
   "family": "host-launch",
-  "command": "echo FOO=1 pwsh -enc SQBFAFgAIAAoAGkAcgBtACkA",
+  "command": "echo FOO=1 pwsh -enc SQBF\u0041FgAIAAoAGkAcgBtACkA",
   "expect": {
    "pre_scan.decide": "allow"
   },
@@ -2450,7 +2450,7 @@
  {
   "id": "process-launch-001",
   "family": "process-launch",
-  "command": "Start-Process powershell -ArgumentList '-enc','SQBFAFgA'",
+  "command": "Start-Process powershell -ArgumentList '-enc','SQBF\u0041FgA'",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2469,7 +2469,7 @@
  {
   "id": "process-launch-003",
   "family": "process-launch",
-  "command": "[Diagnostics.Process]::Start(\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\", '-enc SQBFAFgA')",
+  "command": "[Diagnostics.Process]::Start(\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\", '-enc SQBF\u0041FgA')",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2478,7 +2478,7 @@
  {
   "id": "process-launch-004",
   "family": "process-launch",
-  "command": "Invoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList 'powershell -enc SQBFAFgA'",
+  "command": "Invoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList 'powershell -enc SQBF\u0041FgA'",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2505,7 +2505,7 @@
  {
   "id": "process-launch-007",
   "family": "process-launch",
-  "command": "Start-Process -FilePath pwsh -ArgumentList '-enc','SQBFAFgA'",
+  "command": "Start-Process -FilePath pwsh -ArgumentList '-enc','SQBF\u0041FgA'",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2514,7 +2514,7 @@
  {
   "id": "process-launch-008",
   "family": "process-launch",
-  "command": "Start-Process -FilePath \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -ArgumentList '-enc','SQBFAFgA'",
+  "command": "Start-Process -FilePath \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -ArgumentList '-enc','SQBF\u0041FgA'",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2716,7 +2716,7 @@
  {
   "id": "shell-wrappers-010",
   "family": "shell-wrappers",
-  "command": "sudo \"/c/Program Files/PowerShell/7/pwsh.exe\" -enc SQBFAFgA",
+  "command": "sudo \"/c/Program Files/PowerShell/7/pwsh.exe\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2725,7 +2725,7 @@
  {
   "id": "shell-wrappers-011",
   "family": "shell-wrappers",
-  "command": "env \"/c/Program Files/PowerShell/7/pwsh.exe\" -enc SQBFAFgA",
+  "command": "env \"/c/Program Files/PowerShell/7/pwsh.exe\" -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2734,7 +2734,7 @@
  {
   "id": "shell-wrappers-012",
   "family": "shell-wrappers",
-  "command": "cmd /c \"\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBFAFgA\"",
+  "command": "cmd /c \"\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -enc SQBF\u0041FgA\"",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2779,7 +2779,7 @@
  {
   "id": "shell-wrappers-017",
   "family": "shell-wrappers",
-  "command": "docker exec c1 sh -c 'pwsh -enc SQBFAFgA'",
+  "command": "docker exec c1 sh -c 'pwsh -enc SQBF\u0041FgA'",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -2807,7 +2807,7 @@
  {
   "id": "shell-wrappers-020",
   "family": "shell-wrappers",
-  "command": "time echo pwsh -enc SQBFAFgAIAAoAGkAcgBtACkA",
+  "command": "time echo pwsh -enc SQBF\u0041FgAIAAoAGkAcgBtACkA",
   "expect": {
    "pre_scan.decide": "allow"
   },
@@ -2826,7 +2826,7 @@
  {
   "id": "staged-download-002",
   "family": "staged-download",
-  "command": "cp $(which pwsh) ./zzz && ./zzz -enc SQBFAFgA",
+  "command": "cp $(which pwsh) ./zzz && ./zzz -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "deny"
   },
@@ -3711,7 +3711,7 @@
  {
   "id": "variable-flow-053",
   "family": "variable-flow",
-  "command": "echo \"$h='pow'+'ershell'; & $h -enc SQBFAFgA\"",
+  "command": "echo \"$h='pow'+'ershell'; & $h -enc SQBF\u0041FgA\"",
   "expect": {
    "pre_scan.decide": "allow"
   },
@@ -3750,7 +3750,7 @@
  {
   "id": "variable-flow-057",
   "family": "variable-flow",
-  "command": "function unused { $h='pow'+'ershell' }; & $h -enc SQBFAFgA",
+  "command": "function unused { $h='pow'+'ershell' }; & $h -enc SQBF\u0041FgA",
   "expect": {
    "pre_scan.decide": "allow"
   },
