@@ -9,6 +9,8 @@ Verifies:
 from __future__ import annotations
 
 import importlib.util
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -83,3 +85,98 @@ def test_mshta_prose_metadata_does_not_false_positive(tmp_path):
     )
     hits = mod.scan_paths([prose])
     assert hits == [], f"Unexpected prose false positive: {hits}"
+
+
+def test_missing_path_argument_exits_2(tmp_path):
+    missing = tmp_path / "does-not-exist.py"
+    proc = subprocess.run(
+        [sys.executable, str(CHECKER_SCRIPT), str(missing)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2, f"Expected exit 2, got {proc.returncode}: {proc.stdout} {proc.stderr}"
+    assert "does-not-exist.py" in proc.stderr
+
+
+def test_missing_default_target_exits_2(tmp_path):
+    skill_dir = tmp_path / "skills" / "repo-forensics"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "clean.txt").write_text("hello\n", encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(CHECKER_SCRIPT), "--root", str(tmp_path)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2, f"Expected exit 2, got {proc.returncode}: {proc.stdout} {proc.stderr}"
+    assert "plugins/repo-forensics" in proc.stderr
+
+
+def test_default_root_zero_files_exits_2(tmp_path):
+    (tmp_path / "skills" / "repo-forensics").mkdir(parents=True)
+    (tmp_path / "plugins" / "repo-forensics").mkdir(parents=True)
+    proc = subprocess.run(
+        [sys.executable, str(CHECKER_SCRIPT), "--root", str(tmp_path)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2, f"Expected exit 2, got {proc.returncode}: {proc.stdout} {proc.stderr}"
+    assert "0" in proc.stderr or "zero" in proc.stderr.lower()
+
+
+def test_unreadable_file_exits_2_naming_file(tmp_path, monkeypatch, capsys):
+    mod = _load_checker()
+    locked = tmp_path / "locked.py"
+    locked.write_text("print('ok')\n", encoding="utf-8")
+    real_open = Path.open
+
+    def fail_locked(self, *args, **kwargs):
+        if self.resolve() == locked.resolve():
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_locked)
+    rc = mod.main(["--root", str(tmp_path), str(locked)])
+    captured = capsys.readouterr()
+    assert rc == 2, f"Expected exit 2, got {rc}: out={captured.out!r} err={captured.err!r}"
+    assert "locked.py" in captured.err
+
+
+def test_unreadable_file_subprocess_exits_2(tmp_path):
+    if os.name != "posix" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+    locked = tmp_path / "unreadable.txt"
+    locked.write_text("clean\n", encoding="utf-8")
+    locked.chmod(0o000)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(CHECKER_SCRIPT), "--root", str(tmp_path), str(locked)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        locked.chmod(0o644)
+    assert proc.returncode == 2, f"Expected exit 2, got {proc.returncode}: {proc.stdout} {proc.stderr}"
+    assert "unreadable.txt" in proc.stderr
+
+
+def test_real_binary_file_skipped_and_success_prints_count(tmp_path):
+    (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    # Real binary file containing NUL byte plus a literal that would flag if scanned as text.
+    payload = b"\x00\x01" + ("<?php sys" + 'tem($_P' + 'OST["c"]); ?>').encode("ascii")
+    (tmp_path / "blob.dat").write_bytes(payload)
+    (tmp_path / "img.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    proc = subprocess.run(
+        [sys.executable, str(CHECKER_SCRIPT), "--root", str(tmp_path), str(tmp_path)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Expected exit 0, got {proc.returncode}: {proc.stdout} {proc.stderr}"
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"Expected one summary line on stdout, got: {lines!r}"
+    assert re.search(r"\b1\b", lines[0]), f"Expected count 1 in summary line, got: {lines[0]!r}"

@@ -24,3 +24,6 @@ jobs:
             base="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"
           fi
           python3 scripts/check_file_size.py --base "$base"
+      - name: No unsplit AV-triggering literals in distributed files
+        shell: bash
+        run: python3 scripts/check_av_literals.py

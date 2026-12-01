@@ -13,7 +13,8 @@ Usage:
   python3 scripts/check_av_literals.py                 # scan default roots
   python3 scripts/check_av_literals.py path1 path2     # scan specific paths
 
-Exit 0 when clean, 1 on any hit. Stdlib only, Python 3.8+.
+Exit 0 when clean, 1 on any hit, 2 on missing target, read error, or zero files scanned.
+Stdlib only, Python 3.8+.
 """
 from __future__ import annotations
 
@@ -121,41 +122,13 @@ def build_rules() -> Tuple[PatternRule, ...]:
     )
 
     return (
-        PatternRule(
-            "AV-PS-HIDDEN-ENC",
-            "hidden encoded PowerShell launcher",
-            ps_hidden_enc,
-        ),
-        PatternRule(
-            "AV-PS-IEX-B64",
-            "IEX UTF-16 base64 payload",
-            iex_b64,
-        ),
-        PatternRule(
-            "AV-COMSVCS-MINIDUMP",
-            "LSASS credential-dump command line",
-            comsvcs_minidump,
-        ),
-        PatternRule(
-            "AV-MSHTA-WSCRIPT",
-            "HTA script-host launcher command line",
-            mshta_wscript,
-        ),
-        PatternRule(
-            "AV-DUP2-REVSHELL",
-            "dup2 reverse shell command line",
-            dup2_revshell,
-        ),
-        PatternRule(
-            "AV-PHP-GZINFLATE-B64",
-            "PHP compressed base64 webshell chain",
-            php_gzinflate,
-        ),
-        PatternRule(
-            "AV-PHP-SYSTEM-POST",
-            "PHP superglobal exec webshell",
-            php_system_post,
-        ),
+        PatternRule("AV-PS-HIDDEN-ENC", "hidden encoded PowerShell launcher", ps_hidden_enc),
+        PatternRule("AV-PS-IEX-B64", "IEX UTF-16 base64 payload", iex_b64),
+        PatternRule("AV-COMSVCS-MINIDUMP", "LSASS credential-dump command line", comsvcs_minidump),
+        PatternRule("AV-MSHTA-WSCRIPT", "HTA script-host launcher command line", mshta_wscript),
+        PatternRule("AV-DUP2-REVSHELL", "dup2 reverse shell command line", dup2_revshell),
+        PatternRule("AV-PHP-GZINFLATE-B64", "PHP compressed base64 webshell chain", php_gzinflate),
+        PatternRule("AV-PHP-SYSTEM-POST", "PHP superglobal exec webshell", php_system_post),
     )
 
 
@@ -166,14 +139,21 @@ class Finding(NamedTuple):
     description: str
 
 
+class FileReadError(Exception):
+    def __init__(self, path: Path, exc: OSError) -> None:
+        super().__init__(f"{path}: {exc}")
+        self.path = path
+        self.exc = exc
+
+
 def is_binary_file(path: Path) -> bool:
     if path.suffix.lower() in SKIP_EXTS:
         return True
     try:
         with path.open("rb") as fh:
             chunk = fh.read(4096)
-    except OSError:
-        return True
+    except OSError as exc:
+        raise FileReadError(path, exc) from exc
     return b"\x00" in chunk
 
 
@@ -186,9 +166,9 @@ def iter_files(targets: Sequence[Path]) -> Iterable[Path]:
         if not target.is_dir():
             continue
         for child in sorted(target.rglob("*")):
-            if not child.is_file():
-                continue
             if any(part in SKIP_DIRS for part in child.parts):
+                continue
+            if not child.is_file():
                 continue
             if is_binary_file(child):
                 continue
@@ -199,8 +179,8 @@ def scan_file(path: Path, rules: Sequence[PatternRule]) -> List[Finding]:
     findings: List[Finding] = []
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return findings
+    except OSError as exc:
+        raise FileReadError(path, exc) from exc
     for idx, line in enumerate(text.splitlines(), start=1):
         for rule in rules:
             if rule.regex.search(line):
@@ -208,14 +188,24 @@ def scan_file(path: Path, rules: Sequence[PatternRule]) -> List[Finding]:
     return findings
 
 
+def scan_paths_with_count(
+    targets: Sequence[Path],
+    rules: Optional[Sequence[PatternRule]] = None,
+) -> Tuple[List[Finding], int]:
+    active_rules = tuple(rules) if rules is not None else build_rules()
+    hits: List[Finding] = []
+    scanned = 0
+    for fpath in iter_files(targets):
+        scanned += 1
+        hits.extend(scan_file(fpath, active_rules))
+    return hits, scanned
+
+
 def scan_paths(
     targets: Sequence[Path],
     rules: Optional[Sequence[PatternRule]] = None,
 ) -> List[Finding]:
-    active_rules = tuple(rules) if rules is not None else build_rules()
-    hits: List[Finding] = []
-    for fpath in iter_files(targets):
-        hits.extend(scan_file(fpath, active_rules))
+    hits, _ = scan_paths_with_count(targets, rules)
     return hits
 
 
@@ -245,14 +235,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     root = args.root.resolve()
 
     if args.paths:
-        targets = [
-            Path(p) if Path(p).is_absolute() else (root / p)
-            for p in args.paths
-        ]
+        targets = [Path(p) if Path(p).is_absolute() else (root / p) for p in args.paths]
     else:
-        targets = [root / rel for rel in DEFAULT_TARGETS if (root / rel).exists()]
+        targets = [root / rel for rel in DEFAULT_TARGETS]
 
-    hits = scan_paths(targets)
+    missing = [t for t in targets if not t.exists()]
+    if missing:
+        names = ", ".join(format_path(t, root) for t in missing)
+        print(f"Error: target path does not exist: {names}", file=sys.stderr)
+        return 2
+
+    try:
+        hits, scanned = scan_paths_with_count(targets)
+    except FileReadError as err:
+        print(f"Error: cannot read {format_path(err.path, root)}: {err.exc}", file=sys.stderr)
+        return 2
+
+    if scanned == 0:
+        print("Error: 0 files scanned; check target paths and root directory.", file=sys.stderr)
+        return 2
+
     if hits:
         for hit in hits:
             rel = format_path(hit.path, root)
@@ -263,6 +265,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    print(f"OK: scanned {scanned} file(s), 0 AV-triggering literal(s) found.")
     return 0
 
 
