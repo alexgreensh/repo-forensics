@@ -373,7 +373,8 @@ class TestGhTargetIsolation:
         state_dirs = []
 
         def gh_writes_relative_state(cmd, **kwargs):
-            assert cmd[:3] == ["gh", "attestation", "verify"]
+            assert os.path.isabs(cmd[0]) and os.path.basename(cmd[0]) == "gh"
+            assert cmd[1:3] == ["attestation", "verify"]
             assert Path(cmd[3]).resolve() == target.resolve()
             state = Path(kwargs["cwd"])
             state_dirs.append(state)

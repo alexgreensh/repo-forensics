@@ -86,11 +86,11 @@ UNCLEARED_MAX_ATTEMPTS = 3
 
 
 def _bash_executable():
-    """Resolve Git Bash on Windows; bare `bash` selects the WSL launcher there."""
+    from _safe_exec import resolve_tool
     if os.name != "nt":
-        return shutil.which("bash") or "/bin/bash"
+        return resolve_tool("bash") or "/bin/bash"
     candidates = []
-    git = shutil.which("git")
+    git = resolve_tool("git")
     if git:
         candidates.append(os.path.join(os.path.dirname(os.path.dirname(git)),
                                        "bin", "bash.exe"))
@@ -819,7 +819,7 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
             text=True,
             encoding="utf-8",
             errors="replace",
-            cwd=dirpath,
+            cwd=SCRIPTS_DIR,
             start_new_session=True,
         )
         pgid = _get_process_group_id(proc)

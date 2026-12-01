@@ -75,22 +75,21 @@ def _hardened_git_env():
 
 
 def run_git_hardened(repo_path, *git_args, timeout=15, check=False):
-    """Run a read-only git command that a hostile repo cannot turn into RCE.
-
-    Prepends the exec-capable-config overrides, uses the hardened env, and
-    swallows the ways a git call can fail (missing binary, non-zero exit,
-    timeout, OS error) by returning None. Callers pass only read-only
-    subcommands. This is the single choke point for every git subprocess in the
-    scanner; do not build a bare `["git", ...]` command anywhere else.
-    """
-    cmd = ["git"]
+    """Run a read-only git command with exec-capable config overrides and a
+    hardened env. Single choke point for every git subprocess in the scanner."""
+    from _safe_exec import resolve_tool
+    env = _hardened_git_env()
+    git_bin = resolve_tool("git", scanned_root=repo_path, path_env=env["PATH"])
+    if not git_bin:
+        return None
+    cmd = [git_bin]
     for override in _GIT_EXEC_CONFIG_OVERRIDES:
         cmd += ["-c", override]
     cmd += [str(a) for a in git_args]
     try:
         return subprocess.run(
             cmd, cwd=repo_path, capture_output=True, text=True,
-            timeout=timeout, check=check, env=_hardened_git_env(),
+            timeout=timeout, check=check, env=env,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
             FileNotFoundError, OSError):

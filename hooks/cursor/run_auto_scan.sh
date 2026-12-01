@@ -15,6 +15,8 @@
 # an explicit allow verdict rather than leaving stdout empty.
 
 set -u
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
 if [ -z "$PLUGIN_ROOT" ]; then

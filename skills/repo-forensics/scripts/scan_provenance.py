@@ -271,12 +271,54 @@ def _classify_output(res):
     return "unchecked"
 
 
+def _inside_dir(candidate, root):
+    try:
+        real_root = os.path.realpath(root)
+        if os.path.commonpath((real_root, os.path.realpath(candidate))) == real_root:
+            return True
+        abs_root = os.path.abspath(root)
+        return os.path.commonpath((abs_root, os.path.abspath(candidate))) == abs_root
+    except ValueError:
+        return False
+
+
+def _resolve_tool(name, scanned_root=None):
+    """Resolve *name* to an absolute path outside *scanned_root*."""
+    raw = os.environ.get("PATH", "")
+    kept = [
+        p for p in raw.split(os.pathsep)
+        if p and os.path.isabs(p) and not (scanned_root and _inside_dir(p, scanned_root))
+    ]
+    clean_path = os.pathsep.join(kept)
+    try:
+        found = shutil.which(name, path=clean_path) if clean_path else None
+    except TypeError:
+        found = shutil.which(name)
+    if not found:
+        return None
+    if not os.path.isabs(found):
+        found = os.path.abspath(found)
+    if not os.path.isabs(found):
+        return None
+    if scanned_root and _inside_dir(found, scanned_root):
+        return None
+    return found
+
+
 def probe_npm(repo_path, deadline=None):
     """npm audit signatures: verifies registry signatures/attestations."""
-    if not shutil.which("npm"):
+    # A project-local .npmrc can redirect the registry or override npm settings.
+    if os.path.lexists(os.path.join(repo_path, ".npmrc")):
         return "unchecked"
-    res = _run(["npm", "audit", "signatures", "--json"], cwd=repo_path,
-               deadline=deadline)
+    npm_bin = _resolve_tool("npm", scanned_root=repo_path)
+    if not npm_bin:
+        return "unchecked"
+    res = _run(
+        [npm_bin, "audit", "signatures", "--json",
+         "--registry=https://registry.npmjs.org/", "--ignore-scripts"],
+        cwd=repo_path,
+        deadline=deadline,
+    )
     if not res["ran"]:
         return "unchecked"
     # npm audit signatures emits structured JSON when it can; fall back to text.
@@ -303,7 +345,7 @@ def probe_pypi(repo_path, marker, deadline=None):
         for entry in os.listdir(repo_path):
             if entry.endswith(".attestation") or entry.endswith(".publish.attestation"):
                 # A present attestation sidecar; if cosign can verify it, great.
-                if shutil.which("cosign"):
+                if _resolve_tool("cosign", scanned_root=repo_path):
                     return probe_cosign(repo_path, deadline=deadline)
                 return "valid"
     except OSError:
@@ -314,16 +356,18 @@ def probe_pypi(repo_path, marker, deadline=None):
 def probe_cosign(repo_path, deadline=None):
     """cosign verify over the artifact dir. Offline / keyless without a bundle
     will non-zero -> we read the message to classify."""
-    if not shutil.which("cosign"):
+    cosign_bin = _resolve_tool("cosign", scanned_root=repo_path)
+    if not cosign_bin:
         return "unchecked"
-    res = _run(["cosign", "verify", "--offline", repo_path], cwd=repo_path,
+    res = _run([cosign_bin, "verify", "--offline", repo_path], cwd=repo_path,
                deadline=deadline)
     return _classify_output(res)
 
 
 def probe_gh(repo_path, deadline=None):
     """gh attestation verify: GitHub artifact attestation (SLSA provenance)."""
-    if not shutil.which("gh"):
+    gh_bin = _resolve_tool("gh", scanned_root=repo_path)
+    if not gh_bin:
         return "unchecked"
 
     def inside_target(path, target):
@@ -351,7 +395,7 @@ def probe_gh(repo_path, deadline=None):
                    "XDG_CONFIG_HOME": state_dir, "XDG_STATE_HOME": state_dir,
                    "XDG_CACHE_HOME": state_dir, "GH_CONFIG_DIR": state_dir,
                    "TEMP": state_dir, "TMP": state_dir}
-            res = _run(["gh", "attestation", "verify", target], cwd=state_dir,
+            res = _run([gh_bin, "attestation", "verify", target], cwd=state_dir,
                        deadline=deadline, env=env)
             verdict = _classify_output(res)
     except OSError:

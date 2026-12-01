@@ -22,6 +22,8 @@
 #      preserved (the hook receives stdin from the agent hook runner)
 
 set -u
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/auto_scan.py"

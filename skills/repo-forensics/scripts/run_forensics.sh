@@ -6,13 +6,27 @@
 
 set -euo pipefail
 
-# Floor PATH with trusted system roots so this script's own utilities
-# (dirname, realpath, date, ps, awk, mktemp) resolve when the caller's PATH
-# is stripped (GUI hook environments) or the system is non-FHS — NixOS has
-# no /usr/bin or /bin coreutils. Appended, never replacing the caller's
-# PATH, so caller priority is preserved. Deliberately excludes ~/.local/bin:
-# arbitrary user-installed binaries should not become this scanner's tools.
-PATH="${PATH:-}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
+# Isolate Python from caller-supplied import paths before any interpreter starts.
+# Scanners use only the standard library and their own scripts/ directory.
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
+
+# Drop empty, "." and relative PATH entries so cwd binaries cannot win lookups,
+# then append trusted system roots as a floor for stripped/non-FHS environments.
+_rf_clean_path=""
+_rf_old_ifs="$IFS"
+set -f
+IFS=:
+for _rf_p in ${PATH:-}; do
+    case "$_rf_p" in
+        /*) _rf_clean_path="${_rf_clean_path:+$_rf_clean_path:}$_rf_p" ;;
+    esac
+done
+set +f
+IFS="$_rf_old_ifs"
+unset _rf_old_ifs _rf_p
+PATH="${_rf_clean_path:+$_rf_clean_path:}/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
+unset _rf_clean_path
 if [ -n "${HOME:-}" ]; then
     PATH="$PATH:$HOME/.nix-profile/bin"
 fi
@@ -24,7 +38,6 @@ if [ -n "$_rf_profile_user" ]; then
     PATH="$PATH:/etc/profiles/per-user/$_rf_profile_user/bin"
 fi
 unset _rf_profile_user
-# Drop a leading ':' left by an empty caller PATH (empty segment = cwd).
 PATH="${PATH#:}"
 export PATH
 
@@ -226,7 +239,26 @@ if [ "$1" = "--inventory" ]; then
     exec "${PYTHON[@]}" "$FORENSIFY_DIR/build_inventory.py" "${INVENTORY_ARGS[@]}"
 fi
 
+# Resolve script directory and any relative path env vars before leaving cwd.
+SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
+for _rf_env_var in TMPDIR HOME XDG_CACHE_HOME XDG_CONFIG_HOME; do
+    eval "_rf_env_val=\${$_rf_env_var:-}"
+    case "$_rf_env_val" in
+        ""|/*) ;;
+        *)
+            if [ -e "$_rf_env_val" ]; then
+                _rf_env_abs=$(realpath "$_rf_env_val" 2>/dev/null || true)
+                [ -n "$_rf_env_abs" ] && eval "export $_rf_env_var=\"\$_rf_env_abs\""
+            else
+                eval "export $_rf_env_var=\"\$PWD/\$_rf_env_val\""
+            fi
+            ;;
+    esac
+done
+unset _rf_env_var _rf_env_val _rf_env_abs
+
 REPO_PATH=$(realpath "$1")
+cd /
 shift
 
 # Parse remaining args
@@ -283,8 +315,6 @@ if [ -n "$PACKAGE_LIST_FILE" ]; then
         echo "Error: --package-list file not found: $PACKAGE_LIST_FILE"; exit 1
     fi
 fi
-
-SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Stop orphaned scanners from previous runs: only processes whose parent is
 # gone (PPID 1), that run THIS install's own scan_*.py, and that have outlived
@@ -445,16 +475,7 @@ run_scanner() {
         local elapsed=$(( $(date +%s) - start_time ))
         local findings=0
         if [ -f "$output_file" ] && [ -s "$output_file" ]; then
-            # -I keeps cwd off sys.path so a scanned repo cannot hijack imports.
-            findings=$("${PYTHON[@]}" -I -c '
-import json, sys
-try:
-    with open(sys.argv[1]) as fh:
-        d = json.load(fh)
-    print(len(d.get("findings", d.get("results", []))))
-except Exception:
-    print(0)
-' "$output_file" 2>/dev/null || echo 0)
+            findings=$("${PYTHON[@]}" "$SKILL_DIR/_count_findings.py" "$output_file" 2>/dev/null || echo 0)
         fi
         if [ "$exit_code" -eq 0 ]; then
             echo "[OK] $name: $findings findings (${elapsed}s)" >&2

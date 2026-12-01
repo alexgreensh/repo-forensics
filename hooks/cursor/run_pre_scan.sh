@@ -26,6 +26,8 @@
 # Exit contract: 0 = allow/ask, 2 = deny. Valid JSON on stdout on every path.
 
 set -u
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
 if [ -z "$PLUGIN_ROOT" ]; then

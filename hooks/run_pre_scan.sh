@@ -7,6 +7,8 @@
 # security hook that blocks all work is worse than a temporarily absent one.
 
 set -u
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/pre_scan.py"

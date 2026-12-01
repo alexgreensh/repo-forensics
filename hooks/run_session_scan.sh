@@ -6,6 +6,8 @@
 # If session_scan.py is missing, we log a warning and exit cleanly.
 
 set -u
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/session_scan.py"

@@ -5,6 +5,10 @@
 
 set -eu
 
+# Clear caller import-path env before probing or exec'ing Python.
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
+
 # Last-resort HOME discovery for fully stripped environments (no HOME, no
 # usable PATH): derive the invoking user's home from /etc/passwd using only
 # bash builtins, so per-user interpreter locations (~/.local/bin/python3,
@@ -65,7 +69,10 @@ find_interpreter() {
     local IFS=:
     local dir binpath ext
     for dir in ${PATH:-}; do
-        [ -n "$dir" ] || dir="."
+        case "$dir" in
+            /*) ;;
+            *) continue ;;
+        esac
         for ext in "" ".exe"; do
             binpath="${dir}/${name}${ext}"
             [ -x "$binpath" ] || continue

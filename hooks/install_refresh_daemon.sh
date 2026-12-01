@@ -2,6 +2,8 @@
 # Compatibility entry point: install/repair native refresh automation.
 
 set -u
+unset PYTHONPATH PYTHONSTARTUP
+export PYTHONSAFEPATH=1
 CALLER_PATH="${PATH:-}"
 # Trusted command roots for this wrapper's own utilities (dirname, cd, pwd):
 # FHS + NixOS system profiles (root-owned) + per-user Nix/XDG profile dirs

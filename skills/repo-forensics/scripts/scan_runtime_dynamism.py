@@ -543,6 +543,106 @@ def scan_file(file_path, rel_path):
     return deduped
 
 
+_STARTUP_SHADOW_MODULES = frozenset({
+    "sitecustomize", "usercustomize", "site",
+})
+
+# Common filenames that legitimately appear alone at a repo root without
+# indicating an import-hijack attempt. Flagged only alongside another shadow.
+_COMMON_SHADOW_NAMES = frozenset({
+    "types", "token", "calendar", "code", "cmd", "test", "email", "html",
+    "math", "numbers", "operator", "parser", "profile", "queue", "random",
+    "sched", "string", "textwrap", "time", "typing", "uuid", "copy", "enum",
+    "glob", "heapq", "locale", "logging", "pprint", "abc", "array", "bisect",
+    "colorsys", "contextlib", "dataclasses", "datetime", "decimal", "difflib",
+    "fractions", "getopt", "graphlib", "keyword", "mailbox", "mimetypes",
+    "netrc", "optparse", "reprlib", "rlcompleter", "selectors", "shelve",
+    "shlex", "statistics", "struct", "tabnanny", "timeit", "trace", "turtle",
+    "wave", "weakref", "webbrowser", "zoneinfo",
+})
+
+# Python 3.8 fallback stdlib names (Python 3.10+ merges sys.stdlib_module_names).
+_CORE_STDLIB_MODULES = frozenset({
+    "argparse", "ast", "asyncio", "base64", "binascii", "builtins", "bz2",
+    "calendar", "codecs", "collections", "configparser", "csv", "ctypes",
+    "distutils", "encodings", "ensurepip", "fnmatch", "functools", "getpass",
+    "gzip", "hashlib", "hmac", "http", "importlib", "inspect", "io",
+    "itertools", "json", "linecache", "lzma", "marshal", "multiprocessing",
+    "os", "pathlib", "pickle", "pkgutil", "platform", "plistlib", "posixpath",
+    "re", "runpy", "secrets", "select", "shutil", "signal", "site", "socket",
+    "sqlite3", "ssl", "stat", "subprocess", "sys", "sysconfig", "tarfile",
+    "tempfile", "threading", "token", "tokenize", "traceback", "types",
+    "urllib", "venv", "warnings", "xml", "zipfile", "zlib",
+})
+
+
+def _stdlib_module_names():
+    names = set(_CORE_STDLIB_MODULES)
+    stdlib = getattr(sys, "stdlib_module_names", None)
+    if stdlib:
+        names.update(stdlib)
+    return names
+
+
+def scan_root_stdlib_shadowing(repo_path):
+    """Detect root-level .py files that shadow stdlib or startup hook modules.
+
+    Only inspects direct children of the scanned root (not files inside package
+    subdirectories). Common collision names such as types.py, token.py, or
+    calendar.py do not fire alone.
+    """
+    try:
+        entries = sorted(os.listdir(repo_path))
+    except OSError:
+        return []
+
+    stdlib_names = _stdlib_module_names()
+    high_signal = []
+    common = []
+
+    for entry in entries:
+        if not entry.endswith(".py"):
+            continue
+        full = os.path.join(repo_path, entry)
+        if not os.path.isfile(full):
+            continue
+        mod = entry[:-3]
+        if not mod or mod.startswith("_"):
+            continue
+        if mod in _STARTUP_SHADOW_MODULES:
+            high_signal.append(entry)
+        elif mod in stdlib_names:
+            if mod in _COMMON_SHADOW_NAMES:
+                common.append(entry)
+            else:
+                high_signal.append(entry)
+
+    if high_signal:
+        flagged = sorted(high_signal + common)
+    elif len(common) >= 2:
+        flagged = sorted(common)
+    else:
+        return []
+
+    sample = ", ".join(flagged[:8])
+    extra = f" (+{len(flagged) - 8} more)" if len(flagged) > 8 else ""
+    return [core.Finding(
+        scanner=SCANNER_NAME,
+        severity="medium",
+        title="Root-level Python module shadows standard library or startup hook",
+        description=(
+            f"Scanned root contains top-level Python file(s) matching standard "
+            f"library or Python startup hook names ({sample}{extra}). Running "
+            f"Python with cwd set to this directory can import these files "
+            f"instead of the real modules."
+        ),
+        file=flagged[0],
+        line=1,
+        snippet=f"root stdlib shadow: {sample}{extra}",
+        category="stdlib-shadowing",
+    )]
+
+
 def main():
     args = core.parse_common_args(sys.argv, "Runtime Behavior Prediction Scanner")
     repo_path = args.repo_path
@@ -551,6 +651,8 @@ def main():
 
     ignore_patterns = core.load_ignore_patterns(repo_path)
     all_findings = []
+
+    all_findings.extend(scan_root_stdlib_shadowing(repo_path))
 
     for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=True):
         findings = scan_file(file_path, rel_path)
