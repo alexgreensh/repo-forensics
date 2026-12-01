@@ -76,6 +76,7 @@ _SCAN_FILE_MODULES = [
     "scan_manifest_drift",
     "scan_yara",
     "scan_git_config",
+    "scan_autoexec_configs",
 ]
 
 # Scanners with specialised entry points: only called for matching filenames.

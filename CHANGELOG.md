@@ -2,6 +2,11 @@
 
 All notable changes to repo-forensics. Versions follow semver.
 
+## [Unreleased]
+
+### Added
+- `autoexec_configs` scanner (`scan_autoexec_configs.py` + `autoexec_parsers.py`): audits repository-committed auto-executing configs (`hooks/hooks.json`, `.cursor/hooks.json`, `.codex/config.toml`, `.gemini/settings.json`, `pyproject.toml`, `.npmrc`, `.cargo/config(.toml)`, `.pre-commit-config.yaml/.yml`, and `.envrc`). Uses stdlib `json`/`tomllib` with a strict-subset TOML fallback on Python 3.8-3.10, fail-closed linear raw-text sweeps on parse errors and YAML, 10,000-char line caps, exact-hostname URL checks, case-insensitive target matching, and HIGH flags for symlinked or `.forensicsignore`-hidden configs. Registered in `run_forensics.sh`, `auto_scan.py`, `gen_rule_ids.py`, `data/rule_ids.csv`, `test_benign_corpus.py`, `SKILL.md`, and `README.md`.
+
 ## [2.14.19] - 2026-10-23
 
 ### Security

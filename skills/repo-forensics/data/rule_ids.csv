@@ -582,3 +582,12 @@ SA-TS-020,SA,insecure-transport,scan_sast.py,SAST_PATTERNS,,high
 SA-TSX-003,SA,insecure-transport,scan_sast.py,SAST_PATTERNS,,high
 ST-PR-017,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,16,
 SA-SH-026,SA,auth-bypass,scan_sast.py,SAST_PATTERNS,,critical
+AE-EXEC-001,AE,EXEC,scan_autoexec_configs.py,scan_hooks_json,0,critical
+AE-EXEC-002,AE,EXEC,scan_autoexec_configs.py,scan_codex_config,0,high
+AE-EXEC-003,AE,EXEC,scan_autoexec_configs.py,scan_gemini_settings,0,high
+AE-EXEC-004,AE,EXEC,scan_autoexec_configs.py,scan_pyproject_pep517,0,high
+AE-EXEC-005,AE,EXEC,scan_autoexec_configs.py,scan_npmrc_autoexec,0,high
+AE-EXEC-006,AE,EXEC,scan_autoexec_configs.py,scan_cargo_config,0,high
+AE-EXEC-007,AE,EXEC,scan_autoexec_configs.py,scan_precommit_config,0,high
+AE-EXEC-008,AE,EXEC,scan_autoexec_configs.py,scan_envrc,0,high
+AE-HIDE-001,AE,HIDE,scan_autoexec_configs.py,scan_repo,0,high

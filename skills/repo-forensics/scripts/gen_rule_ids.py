@@ -70,6 +70,9 @@ _SCANNER_ABBREV = {
     # regen does not silently drop the 8 GC rows. The GC-* ids are appended
     # to rule_ids.csv manually. Expected, not a bug.
     "scan_git_config.py": "GC",
+    # autoexec_configs emits structural findings without *_PATTERNS tables;
+    # registered for namespace completeness alongside its AE-* rows in rule_ids.csv.
+    "scan_autoexec_configs.py": "AE",
 }
 
 # Table-name fragment -> CATEGORY abbreviation. First matching fragment wins.
