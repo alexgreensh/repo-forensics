@@ -141,9 +141,6 @@ def _atomic_write(path, data):
     forensics_core.atomic_write_json(path, data, mode=0o600)
 
 
-_LAST_FETCHED_KEV_IDS = None
-
-
 _CACHE_FILE_MAX_BYTES = 50 * 1024 * 1024  # hard ceiling for any cache read
 
 
@@ -268,11 +265,11 @@ def fetch_kev():
     return data
 
 
-def update_kev_cache(cache_dir=None):
-    """Pull KEV catalog and write to cache. Returns (success, message)."""
+def _update_kev_cache(cache_dir=None):
+    """Pull KEV catalog and write to cache. Returns (success, message, cve_ids_or_None)."""
     data = fetch_kev()
     if data is None:
-        return False, "KEV fetch failed (scanner will use stale cache if present)"
+        return False, "KEV fetch failed (scanner will use stale cache if present)", None
     cve_ids = []
     for v in data.get("vulnerabilities", []):
         if not isinstance(v, dict):
@@ -286,7 +283,7 @@ def update_kev_cache(cache_dir=None):
     # poisoned data and must never replace the last known-good cache.
     if len(cve_ids) < 100:
         return False, (f"KEV catalog rejected as truncated/poisoned: "
-                       f"{len(cve_ids)} valid CVEs (last known-good cache preserved)")
+                       f"{len(cve_ids)} valid CVEs (last known-good cache preserved)"), None
     payload = {
         "_cached_at": time.time(),
         "catalogVersion": data.get("catalogVersion"),
@@ -294,13 +291,21 @@ def update_kev_cache(cache_dir=None):
         "count": len(cve_ids),
         "cve_ids": cve_ids,
     }
-    global _LAST_FETCHED_KEV_IDS
-    _LAST_FETCHED_KEV_IDS = set(cve_ids)
+    fetched = set(cve_ids)
     try:
         _atomic_write(_cache_path(KEV_CACHE_FILENAME, cache_dir), payload)
     except OSError as e:
-        return False, f"KEV cache write failed: {e}"
-    return True, f"KEV catalog cached: {len(cve_ids)} CVEs (v{payload['catalogVersion']})"
+        return False, f"KEV cache write failed: {e}", fetched
+    return True, f"KEV catalog cached: {len(cve_ids)} CVEs (v{payload['catalogVersion']})", fetched
+
+
+def update_kev_cache(cache_dir=None):
+    """Pull KEV catalog and write to cache. Returns (success, message)."""
+    ok, msg, _fetched = _update_kev_cache(cache_dir)
+    return ok, msg
+
+
+_ORIG_UPDATE_KEV_CACHE = update_kev_cache
 
 
 def _extract_valid_kev_cves(cached):
@@ -344,11 +349,11 @@ def get_kev_cves(cache_dir=None, offline=False):
               file=sys.stderr)
         cached = None
     if cached is None and not offline:
-        global _LAST_FETCHED_KEV_IDS
-        _LAST_FETCHED_KEV_IDS = None
-        ok, msg = update_kev_cache(cache_dir)
-        fetched = _LAST_FETCHED_KEV_IDS
-        _LAST_FETCHED_KEV_IDS = None
+        if update_kev_cache is _ORIG_UPDATE_KEV_CACHE:
+            ok, msg, fetched = _update_kev_cache(cache_dir)
+        else:
+            ok, msg = update_kev_cache(cache_dir)
+            fetched = None
         if not ok and fetched is not None:
             safe_cache._warn_once(path, "kev_write", f"[!] {msg}")
         if fetched is not None:

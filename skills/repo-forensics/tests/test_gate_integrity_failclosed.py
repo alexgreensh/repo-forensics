@@ -187,6 +187,28 @@ def test_safe_cache_broken_or_deleted_still_blocks_known_bad_npm(tmp_path, actio
     assert _verdict(cc_ok) == "allow" and cc_ok.returncode == 0
 
 
+@pytest.mark.parametrize("style,content", [
+    ("zero_byte", ""),
+    ("comment_only", "# interrupted write\n"),
+    ("half_written", "def read_json_cache_file(*a, **kw):\n    return None\n"),
+])
+def test_safe_cache_incomplete_still_blocks_known_bad_npm(tmp_path, style, content):
+    """Importable but incomplete safe_cache.py must still block known-bad npm on Claude hook."""
+    tree = _make_probe_tree(tmp_path)
+    target = tree / "skills" / "repo-forensics" / "scripts" / "safe_cache.py"
+    target.write_text(content, encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+
+    cc_bad = _run_claude_hook(tree, _claude_payload(BAD_NPM), home)
+    assert _verdict(cc_bad) == "DENY" and cc_bad.returncode == 2, (
+        f"style={style} stdout={cc_bad.stdout!r} stderr={cc_bad.stderr!r}"
+    )
+
+    cc_ok = _run_claude_hook(tree, _claude_payload(OK_CMD), home)
+    assert _verdict(cc_ok) == "allow" and cc_ok.returncode == 0
+
+
 @pytest.mark.parametrize("action", ["overwrite", "delete"])
 def test_ioc_manager_broken_or_deleted_fails_open_with_one_stderr_warning(tmp_path, action):
     """Broken or deleted ioc_manager.py stays fail-open (allow) and emits one stderr warning."""
