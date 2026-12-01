@@ -41,6 +41,7 @@ Created by Alex Greenshpun
 import os
 import sys
 import json
+import math
 import re
 import time
 import urllib.request
@@ -83,7 +84,7 @@ _ECOSYSTEM_ALLOW = {
 }
 _PKG_NAME_RE = re.compile(r"^[A-Za-z0-9@/._+-]{1,214}$")
 _VERSION_RE = re.compile(r"^[A-Za-z0-9._+\-:~^]{1,64}$")
-_CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,19}$", re.IGNORECASE)
+_CVE_ID_RE = re.compile(r"\ACVE-\d{4}-\d{4,19}\Z", re.IGNORECASE | re.ASCII)
 
 # Strip control chars (0x00-0x1F except \t, plus 0x7F) and BIDI overrides.
 # B2 fix: also strip C1 control range (0x80-0x9F); U+009B is the single-byte
@@ -143,13 +144,25 @@ _CACHE_FILE_MAX_BYTES = 50 * 1024 * 1024  # hard ceiling for any cache read
 
 
 def _load_cache(path, max_age_hours):
-    data = safe_cache.read_json_cache_file(path, _CACHE_FILE_MAX_BYTES)
+    data, mtime = safe_cache.read_json_cache_file_with_mtime(path, _CACHE_FILE_MAX_BYTES)
     if not isinstance(data, dict):
         return None
-    cached_at = data.get("_cached_at", 0)
+    cached_at = data.get("_cached_at")
     now = time.time()
     if not safe_cache.is_valid_cached_at(cached_at, now):
-        return None
+        # Last resort only: a modest clock step backward (up to 1h) falls back
+        # to file mtime (matching ioc_manager). Far-future timestamps (+24h),
+        # non-finite/non-numeric values, and missing _cached_at stay rejected.
+        if (max_age_hours is None
+                and mtime is not None
+                and isinstance(cached_at, (int, float))
+                and not isinstance(cached_at, bool)
+                and (not isinstance(cached_at, float) or math.isfinite(cached_at))
+                and now + 300 < cached_at <= now + 3600
+                and safe_cache.is_valid_cached_at(mtime, now)):
+            cached_at = mtime
+        else:
+            return None
     # max_age_hours=None waives ONLY the age limit (stale-cache last
     # resort); every other gate above still applies.
     if max_age_hours is not None and cached_at < now - max_age_hours * 3600:
@@ -163,9 +176,25 @@ def cache_freshness(path, max_age_hours, now=None):
     data = safe_cache.read_json_cache_file(path, _CACHE_FILE_MAX_BYTES)
     if not isinstance(data, dict):
         return {"status": "RECHECK_REQUIRED", "checked_at": None}
-    cached_at = data.get("_cached_at")
-    if not safe_cache.is_valid_cached_at(cached_at, now):
-        return {"status": "RECHECK_REQUIRED", "checked_at": None}
+    base = os.path.basename(path)
+    if base == KEV_CACHE_FILENAME or "cve_ids" in data:
+        if not _kev_cache_passes_floor(data):
+            return {"status": "RECHECK_REQUIRED", "checked_at": None}
+    if base == OSV_CACHE_FILENAME and "_cached_at" not in data:
+        # OSV cache stores timestamps per entry rather than at top level.
+        entry_ts = [
+            e.get("_cached_at")
+            for e in data.values()
+            if isinstance(e, dict)
+            and safe_cache.is_valid_cached_at(e.get("_cached_at"), now)
+        ]
+        if not entry_ts:
+            return {"status": "RECHECK_REQUIRED", "checked_at": None}
+        cached_at = max(entry_ts)
+    else:
+        cached_at = data.get("_cached_at")
+        if not safe_cache.is_valid_cached_at(cached_at, now):
+            return {"status": "RECHECK_REQUIRED", "checked_at": None}
     checked_at = float(cached_at)
     age = max(0.0, now - checked_at)
     return {
@@ -255,7 +284,7 @@ def update_kev_cache(cache_dir=None):
         if not isinstance(v, dict):
             continue
         cid = v.get("cveID")
-        if isinstance(cid, str) and _CVE_ID_RE.match(cid):
+        if isinstance(cid, str) and _CVE_ID_RE.fullmatch(cid):
             cve_ids.append(cid.upper())
     cve_ids = sorted(set(cve_ids))
     # Producer and consumer must share the same acceptance invariant.  The
@@ -285,7 +314,7 @@ def _extract_valid_kev_cves(cached):
     for cid in ids:
         if not isinstance(cid, str):
             return None
-        if _CVE_ID_RE.match(cid):
+        if _CVE_ID_RE.fullmatch(cid):
             valid.add(cid.upper())
     return valid
 
@@ -382,6 +411,37 @@ def _save_osv_cache(cache, cache_dir=None):
     _atomic_write(_cache_path(OSV_CACHE_FILENAME, cache_dir), cache)
 
 
+def _is_valid_cached_osv_vuln(v):
+    """Validate inner field types of a cached OSV vulnerability entry."""
+    if not isinstance(v, dict):
+        return False
+    if "id" in v and not isinstance(v["id"], str):
+        return False
+    aliases = v.get("aliases")
+    if aliases is not None and (
+        not isinstance(aliases, list)
+        or not all(isinstance(a, str) for a in aliases)
+    ):
+        return False
+    fixed_in = v.get("fixed_in")
+    if fixed_in is not None and (
+        not isinstance(fixed_in, list)
+        or not all(isinstance(f, str) for f in fixed_in)
+    ):
+        return False
+    summary = v.get("summary")
+    if summary is not None and not isinstance(summary, str):
+        return False
+    sev = v.get("severity")
+    if sev is not None:
+        if not isinstance(sev, dict):
+            return False
+        for k in ("type", "score"):
+            if k in sev and sev[k] is not None and not isinstance(sev[k], str):
+                return False
+    return True
+
+
 def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     """Query OSV for vulnerabilities in (ecosystem, name, version).
 
@@ -399,15 +459,28 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     key = _osv_cache_key(ecosystem, name, version)
     entry = cache.get(key)
     now = time.time()
-    if isinstance(entry, dict):
-        cached_at = entry.get("_cached_at")
-        vulns_cached = entry.get("vulns")
-        if (safe_cache.is_valid_cached_at(cached_at, now)
-                and isinstance(vulns_cached, list)
-                and all(isinstance(v, dict) for v in vulns_cached)):
-            age_h = (now - cached_at) / 3600
-            if age_h <= OSV_CACHE_MAX_AGE_HOURS:
-                return vulns_cached
+    if entry is not None:
+        if isinstance(entry, dict):
+            cached_at = entry.get("_cached_at")
+            vulns_cached = entry.get("vulns")
+            if (safe_cache.is_valid_cached_at(cached_at, now)
+                    and isinstance(vulns_cached, list)
+                    and all(_is_valid_cached_osv_vuln(v) for v in vulns_cached)):
+                age_h = (now - cached_at) / 3600
+                if age_h <= OSV_CACHE_MAX_AGE_HOURS:
+                    return vulns_cached
+            else:
+                print(
+                    f"[!] OSV cache entry rejected for {ecosystem}/{name}@{version}",
+                    file=sys.stderr,
+                )
+                _osv_mark_degraded(ecosystem)
+        else:
+            print(
+                f"[!] OSV cache entry rejected for {ecosystem}/{name}@{version}",
+                file=sys.stderr,
+            )
+            _osv_mark_degraded(ecosystem)
 
     if offline:
         return []
@@ -533,7 +606,7 @@ def check_package_vulnerabilities(ecosystem, name, version,
         aliases = v.get("aliases", [])
         if not isinstance(aliases, list):
             aliases = []
-        cves = [a.upper() for a in aliases if isinstance(a, str) and _CVE_ID_RE.match(a)]
+        cves = [a.upper() for a in aliases if isinstance(a, str) and _CVE_ID_RE.fullmatch(a)]
         in_kev = any(c in kev for c in cves)
         out.append({
             **v,
@@ -555,7 +628,9 @@ def _suggest_severity(vuln, in_kev):
     """Map OSV severity + KEV presence to our scanner's severity tiers."""
     if in_kev:
         return "critical"
-    sev = vuln.get("severity") or {}
+    sev = vuln.get("severity")
+    if not isinstance(sev, dict):
+        sev = {}
     score_str = sev.get("score", "")
     # OSV sometimes returns a plain label ("CRITICAL") instead of a CVSS vector.
     label = _SEVERITY_LABEL_MAP.get(score_str.upper() if isinstance(score_str, str) else "")

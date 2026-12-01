@@ -5,8 +5,30 @@ import json
 import math
 import os
 import stat
+import sys
 
 DEFAULT_MAX_JSON_DEPTH = 32
+
+
+def _has_symlink_parent(path):
+    """True if any non-system parent directory of path is a symlink."""
+    parent = os.path.dirname(os.path.abspath(path))
+    seen = set()
+    while parent and parent not in seen:
+        seen.add(parent)
+        head, tail = os.path.split(parent)
+        if not tail:
+            break
+        # Skip root-level OS symlinks (e.g. /var -> /private/var on macOS).
+        if head == os.path.sep and tail in ("var", "tmp", "etc"):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(parent).st_mode):
+                return True
+        except OSError:
+            return True
+        parent = head
+    return False
 
 
 def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
@@ -15,6 +37,8 @@ def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
     Rejects symlinks unless follow_symlinks=True. Returns (bytes, mtime) or
     (None, None).
     """
+    if not follow_symlinks and _has_symlink_parent(path):
+        return None, None
     try:
         st_pre = os.stat(path) if follow_symlinks else os.lstat(path)
         if not stat.S_ISREG(st_pre.st_mode) or st_pre.st_size > max_bytes:
@@ -34,13 +58,34 @@ def read_regular_file_with_mtime(path, max_bytes, follow_symlinks=False):
         if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             os.close(fd)
             return None, None
+        # Confirm the opened fd is the same file as pre-open lstat (Windows has no O_NOFOLLOW).
+        if not follow_symlinks and not os.path.samestat(st_pre, st):
+            os.close(fd)
+            return None, None
+        if not follow_symlinks and hasattr(os, "geteuid"):
+            if st.st_uid != os.geteuid():
+                os.close(fd)
+                print(
+                    f"[!] Refusing cache file {path}: owner uid {st.st_uid} != euid {os.geteuid()}",
+                    file=sys.stderr,
+                )
+                return None, None
+            if st.st_mode & 0o022:
+                os.close(fd)
+                print(
+                    f"[!] Refusing cache file {path}: group/other writable mode {oct(stat.S_IMODE(st.st_mode))}",
+                    file=sys.stderr,
+                )
+                return None, None
         mtime = st.st_mtime
         f = os.fdopen(fd, "rb")
-    except BaseException:
+    except BaseException as exc:
         try:
             os.close(fd)
         except OSError:
             pass
+        if not isinstance(exc, OSError):
+            raise
         return None, None
     try:
         with f:
@@ -77,21 +122,31 @@ def exceeds_max_depth(obj, max_depth=DEFAULT_MAX_JSON_DEPTH):
     return False
 
 
+def read_json_cache_file_with_mtime(
+    path, max_bytes, max_depth=DEFAULT_MAX_JSON_DEPTH, follow_symlinks=False
+):
+    """Safely read and parse a JSON cache file. Returns (data, mtime) or (None, None)."""
+    raw, mtime = read_regular_file_with_mtime(
+        path, max_bytes, follow_symlinks=follow_symlinks
+    )
+    if raw is None:
+        return None, None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+        return None, None
+    if exceeds_max_depth(data, max_depth=max_depth):
+        return None, None
+    return data, mtime
+
+
 def read_json_cache_file(
     path, max_bytes, max_depth=DEFAULT_MAX_JSON_DEPTH, follow_symlinks=False
 ):
     """Safely read and parse a JSON cache file. Returns None on any error."""
-    raw = read_regular_file_bytes(
-        path, max_bytes, follow_symlinks=follow_symlinks
+    data, _mtime = read_json_cache_file_with_mtime(
+        path, max_bytes, max_depth=max_depth, follow_symlinks=follow_symlinks
     )
-    if raw is None:
-        return None
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
-        return None
-    if exceeds_max_depth(data, max_depth=max_depth):
-        return None
     return data
 
 
