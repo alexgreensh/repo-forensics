@@ -194,12 +194,14 @@ def test_gate_allows_everything_else(cmd):
     assert perm == hook_adapter.ALLOW
 
 
-def test_gate_fails_open_when_iocs_unloadable(monkeypatch):
+def test_gate_denies_install_when_iocs_unloadable(monkeypatch):
     def boom(*a, **k):
         raise ImportError('no iocs')
     monkeypatch.setattr(ioc_manager, 'get_iocs', boom)
-    perm, _ = pre_scan.decide('pip install litellm==1.107.0')
-    assert perm == hook_adapter.ALLOW
+    perm, msg = pre_scan.decide('pip install litellm==1.107.0')
+    assert perm == hook_adapter.DENY
+    assert 'ioc_manager' in msg
+    assert 'reinstall' in msg.lower()
 
 
 def test_gate_still_blocks_quoted_known_malicious_name():

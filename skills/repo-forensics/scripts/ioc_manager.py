@@ -39,7 +39,46 @@ _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-import safe_cache
+try:
+    import safe_cache
+except Exception as _safe_cache_err:
+    safe_cache = None
+    _SAFE_CACHE_ERROR = str(_safe_cache_err)
+else:
+    _SAFE_CACHE_ERROR = None
+
+_SAFE_CACHE_WARNED = False
+
+
+def _warn_no_safe_cache():
+    """Warn once on stderr when safe_cache is unavailable and local cache is skipped."""
+    global _SAFE_CACHE_WARNED
+    if not _SAFE_CACHE_WARNED:
+        _SAFE_CACHE_WARNED = True
+        detail = f" ({_SAFE_CACHE_ERROR})" if _SAFE_CACHE_ERROR else ""
+        print(
+            f"[repo-forensics] WARNING: safe_cache unavailable{detail}; "
+            "skipping local IOC cache and using bundled IOC data.",
+            file=sys.stderr,
+        )
+
+
+def _read_bundled_json(path, max_bytes):
+    """Read bundled JSON with safe_cache if available, else bounded stdlib fallback."""
+    if safe_cache is not None:
+        return safe_cache.read_json_cache_file(path, max_bytes, follow_symlinks=True)
+    _warn_no_safe_cache()
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        with open(path, "rb") as f:
+            raw = f.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
 
 # Default IOC feed URL (GitHub raw from repo-forensics releases)
 IOC_FEED_URL = "https://raw.githubusercontent.com/alexgreensh/repo-forensics/main/iocs/latest.json"
@@ -218,9 +257,7 @@ def _load_compromised_versions_file(path=None):
     will fall back to in-module defaults in that case.
     """
     target = path or COMPROMISED_VERSIONS_FILE
-    data = safe_cache.read_json_cache_file(
-        target, _IOC_CACHE_MAX_BYTES, follow_symlinks=True
-    )
+    data = _read_bundled_json(target, _IOC_CACHE_MAX_BYTES)
     if data is None:
         print(f"[!] Could not load {target}", file=sys.stderr)
         return {}, set(), None
@@ -433,6 +470,9 @@ def _atomic_write_bytes(path, data, mode=0o600):
 
 def _pair_signature_state(cache_path, sig_path):
     """Verify one on-disk IOC payload/signature pair."""
+    if safe_cache is None:
+        _warn_no_safe_cache()
+        return None
     if not (os.path.lexists(cache_path) and os.path.lexists(sig_path)):
         return None
     raw = safe_cache.read_regular_file_bytes(cache_path, _IOC_CACHE_MAX_BYTES)
@@ -444,6 +484,9 @@ def _pair_signature_state(cache_path, sig_path):
 
 def _restore_previous_signed_cache(cache_dir=None):
     """Restore the last complete signed generation after an interrupted commit."""
+    if safe_cache is None:
+        _warn_no_safe_cache()
+        return False
     previous_cache = _previous_cache_path(cache_dir)
     previous_sig = _previous_sig_cache_path(cache_dir)
     raw = safe_cache.read_regular_file_bytes(previous_cache, _IOC_CACHE_MAX_BYTES)
@@ -504,6 +547,9 @@ def _load_cache(cache_dir=None, ttl_hours=None):
     which cannot carry a post-hoc `_cached_at` wrapper, so mtime is authoritative
     there.
     """
+    if safe_cache is None:
+        _warn_no_safe_cache()
+        return None
     # A power loss between the two authoritative renames can leave a mismatched
     # pair. Recover the prior complete generation before parsing trusted bytes.
     if _pair_signature_state(_cache_path(cache_dir), _sig_cache_path(cache_dir)) is False:
@@ -541,6 +587,9 @@ def _read_pair_once_with_mtime(cache_path, sig_path):
     got back, so an attacker with write access to the cache dir cannot swap the
     .json between a verify-open and a load-open (there is only one open of the
     cache file)."""
+    if safe_cache is None:
+        _warn_no_safe_cache()
+        return None, None, None
     raw, mtime = safe_cache.read_regular_file_with_mtime(cache_path, _IOC_CACHE_MAX_BYTES)
     if raw is None:
         return None, None, None
@@ -1043,6 +1092,8 @@ def get_iocs(cache_dir=None):
 
     # Merge shipped compromised_versions.json
     version_map, entirely_malicious, _raw = _get_compromised_versions()
+    # A missing, corrupt, bad-schema, or empty bundled IOC file is unusable.
+    result['_bundled_iocs_unusable'] = (_raw is None) or (not version_map and not entirely_malicious)
     # Wildcard-version packages become name-only IOCs in the npm set
     result['malicious_npm'].update(entirely_malicious)
     # Version-pinned IOCs get their own key
