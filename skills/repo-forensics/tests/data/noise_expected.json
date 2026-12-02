@@ -332,6 +332,47 @@
     },
     "noise5_3_md_link_parens_host_spoof": {},
     "noise5_3_md_link_parens_pdf_path": {},
+    "noise6_1_for_target": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise6_1_global_rebind": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise6_1_match_mapping_pattern": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise6_1_nonlocal_rebind": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise6_1_tuple_unpack": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise6_1_walrus_target": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise6_1_with_as_target": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise6_2_construct_alloc_only_formatter": {
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise6_2_construct_and_call_defaults": {
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise6_3_url_ideographic_space_separator": {},
+    "noise6_3_url_nbsp_separator": {},
+    "noise6_3_url_thin_space_separator": {},
+    "noise6_4_unrelated_local_import": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
     "ordinary_bits_ok": {
       "entropy": [["Long Hex String", "high"]]
     },
@@ -679,6 +720,36 @@
       "skill_threats": {
         "expected": [["Homoglyph Character in Code", "high"]],
         "reason": "Branch detects mixed-script homoglyph in URL host with parenthesized path."
+      }
+    },
+    "noise6_2_construct_and_call_defaults": {
+      "dataflow": {
+        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
+        "reason": "Branch detects consumer calling env-reading method on constructed class."
+      }
+    },
+    "noise6_3_url_ideographic_space_separator": {
+      "skill_threats": {
+        "expected": [["Homoglyph Character in Code", "high"]],
+        "reason": "Branch detects homoglyph host in second URL after U+3000 separator."
+      }
+    },
+    "noise6_3_url_nbsp_separator": {
+      "skill_threats": {
+        "expected": [["Homoglyph Character in Code", "high"]],
+        "reason": "Branch detects homoglyph host in second URL after NBSP separator."
+      }
+    },
+    "noise6_3_url_thin_space_separator": {
+      "skill_threats": {
+        "expected": [["Homoglyph Character in Code", "high"]],
+        "reason": "Branch detects homoglyph host in second URL after U+2009 separator."
+      }
+    },
+    "noise6_4_unrelated_local_import": {
+      "ast_analysis": {
+        "expected": [["Dynamic Import: importlib.import_module(variable)", "high"]],
+        "reason": "Unrelated function-local import does not taint module-scope literal binding."
       }
     },
     "ordinary_bits_ok": {

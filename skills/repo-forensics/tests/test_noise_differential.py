@@ -78,7 +78,7 @@ _BENIGN_CASE_IDS = frozenset({
     "noise3_6_md_link_plain_text_prose", "noise4_3_defs_only_subclass",
     "noise4_4_md_link_pdf_rho_path", "noise4_4_md_link_png_rho_path",
     "noise5_2_local_constructor_unused", "noise5_2_local_init_unused",
-    "noise5_3_md_link_parens_pdf_path",
+    "noise5_3_md_link_parens_pdf_path", "noise6_4_unrelated_local_import",
 })
 
 
