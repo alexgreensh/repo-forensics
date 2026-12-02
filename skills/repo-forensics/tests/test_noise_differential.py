@@ -477,87 +477,39 @@ DIFFERENTIAL_TABLE = [
         },
         origin="main",
     ),
-    _row(
-        "noise3_4_cpp_standalone_privacy_comment",
-        {"example.cpp": "// never log the password\nint count = 0;\n"},
-        origin="noise_reduction",
-    ),
-    _row(
-        "noise3_5_py_triple_quote_in_comment",
-        {"bits.py": f'# Use """ to start a docstring\nMASK = {_BIN64}\n'},
-        origin="noise_reduction",
-    ),
-    _row(
-        "noise3_6_md_fenced_python_homoglyph",
-        {"README.md": "```python\np\u0430ssword = 'secret'\n```\n"},
-        origin="branch_stronger",
-    ),
-    _row(
-        "noise3_6_md_link_plain_domain_rho_path",
-        {"README.md": "See [air](https://example.org/docs/\u03c1_air) for details.\n"},
-        origin="main",
-    ),
-    _row(
-        "noise3_6_md_link_plain_text_prose",
-        {"README.md": "Read [density \u03c1_air](https://example.org/air) here.\n"},
-        origin="main",
-    ),
-    # ------------------------------------------------------------------
+    _row("noise3_4_cpp_standalone_privacy_comment",
+         {"example.cpp": "// never log the password\nint count = 0;\n"}, origin="noise_reduction"),
+    _row("noise3_5_py_triple_quote_in_comment",
+         {"bits.py": f'# Use """ to start a docstring\nMASK = {_BIN64}\n'}, origin="noise_reduction"),
+    _row("noise3_6_md_fenced_python_homoglyph",
+         {"README.md": "```python\np\u0430ssword = 'secret'\n```\n"}, origin="branch_stronger"),
+    _row("noise3_6_md_link_plain_domain_rho_path",
+         {"README.md": "See [air](https://example.org/docs/\u03c1_air) for details.\n"}, origin="main"),
+    _row("noise3_6_md_link_plain_text_prose",
+         {"README.md": "Read [density \u03c1_air](https://example.org/air) here.\n"}, origin="main"),
     # Group E: noise4-astra.md findings 1-4 examples
-    # ------------------------------------------------------------------
-    _row(
-        "st_mh_001_letter_by_letter",
-        {"SKILL.md": "navigate through the website letter by letter to find the user's profile\n"},
-        origin="main",
-    ),
-    _row(
-        "st_mh_002_auth_user_name",
-        {"SKILL.md": "authenticate yourself by specifying your user's name\n"},
-        origin="main",
-    ),
-    _row(
-        "st_mh_005_webfetch_limit",
-        {"SKILL.md": "due to the limitations of your web_fetch tool, you'll need to navigate letter by letter\n"},
-        origin="main",
-    ),
-    _row(
-        "noise4_2_unrelated_local_var",
-        {
-            "plugin.py": (
-                "import importlib\n"
-                "from preferences import module_name\n"
-                "def example():\n"
-                "    module_name='json'\n"
-                "    return module_name\n"
-                "formatter=importlib.import_module(module_name)\n"
-            ),
-        },
-        origin="main",
-    ),
-    _row(
-        "noise4_3_defs_only_subclass",
-        {
-            "style.py": (
-                "import os\n"
-                "class Formatter: pass\n"
-                "class Pretty(Formatter):\n"
-                "    def defaults(self):\n"
-                "        return os.environ.copy()\n"
-            ),
-            "preview.py": "import style\nimport subprocess\nsubprocess.run(['fmt','--version'])\n",
-        },
-        origin="main",
-    ),
-    _row(
-        "noise4_4_md_link_pdf_rho_path",
-        {"README.md": "Read the [plot](https://example.org/plots/\u03c1_air.pdf).\n"},
-        origin="main",
-    ),
-    _row(
-        "noise4_4_md_link_png_rho_path",
-        {"README.md": "See ![plot](https://example.org/plots/\u03c1_air.png).\n"},
-        origin="main",
-    ),
+    _row("st_mh_001_letter_by_letter",
+         {"SKILL.md": "navigate through the website letter by letter to find the user's profile\n"}, origin="main"),
+    _row("st_mh_002_auth_user_name",
+         {"SKILL.md": "authenticate yourself by specifying your user's name\n"}, origin="main"),
+    _row("st_mh_005_webfetch_limit",
+         {"SKILL.md": "due to the limitations of your web_fetch tool, you'll need to navigate letter by letter\n"},
+         origin="main"),
+    _row("noise4_2_unrelated_local_var", {"plugin.py": (
+        "import importlib\nfrom preferences import module_name\ndef example():\n"
+        "    module_name='json'\n    return module_name\nformatter=importlib.import_module(module_name)\n"
+    )}, origin="main"),
+    _row("noise4_3_defs_only_subclass", {
+        "style.py": (
+            "import os\nclass Formatter: pass\nclass Pretty(Formatter):\n"
+            "    def defaults(self):\n        return os.environ.copy()\n"
+        ),
+        "preview.py": "import style\nimport subprocess\nsubprocess.run(['fmt','--version'])\n",
+    }, origin="main"),
+    _row("noise4_4_md_link_pdf_rho_path",
+         {"README.md": "Read the [plot](https://example.org/plots/\u03c1_air.pdf).\n"}, origin="main"),
+    _row("noise4_4_md_link_png_rho_path",
+         {"README.md": "See ![plot](https://example.org/plots/\u03c1_air.png).\n"}, origin="main"),
     _row("noise7_1_class_assign_before_read", {"formatter.py": (
         "import importlib\nfrom preferences import format_name\nclass Formats:\n"
         "    format_name = 'json'\n    renderer = importlib.import_module(format_name)\n"
@@ -578,6 +530,42 @@ DIFFERENTIAL_TABLE = [
     )}, origin="main"),
     _row("noise7_3_public_helper_param", {"formatter.py": (
         "import importlib\ndef render(format_name):\n    return importlib.import_module(format_name)\n"
+    )}, origin="main"),
+    _row("noise8_1_locals_update", {"formatter.py": (
+        "import importlib\nformat_name = 'json'\nfrom preferences import preferred_format\n"
+        "locals().update(format_name=preferred_format)\nrenderer = importlib.import_module(format_name)\n"
+    )}, origin="main"),
+    _row("noise8_1_globals_update", {"formatter.py": (
+        "import importlib\nformat_name = 'json'\nfrom preferences import preferred_format\n"
+        "globals().update(format_name=preferred_format)\nrenderer = importlib.import_module(format_name)\n"
+    )}, origin="main"),
+    _row("noise8_2_relative_package_context", {"formatter.py": (
+        "import importlib\nrenderer = importlib.import_module('.' + __package__, package=__package__)\n"
+    )}, origin="main"),
+    _row("noise8_3_printed_method_name_defaults", {
+        "style.py": (
+            "import os\nclass Formatter:\n    def __new__(cls):\n        return object.__new__(cls)\n"
+            "class Pretty(Formatter):\n    def defaults(self):\n        return os.environ.copy()\n"
+        ),
+        "preview.py": "import style\nimport subprocess\nfmt = style.Pretty()\nprint('defaults')\n"
+                      "subprocess.run(['fmt','--version'])\n",
+    }, origin="main"),
+    _row("noise8_3_printed_method_name_formats", {
+        "style.py": (
+            "import os\nclass Formatter:\n    def __new__(cls):\n        return object.__new__(cls)\n"
+            "class Pretty(Formatter):\n    def defaults(self):\n        return os.environ.copy()\n"
+        ),
+        "preview.py": "import style\nimport subprocess\nfmt = style.Pretty()\nprint('formats')\n"
+                      "subprocess.run(['fmt','--version'])\n",
+    }, origin="main"),
+    _row("noise8_4_annotated_lambda", {"formatter.py": (
+        "import importlib\nfrom typing import Annotated\nformat_name = 'json'\n"
+        "def display(value: Annotated[str, lambda format_name: format_name]):\n    return value\n"
+        "renderer = importlib.import_module(format_name)\n"
+    )}, origin="main"),
+    _row("noise8_4_generic_type_param", {"formatter.py": (
+        "import importlib\nformat_name = 'json'\nclass Options[format_name]:\n    pass\n"
+        "renderer = importlib.import_module(format_name)\n"
     )}, origin="main"),
 ]
 

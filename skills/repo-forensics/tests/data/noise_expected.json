@@ -393,6 +393,32 @@
       "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
       "runtime_dynamism": [["RD-DYN-001", "high"]]
     },
+    "noise8_1_locals_update": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise8_1_globals_update": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise8_2_relative_package_context": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise8_3_printed_method_name_defaults": {
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise8_3_printed_method_name_formats": {
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise8_4_annotated_lambda": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise8_4_generic_type_param": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
     "ordinary_bits_ok": {
       "entropy": [["Long Hex String", "high"]]
     },
