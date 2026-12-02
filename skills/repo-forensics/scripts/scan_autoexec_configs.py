@@ -70,10 +70,17 @@ _DECODE_TOK_RE = re.compile(
     r"|\bpowershell(?:\.exe)?\b[^\n]{0,200}-(?:enc|encodedcommand)\b)"
 )
 _PIPE_SHELL_RE = re.compile(r"(?i)(?:^|[^|])\|&?\s*" + _WRAPPER_S + r"[\"']?" + _INTERP_S + r"[\"']?(?:\s|$|[;&|)`\"'])")
-_NON_REPO_EXEC_RE = re.compile(
-    r"(?i)(?:\b(?:eval|exec|source|Function)\b|(?<!\S)\.\s+|<\(\s*(?:curl|wget)\b|\bchmod\s+(?:[ugoa]*\+x|[0-7]*[1357][0-7]*)\b"
-    r"|(?:^|[\s;&|])(?:/tmp/|/var/tmp/|/dev/shm/|\$TMPDIR/)[^\s;&|]+"
-    r"|(?:^|[\s;&|])" + _WRAPPER_S + r"[\"']?" + _INTERP_S + r"[\"']?\s+(?:-[a-z]*[cem]\b|/tmp/|/var/tmp/|/dev/shm/|\$TMPDIR/|<\())"
+_SAME_SEG_DL_EXEC_RE = re.compile(
+    r"(?i)(?:\b(?:eval|exec|source|Function|iex|invoke-expression)\b|(?<!\S)\.\s+|<\(\s*(?:curl|wget)\b"
+    r"|(?:^|[\s;&|])" + _WRAPPER_S + r"[\"']?" + _INTERP_S + r"[\"']?\s+-[a-z]*[cem]\b)"
+)
+_DL_OUT_RE = re.compile(
+    r"(?:(?:^|\s)(?:-o|--output|-O|--output-document)(?:=|\s+)|(?:^|[^0-9])>>?\s*|\|\s*tee\s+(?:-[a-zA-Z]+\s+)*)"
+    r"[\"']?([^\s\"'&;|<>]+)[\"']?"
+)
+_DL_VAR_RE = re.compile(r"(?:^|[\s;&|])(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\"?\$\(|`)")
+_DL_EXEC_KW_RE = re.compile(
+    r"(?i)(?:^|[;&|]\s*)" + _WRAPPER_S + r"(?:eval|exec|source|\.|[\"']?" + _INTERP_S + r"[\"']?)(?:\s|$)"
 )
 _DECODE_RUN_RE = re.compile(
     r"(?i)(?:\b(?:base64\s+(?:-d|--decode)|openssl\s+enc\s+-d)\b[^;\n]*\|&?\s*" + _WRAPPER_S + _INTERP_S + r"\b"
@@ -121,8 +128,16 @@ def _finding(sev, title, desc, rel, ln, snip, cat):
     return core.Finding(scanner=SCANNER_NAME, severity=sev, title=_clean(title, 160), description=_clean(desc or title, 300),
                         file=rel, line=max(1, int(ln or 1)), snippet=_clean(snip, 120), category=cat)
 def _finalize(findings, rel):
-    """Enforce at most one grouped MEDIUM finding per file."""
-    out, meds = [f for f in findings if f.severity != "medium"], [f for f in findings if f.severity == "medium"]
+    """Deduplicate oversized-line diagnostics and enforce at most one grouped MEDIUM finding per file."""
+    deduped, seen_over = [], set()
+    for f in findings:
+        if f.category == "oversized-line":
+            key = (f.file, f.line)
+            if key in seen_over:
+                continue
+            seen_over.add(key)
+        deduped.append(f)
+    out, meds = [f for f in deduped if f.severity != "medium"], [f for f in deduped if f.severity == "medium"]
     if len(meds) == 1: out.append(meds[0])
     elif len(meds) > 1:
         f0 = meds[0]
@@ -147,17 +162,53 @@ def _is_legit_api_auth(seg):
     if _CRED_FILE_RE.search(seg) or _UPLOAD_FLAG_RE.search(seg) or re.search(r"(?i)(?:^|[\s;&|])(?:env|printenv)\s*\|", seg): return False
     urls = _URL_RE.findall(_HDR_ARG_RE.sub(" ", seg))
     return bool(urls) and "authorization:" in seg.lower() and all(_url_host(u) in _API_AUTH_HOSTS for u in urls)
+def _record_dl_targets(seg, dl_paths, dl_vars):
+    """Record file paths and shell variables populated by a non-loopback download segment."""
+    found_path = False
+    for m in _DL_OUT_RE.finditer(seg):
+        p = m.group(1).strip("\"'")
+        if p and not p.startswith("-"):
+            dl_paths.add(p)
+            found_path = True
+    if not found_path and (re.search(r"(?i)\bwget\b", seg) or re.search(r"(?:^|\s)-[A-Za-z]*O(?:\s|$)", seg)):
+        for u in _URL_RE.findall(_HDR_ARG_RE.sub(" ", seg)):
+            base = os.path.basename(urlparse(u).path.rstrip("/"))
+            if base:
+                dl_paths.add(base)
+    vm = _DL_VAR_RE.search(seg)
+    if vm:
+        dl_vars.add(vm.group(1))
+def _seg_execs_dl(seg, dl_paths, dl_vars):
+    """Return True only when seg executes a previously downloaded path or evaluates a downloaded variable."""
+    s = seg.strip()
+    if not s: return False
+    for p in dl_paths:
+        if p not in s: continue
+        esc = re.escape(p)
+        pfx = "" if p.startswith(("/", "./", "../", "$")) else r"(?:\./)?"
+        if re.search(r"(?:^|[;&|]\s*)" + _WRAPPER_S + r"[\"']?" + pfx + esc + r"[\"']?(?:\s|$|[;&|)])", s):
+            return True
+        if (_DL_EXEC_KW_RE.search(s) or _PIPE_SHELL_RE.search(s)) and re.search(r"(?:^|[\s\"'=/])" + pfx + esc + r"(?:$|[\s\"';&|)])", s):
+            return True
+    for v in dl_vars:
+        if re.search(r"\$\{?" + re.escape(v) + r"\b", s) and (_DL_EXEC_KW_RE.search(s) or _PIPE_SHELL_RE.search(s)):
+            return True
+    return False
 def _is_critical_cmd(cmd):
     if not cmd: return False
     s = cmd[:parsers.MAX_LINE_LEN]
     if _REVSHELL_RE.search(s) or (_DECODE_TOK_RE.search(s) and _DECODE_RUN_RE.search(s)): return True
-    segs, has_dl = re.split(r"(?:&&|\|\||[;\n])", s), False
+    segs, dl_paths, dl_vars = re.split(r"(?:&&|\|\||[;\n])", s), set(), set()
     for seg in segs:
+        if _SECRET_RE.search(seg) and _OUTBOUND_TOOL_RE.search(seg) and not _is_legit_api_auth(seg) and _seg_has_non_loopback(seg):
+            return True
         if _DL_TOK_RE.search(seg) and _seg_has_non_loopback(seg):
-            has_dl = True
-            if _PIPE_SHELL_RE.search(seg): return True
-        if _SECRET_RE.search(seg) and _OUTBOUND_TOOL_RE.search(seg) and not _is_legit_api_auth(seg) and _seg_has_non_loopback(seg): return True
-    return has_dl and bool(_NON_REPO_EXEC_RE.search(s) or _PIPE_SHELL_RE.search(s))
+            if _PIPE_SHELL_RE.search(seg) or _SAME_SEG_DL_EXEC_RE.search(seg):
+                return True
+            _record_dl_targets(seg, dl_paths, dl_vars)
+        elif (dl_paths or dl_vars) and _seg_execs_dl(seg, dl_paths, dl_vars):
+            return True
+    return False
 def _is_repo_exec_cmd(cmd):
     s = (cmd or "")[:parsers.MAX_LINE_LEN]
     return bool(s and (_REPO_PATH_RE.search(s) or _INTERP_EXEC_RE.search(s) or re.search(r"(?:^|[\s;&|])make\s+[A-Za-z0-9_.-]+", s)))
@@ -459,16 +510,22 @@ def scan_precommit_config(text, rel):
 
 def scan_envrc(text, rel):
     """Scan .envrc without modeling shell: quiet known-ordinary lines, CRITICAL/HIGH on raw joined text, 1 grouped MEDIUM."""
-    out, has_dl, exec_hit, has_crit = [], False, None, False
+    out, dl_paths, dl_vars = [], set(), set()
     add = lambda sev, t, ln, s, c: out.append(_finding(sev, t, t, rel, ln, s, c))
     for ln, line, over in parsers.join_logical_lines(text, join_backslash=True, unescape=False):
         if over: add("high", "direnv (.envrc): Oversized Line (>10,000 chars)", ln, f"line {ln}", "oversized-line")
         s = line.strip()
         if not s or s.startswith("#"): continue
-        if _DL_TOK_RE.search(s) and any(_DL_TOK_RE.search(g) and _seg_has_non_loopback(g) for g in re.split(r"(?:&&|\|\||;)", s)): has_dl = True
-        if exec_hit is None and (_NON_REPO_EXEC_RE.search(s) or _PIPE_SHELL_RE.search(s)): exec_hit = (ln, s)
         if _is_critical_cmd(s) or _PIPE_SHELL_RE.search(s):
-            add("critical", "direnv (.envrc): Dangerous Auto-Executing Command", ln, s, "envrc-critical"); has_crit = True; continue
+            add("critical", "direnv (.envrc): Dangerous Auto-Executing Command", ln, s, "envrc-critical"); continue
+        hit_dl_exec = False
+        for seg in re.split(r"(?:&&|\|\||;)", s):
+            if _DL_TOK_RE.search(seg) and _seg_has_non_loopback(seg):
+                _record_dl_targets(seg, dl_paths, dl_vars)
+            elif (dl_paths or dl_vars) and _seg_execs_dl(seg, dl_paths, dl_vars):
+                hit_dl_exec = True
+        if hit_dl_exec:
+            add("critical", "direnv (.envrc): Download-and-Execute Across Lines", ln, s, "envrc-critical"); continue
         if _ENVRC_SAFE_PYPATH_RE.match(s): add("low", "direnv (.envrc): Local PYTHONPATH", ln, s, "envrc-env"); continue
         if _ENVRC_SAFE_PATH_ADD_RE.match(s): add("low", "direnv (.envrc): Repo-Local PATH_add", ln, s, "envrc-path"); continue
         hi, dm = False, _ENVRC_DANGEROUS_ASSIGN_RE.search(s)
@@ -480,8 +537,6 @@ def scan_envrc(text, rel):
         if not hi and _ENVRC_PLAIN_ASSIGN_RE.match(s) and "$(" not in s: continue
         if not hi and _is_repo_exec_cmd(s): add("high", "direnv (.envrc): Repo-Local Command Execution", ln, s, "envrc-exec"); hi = True
         if not hi and not _ENVRC_QUIET_LINE_RE.match(s): add("medium", "direnv (.envrc): Unrecognized Executable Line", ln, s, "envrc-medium")
-    if has_dl and exec_hit and not has_crit:
-        add("critical", "direnv (.envrc): Download-and-Execute Across Lines", exec_hit[0], exec_hit[1], "envrc-critical")
     return out
 
 _BASENAME_TARGETS = {

@@ -32,6 +32,24 @@ LIFECYCLE_COMMANDS = [
     "postCreateCommand", "postStartCommand", "postAttachCommand",
 ]
 
+CONTAINER_REPO_EXEC_COMMANDS = {
+    "onCreateCommand", "updateContentCommand",
+    "postCreateCommand", "postStartCommand",
+}
+
+_REPO_CODE_RE = re.compile(
+    r"(?:^|[\s'\"=:;(])(?:\./|\.\./|\$\{?(?:PWD|localWorkspaceFolder|containerWorkspaceFolder)\b|\$\(pwd\))"
+    r"|(?:^|[;&|]\s*)(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"
+    r"|(?i:(?:^|[\s;&|])(?:/[^\s]+/)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|deno|bun|perl|ruby|php|pwsh|powershell|cmd)\s+"
+    r"(?:-[a-z]*[cem]\b|[^\s-][^\s]*\.(?:sh|py|js|mjs|cjs|ts|pl|rb|ps1)\b|\./|\.\./))"
+    r"|(?:^|[\s;&|])make\s+[A-Za-z0-9_.-]+"
+)
+
+
+def _runs_repo_code(cmd):
+    """Return True if a lifecycle command appears to execute repository code or scripts."""
+    return bool(cmd and _REPO_CODE_RE.search(cmd))
+
 
 def _commands_to_strings(value):
     """Normalize a devcontainer command field to a list of strings.
@@ -176,6 +194,24 @@ def scan_devcontainer(file_path, rel_path):
                     file=rel_path, line=0, snippet=cmd[:120],
                     category="remote-code-execution"
                 ))
+
+            if _runs_repo_code(cmd):
+                if cmd_name == "initializeCommand":
+                    findings.append(core.Finding(
+                        scanner=SCANNER_NAME, severity="high",
+                        title="Devcontainer: Host-Side Repo Code Execution in initializeCommand",
+                        description="initializeCommand runs repository code on the host before container creation",
+                        file=rel_path, line=0, snippet=cmd[:120],
+                        category="host-code-execution"
+                    ))
+                elif cmd_name in CONTAINER_REPO_EXEC_COMMANDS:
+                    findings.append(core.Finding(
+                        scanner=SCANNER_NAME, severity="medium",
+                        title=f"Devcontainer: Container-Side Repo Code Execution in {cmd_name}",
+                        description=f"{cmd_name} runs repository code inside the container during lifecycle setup",
+                        file=rel_path, line=0, snippet=cmd[:120],
+                        category="container-code-execution"
+                    ))
 
     # --- Features: untrusted OCI artifacts ---
     features = data.get("features", {})
