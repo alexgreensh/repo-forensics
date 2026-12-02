@@ -10,11 +10,12 @@ resolves to a fake path, ``_run`` records argv), so nothing here can reach the
 real launchd/systemd/Task Scheduler either way.
 """
 import os
-import pwd
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+pwd = pytest.importorskip("pwd", reason="POSIX passwd account-home check")
 
 import refresh_controller as controller
 
