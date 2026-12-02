@@ -97,6 +97,8 @@ def _first_exec_token(command, posix=True):
     tokens = shlex.split(command, posix=posix)
     for tok in tokens:
         cleaned = tok.strip('"').strip("'")
+        if cleaned == "&":  # PowerShell call operator before a quoted executable
+            continue
         if "=" in cleaned and not cleaned.startswith(("/", ".")) and not re.match(r"^[A-Za-z]:[\\/]", cleaned):
             continue
         return cleaned
@@ -861,7 +863,7 @@ def test_r5_6_cursor_hooks_follow_documented_schema_and_portable_command(tmp_pat
     stub_root = _make_stub_cursor_plugin_root(tmp_path)
     managed = cursor_install._managed_hooks(root=stub_root)
     cmd = managed["beforeShellExecution"][0]["command"]
-    first_tok = shlex.split(cmd, posix=(os.name != "nt"))[0]
+    first_tok = _first_exec_token(cmd, posix=(os.name != "nt"))
     assert "=" not in first_tok, (
         f"cursor_install blocking command starts with POSIX env assignment: {cmd!r}"
     )

@@ -4,6 +4,7 @@ path rules, pure-bash watchdog, and accurate teardown signal counts.
 """
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -97,9 +98,12 @@ def _pid_alive(pid):
 
 
 def _first_exec_token(command):
-    tokens = shlex.split(command)
+    tokens = shlex.split(command, posix=(os.name != "nt"))
     for tok in tokens:
-        if "=" in tok and not tok.startswith(("/", ".")):
+        tok = tok.strip('"').strip("'")
+        if tok == "&":  # PowerShell call operator before a quoted executable
+            continue
+        if "=" in tok and not tok.startswith(("/", ".")) and not re.match(r"^[A-Za-z]:[\\/]", tok):
             continue
         return tok
     return ""
@@ -507,6 +511,7 @@ def test_launch_registration_atomic_against_sigterm_on_main_and_worker_thread(tm
 
 # --- 5. DAST absolute interpreter parsing ---
 
+@pytest.mark.skipif(os.name == "nt", reason="DAST hook execution is POSIX-only; Windows skips it as incomplete")
 def test_dast_accepts_absolute_interpreter_for_repo_script_and_refuses_external(tmp_path, monkeypatch):
     import scan_dast
 

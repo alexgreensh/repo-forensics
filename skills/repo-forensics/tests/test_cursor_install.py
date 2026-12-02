@@ -147,8 +147,8 @@ class TestMergeSafety:
         script_q = f'"{cursor_install._dq(script_raw)}"'
         assert any(
             f'{ip} -I {sp}' in command
-            for ip in (sys.executable, interp_q, f'"{interp_q}"')
-            for sp in (script_raw, script_q)
+            for ip in (sys.executable, interp_q, f'"{interp_q}"', f"'{sys.executable}'")
+            for sp in (script_raw, script_q, f"'{script_raw}'")
         ), command
         assert os.path.isabs(sys.executable)
         # NOT the un-baked literal `python3` launcher, and NOT bash.
@@ -411,6 +411,7 @@ class TestShellEscaping:
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("CURSOR_HOME", str(cursor_home))
         monkeypatch.setattr(cursor_install, "_gate_interpreter", lambda: "/usr/bin/python3")
+        monkeypatch.setattr(cursor_install, "_windows_target", lambda: False)
 
         prev_hooks = cursor_install._managed_hooks(root, scope_id="user", always_quote=True)
         cfg_path = cursor_home / "hooks.json"

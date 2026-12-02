@@ -188,6 +188,7 @@ def test_a2_sanitize_child_env_clears_untrusted_pythonhome_keeps_own_prefix(tmp_
 
 # --- A3: scan_dast rejects hooks outside canonical scan root & binds only validated file ---
 
+@pytest.mark.skipif(os.name == "nt", reason="DAST hook execution is POSIX-only; Windows skips it as incomplete")
 def test_a3_scan_dast_rejects_host_file_and_symlink_escape(tmp_path, monkeypatch):
     import scan_dast
 
@@ -657,6 +658,7 @@ def test_ob1_proc_group_signal_handler_logs_signal_and_child_count(tmp_path):
 
 # --- OB2: resolve_tool_with_reason + visible HIGH finding in scan_provenance ---
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fixture: extensionless sh tool and colon PATH")
 def test_ob2_tool_inside_scanned_root_produces_high_finding(tmp_path, monkeypatch):
     import _safe_exec
     import scan_provenance

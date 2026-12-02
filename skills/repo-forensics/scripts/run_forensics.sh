@@ -546,6 +546,8 @@ MACHINE_FORMAT=false
 if [ -n "$PACKAGE_LIST_FILE" ]; then
     case "$PACKAGE_LIST_FILE" in
         /*) : ;;  # absolute, OK
+        [A-Za-z]:[\\/]*) case "${OSTYPE:-}" in msys*|cygwin*|win*) : ;;  # Windows drive path
+            *) echo "Error: --package-list must be an absolute path, got: $PACKAGE_LIST_FILE"; exit 1 ;; esac ;;
         *) echo "Error: --package-list must be an absolute path, got: $PACKAGE_LIST_FILE"; exit 1 ;;
     esac
     if [ ! -f "$PACKAGE_LIST_FILE" ]; then
