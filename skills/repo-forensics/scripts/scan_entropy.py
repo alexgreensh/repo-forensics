@@ -33,21 +33,56 @@ _BINARY_LITERAL = re.compile(r'^0[bB][01]+$')
 _BINARY_SAFE_ASSIGN = re.compile(
     r'(?i)\b[A-Za-z0-9_]*(?:mask|bits|table|flags)\s*(?::[^=]{1,64})?=\s*$'
 )
-_JSON_CHECKSUM_NAMES = re.compile(r'(?i)^(?:checksums?|sha256sums?|hashes?|digests?|manifest)\.json$')
-_JSON_CHECKSUM_PATH_KEY = re.compile(r'"[^"\s]*(?:/|\\|\.[A-Za-z0-9]{1,8})"\s*:\s*$')
+_JSON_CHECKSUM_NAMES = re.compile(r'(?i)^(?:checksums?|sha256sums?|hashes?|digests?)\.json$')
+_JSON_CHECKSUM_FILE_EXTS = (
+    r'py|js|ts|jsx|tsx|mjs|cjs|json|ya?ml|toml|md|txt|sh|bash|ps1|'
+    r'html?|css|svg|png|jpe?g|gif|webp|ico|pdf|woff2?|'
+    r'whl|tar|gz|tgz|bz2|xz|zip|exe|dll|so|dylib|bin|wasm|'
+    r'rb|go|rs|java|jar|c|h|cpp|hpp|cfg|ini|lock|deb|rpm|dmg|pkg|msi'
+)
+_JSON_CHECKSUM_PATH_KEY = re.compile(
+    r'"(?:[^"\s]+[/\\][^"\s]+|[^"\s.]+(?:\.(?:' + _JSON_CHECKSUM_FILE_EXTS + r'))+)"\s*:\s*$',
+    re.IGNORECASE,
+)
+
+
+def _in_quoted_string_at(text, pos):
+    """True if index pos in single-line text sits inside a quoted string."""
+    quote = None
+    i = 0
+    while i < pos:
+        ch = text[i]
+        if quote is None:
+            if ch in ('"', "'", '`'):
+                quote = ch
+        else:
+            if ch == '\\':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        i += 1
+    return quote is not None
 
 
 def _is_benign_binary_literal(stripped, match):
-    """Quiet 0b literals only when <= 64 bits or <= 256 bits assigned to *mask/*bits/*table/*flags."""
+    """Quiet unquoted 0b literals only when <= 64 bits or <= 256 bits on *mask/*bits/*table/*flags."""
     matched = match.group(0)
     if not _BINARY_LITERAL.fullmatch(matched):
+        return False
+    start, end = match.start(), match.end()
+    if start > 0 and stripped[start - 1] in ('"', "'", '`'):
+        return False
+    if end < len(stripped) and stripped[end] in ('"', "'", '`'):
+        return False
+    if _in_quoted_string_at(stripped, start):
         return False
     bit_len = len(matched) - 2
     if bit_len <= 64:
         return True
     if bit_len > 256:
         return False
-    before = stripped[max(0, match.start() - 200):match.start()]
+    before = stripped[max(0, start - 200):start]
     return _BINARY_SAFE_ASSIGN.search(before) is not None
 
 

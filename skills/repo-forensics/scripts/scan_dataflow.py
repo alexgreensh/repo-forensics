@@ -102,15 +102,25 @@ def _is_subprocess_env_kwarg_only(sink_text, tvar):
 
 
 def _env_copy_mutated_on_line(text, tvar):
-    """True if tvar is written, mutated, or unpacked on this line."""
+    """True if tvar is written, mutated, unpacked, or passed to an unanalysed call."""
+    if text.lstrip().startswith('#'):
+        return False
     esc = re.escape(tvar)
-    return bool(re.search(
+    if re.search(
         r'(?:\b' + esc + r'\s*(?:\[[^\]]*\]\s*=(?!=)|(?:\|=|\&=|\^=|\+=|-=|\*=|/=|%=)|\.\s*\w+\s*\()'
         r'|\bsetattr\s*\(\s*' + esc + r'\b'
         r'|\bdel\s+' + esc + r'\b'
         r'|\*\*\s*' + esc + r'\b)',
         text,
-    ))
+    ):
+        return True
+    # Passing the mutable dict to any call other than a pristine subprocess env=tvar
+    # forfeits pristine status because the callee may mutate it.
+    if PYTHON_SUBPROCESS_SINK.search(text) and _is_subprocess_env_kwarg_only(text, tvar):
+        return False
+    if re.search(r'[\w\])]\s*\([^)]*\b' + esc + r'\b', text):
+        return True
+    return bool(re.match(r'^\s*(?:\w+\s*=\s*)?' + esc + r'\s*[,)]', text))
 
 # === Assignment tracking ===
 ASSIGN_PATTERN = re.compile(r'(?:(?:const|let|var)\s+)?(\w+)\s*=(?!=)\s*(.*)')
@@ -493,6 +503,74 @@ def _imported_names_used(content, lang, tmod):
     return False
 
 
+def _is_main_guard(node):
+    """True for `if __name__ == '__main__':`."""
+    test = node.test
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.Eq) and len(test.comparators) == 1):
+        return False
+    left, right = test.left, test.comparators[0]
+    names = {n.id for n in (left, right) if isinstance(n, ast.Name)}
+    consts = {
+        n.value if isinstance(n, ast.Constant) else getattr(n, 's', None)
+        for n in (left, right)
+        if isinstance(n, ast.Constant) or (hasattr(ast, 'Str') and isinstance(n, ast.Str))
+    }
+    return '__name__' in names and '__main__' in consts
+
+
+def _is_env_read_call(node):
+    """True for bare os.environ.copy() / os.getenv(...) / os.environ.get(...)."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        if func.attr in ('copy', 'get') and isinstance(func.value, ast.Attribute):
+            return func.value.attr == 'environ'
+        if func.attr == 'getenv' and isinstance(func.value, ast.Name):
+            return func.value.id == 'os'
+    return False
+
+
+def _has_import_time_side_effect(content, lang):
+    """True if a tainted Python module runs side-effecting top-level code on import."""
+    if lang != 'python':
+        return False
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+
+    def _stmt_has_effect(stmt):
+        if isinstance(stmt, (ast.Import, ast.ImportFrom, ast.FunctionDef,
+                             ast.AsyncFunctionDef, ast.ClassDef, ast.Pass)):
+            return False
+        if isinstance(stmt, ast.Expr):
+            val = stmt.value
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                return False
+            if hasattr(ast, 'Str') and isinstance(val, ast.Str):
+                return False
+            return True
+        if isinstance(stmt, ast.If):
+            if _is_main_guard(stmt):
+                return False
+            return any(_stmt_has_effect(s) for s in stmt.body + stmt.orelse)
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if any(not isinstance(tgt, ast.Name) for tgt in targets):
+                return True
+            if stmt.value is None:
+                return False
+            return any(
+                isinstance(sub, ast.Call) and not _is_env_read_call(sub)
+                for sub in ast.walk(stmt.value)
+            )
+        return True
+
+    return any(_stmt_has_effect(s) for s in tree.body)
+
+
 def main():
     args = core.parse_common_args(sys.argv, "Dataflow Taint Tracker")
     repo_path = args.repo_path
@@ -518,11 +596,13 @@ def main():
     # legitimate server code and mass-flagged clean packages.
     cross_file_sources = {
         'python': [p for p in PYTHON_SOURCES
-                   if p[1] in ("os.environ.copy()", "Sensitive file read", "Sensitive path access")],
+                   if p[1] in ("os.environ.copy()", "Sensitive file read", "Sensitive path access")]
+                  + [(re.compile(r'\bos\.environ\.copy\s*\(', re.IGNORECASE), "os.environ.copy()")],
         'javascript': [p for p in JS_SOURCES
                        if p[1] in ("process.env enumeration", "Sensitive file read")],
     }
     tainted_modules = set()
+    side_effect_modules = set()
     for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=True):
         lang = detect_language(rel_path)
         if lang is None:
@@ -538,6 +618,8 @@ def main():
             if source_pat.search(content):
                 stem = os.path.splitext(os.path.basename(rel_path))[0]
                 tainted_modules.add(stem)
+                if _has_import_time_side_effect(content, lang):
+                    side_effect_modules.add(stem)
 
     for rel_path, imported_modules in import_graph.items():
         for tmod in tainted_modules:
@@ -555,7 +637,7 @@ def main():
                 except (OSError, UnicodeDecodeError):
                     continue
 
-                if not _imported_names_used(content, lang, tmod):
+                if tmod not in side_effect_modules and not _imported_names_used(content, lang, tmod):
                     continue
 
                 content_lines = content.split('\n')

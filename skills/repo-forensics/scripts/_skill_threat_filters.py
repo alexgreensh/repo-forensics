@@ -1,5 +1,6 @@
 """Focused noise filters and homoglyph detection helpers for scan_skill_threats.py."""
 
+import ast
 import io
 import re
 import tokenize
@@ -277,13 +278,103 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
 # ST-PE-005: downgrade read-only winreg.OpenKey(..., HKEY_CLASSES_ROOT)
 # =========================================================================
 
-_HKCR_OPENKEY_RE = re.compile(
-    r'\b_?winreg\.OpenKey\s*\([^)]*\bHKEY_CLASSES_ROOT\b', re.IGNORECASE
-)
+_HKCR_OPENKEY_START_RE = re.compile(r'\b_?winreg\.OpenKey(?:Ex)?\s*\(', re.IGNORECASE)
 _REG_WRITE_RE = re.compile(
     r'\b(?:SetValue|CreateKey|DeleteKey|DeleteValue|KEY_WRITE|KEY_SET_VALUE|KEY_ALL_ACCESS)\b',
     re.IGNORECASE,
 )
+_REG_READONLY_MASKS = frozenset({
+    'KEY_READ', 'KEY_QUERY_VALUE', 'KEY_ENUMERATE_SUB_KEYS',
+    'KEY_NOTIFY', 'STANDARD_RIGHTS_READ', 'READ_CONTROL',
+})
+_REG_WOW64_FLAGS = frozenset({'KEY_WOW64_32KEY', 'KEY_WOW64_64KEY'})
+
+
+def _extract_balanced_call(line, start_idx):
+    """Extract call substring ending at the matching ')' or None if unbalanced."""
+    open_idx = line.find('(', start_idx)
+    if open_idx < 0:
+        return None
+    depth = 0
+    quote = None
+    i = open_idx
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote is not None:
+            if ch == '\\':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in ('"', "'"):
+                quote = ch
+            elif ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0:
+                    return line[start_idx:i + 1]
+        i += 1
+    return None
+
+
+def _reg_const_name(node):
+    """Return registry constant identifier from Name or winreg.<NAME>, else None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if node.value.id in ('winreg', '_winreg'):
+            return node.attr
+    return None
+
+
+def _is_readonly_access_expr(node):
+    """Allowlist: access mask built only from explicit read-only constants."""
+    names = []
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.BitOr):
+            stack.append(cur.left)
+            stack.append(cur.right)
+            continue
+        name = _reg_const_name(cur)
+        if name is None or name not in (_REG_READONLY_MASKS | _REG_WOW64_FLAGS):
+            return False
+        names.append(name)
+    return any(n in _REG_READONLY_MASKS for n in names)
+
+
+def _is_readonly_hkcr_openkey(line):
+    """True only when line has winreg.OpenKey(HKEY_CLASSES_ROOT, ...) with default/read-only access."""
+    if _REG_WRITE_RE.search(line):
+        return False
+    m = _HKCR_OPENKEY_START_RE.search(line)
+    if not m:
+        return False
+    call_src = _extract_balanced_call(line, m.start())
+    if not call_src:
+        return False
+    try:
+        call = ast.parse(call_src, mode='eval').body
+    except (SyntaxError, ValueError):
+        return False
+    if not isinstance(call, ast.Call):
+        return False
+    if any(isinstance(a, ast.Starred) for a in call.args):
+        return False
+    if any(kw.arg is None for kw in call.keywords):
+        return False
+    kw_map = {kw.arg: kw.value for kw in call.keywords}
+    key_node = call.args[0] if call.args else kw_map.get('key')
+    if _reg_const_name(key_node) != 'HKEY_CLASSES_ROOT':
+        return False
+    access_node = call.args[3] if len(call.args) >= 4 else kw_map.get('access')
+    if access_node is None:
+        return True
+    return _is_readonly_access_expr(access_node)
 
 
 def adjust_st_pe_005(findings, content):
@@ -291,8 +382,7 @@ def adjust_st_pe_005(findings, content):
     lines = content.split('\n')
     for f in findings:
         if f.rule_id == "ST-PE-005" and 1 <= f.line <= len(lines):
-            line = lines[f.line - 1]
-            if _HKCR_OPENKEY_RE.search(line) and not _REG_WRITE_RE.search(line):
+            if _is_readonly_hkcr_openkey(lines[f.line - 1]):
                 f.severity = "medium"
                 f.confidence = min(f.confidence, core.SEVERITY_CONFIDENCE["medium"])
     return findings
@@ -332,8 +422,10 @@ def filter_st_sa_001(findings, content):
         if _ST_SA_001_DIRECT.search(line):
             kept.append(f)
             continue
-        bare_m = _ST_SA_001_BARE.search(line)
-        if bare_m and _ST_SA_001_CODE_AFTER.match(line[bare_m.end():]):
+        bare_matches = list(_ST_SA_001_BARE.finditer(line))
+        if bare_matches and all(
+            _ST_SA_001_CODE_AFTER.match(line[m.end():]) for m in bare_matches
+        ):
             continue
         kept.append(f)
     return kept
@@ -379,22 +471,60 @@ def _python_comment_only_lines(content):
     return comment_lines - code_lines
 
 
-def _hash_comment_lines_outside_heredoc(content):
-    """Return 1-based line numbers of # comment lines not inside a shell/Ruby heredoc."""
+def _hash_comment_lines_outside_heredoc(content, is_ruby=False):
+    """Return 1-based line numbers of # comments outside shell/Ruby strings and heredocs."""
     safe = set()
     heredoc_delim = None
+    in_single = False
+    in_double = False
     for idx, line in enumerate(content.split('\n'), 1):
         if heredoc_delim is not None:
             if line.strip() == heredoc_delim:
                 heredoc_delim = None
             continue
-        stripped = line.lstrip()
-        if stripped.startswith('#'):
+        if not in_single and not in_double and line.lstrip().startswith('#'):
             safe.add(idx)
             continue
-        m = _HEREDOC_START_RE.search(line)
-        if m:
-            heredoc_delim = m.group(2) or m.group(3)
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if in_single:
+                if is_ruby and ch == '\\':
+                    i += 2
+                    continue
+                if ch == "'":
+                    in_single = False
+                i += 1
+                continue
+            if in_double:
+                if ch == '\\':
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_double = False
+                i += 1
+                continue
+            if ch == '\\':
+                i += 2
+                continue
+            if ch == '#' and (i == 0 or line[i - 1] in ' \t;|&();'):
+                break
+            if ch == "'":
+                in_single = True
+                i += 1
+                continue
+            if ch == '"':
+                in_double = True
+                i += 1
+                continue
+            if ch == '<' and i + 1 < n and line[i + 1] == '<':
+                m = _HEREDOC_START_RE.match(line, i)
+                if m:
+                    heredoc_delim = m.group(2) or m.group(3)
+                    i = m.end()
+                    continue
+            i += 1
     return safe
 
 
@@ -472,7 +602,9 @@ def filter_st_st_001(findings, content, ext, is_agent_instruction_file):
             if ext == '.py':
                 safe_comment_lines = _python_comment_only_lines(content)
             elif ext in _HASH_COMMENT_EXTS:
-                safe_comment_lines = _hash_comment_lines_outside_heredoc(content)
+                safe_comment_lines = _hash_comment_lines_outside_heredoc(
+                    content, is_ruby=(ext == '.rb'),
+                )
             else:
                 safe_comment_lines = _slash_comment_lines_outside_backtick(content)
         if f.line in safe_comment_lines:

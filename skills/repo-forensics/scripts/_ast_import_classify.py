@@ -178,6 +178,37 @@ def _tainted_default_params(func_node, suspicious_names):
     return tainted
 
 
+def _collect_func_deps(fnode, dotted_memo):
+    """Collect intra-function name-to-name assignment edges (dst depends on src)."""
+    fdeps = defaultdict(list)
+    if isinstance(fnode, ast.Lambda):
+        return fdeps
+    stack = list(fnode.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
+            for tgt in node.targets:
+                for dst in _target_names(tgt, dotted_memo):
+                    fdeps[node.value.id].append(dst)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Name):
+            for dst in _target_names(node.target, dotted_memo):
+                fdeps[node.value.id].append(dst)
+        elif (hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr)
+              and isinstance(node.value, ast.Name)):
+            for dst in _target_names(node.target, dotted_memo):
+                fdeps[node.value.id].append(dst)
+        elif isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.iter, ast.Name):
+            for dst in _target_names(node.target, dotted_memo):
+                fdeps[node.iter.id].append(dst)
+        elif isinstance(node, ast.comprehension) and isinstance(node.iter, ast.Name):
+            for dst in _target_names(node.target, dotted_memo):
+                fdeps[node.iter.id].append(dst)
+        stack.extend(ast.iter_child_nodes(node))
+    return fdeps
+
+
 def collect_suspicious_names(tree):
     """Linear-time worklist collecting names assigned from anything other than a
     plain string literal or clean bare Name, plus one-hop helper call-site metadata."""
@@ -319,6 +350,22 @@ def collect_suspicious_names(tree):
                         tainted_set.add(kw.arg)
                     elif kwarg:
                         tainted_set.add(kwarg)
+
+    # Propagate call-site parameter taint through intra-function local assignments.
+    for fkey, tainted_set in ctx.tainted_params.items():
+        if not tainted_set or fkey not in func_defs:
+            continue
+        for fnode in func_defs[fkey]:
+            fdeps = _collect_func_deps(fnode, dotted_memo)
+            if not fdeps:
+                continue
+            q = deque(tainted_set)
+            while q:
+                src = q.popleft()
+                for dst in fdeps.get(src, ()):
+                    if dst not in tainted_set:
+                        tainted_set.add(dst)
+                        q.append(dst)
 
     return ctx
 
