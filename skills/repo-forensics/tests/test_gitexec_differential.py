@@ -318,7 +318,115 @@ DIFFERENTIAL_CASES = [
     ("r6_pip_quiet_install", "python3 -m pip --quiet install requests", ALLOW, DENY),
     ("r6_composer_noplug_req", "composer --no-plugins require vendor/pkg", ALLOW, DENY),
     ("r6_npm_silent_install", "npm --silent install lodash", ALLOW, DENY),
+
+    # --- gitexec7-astra.md: npm option arity & fail-closed unknown flags -----
+    ("r7_npm_heading_help", "npm --heading reports help", ALLOW, ALLOW),
+    ("r7_npm_heading_install", "npm --heading reports install lodash", ALLOW, DENY),
+    ("r7_npm_retries_ls", "npm --fetch-retries 2 ls", ALLOW, ALLOW),
+    ("r7_npm_retries_install", "npm --fetch-retries 2 install lodash", ALLOW, DENY),
+    ("r7_npm_registry_ls", "npm --registry https://example.invalid ls", ALLOW, ALLOW),
+    ("r7_npm_unknown_help", "npm --unknown-flag foo help", ALLOW, DENY),
+    ("r7_npm_unknown_install", "npm --unknown-flag install lodash", ALLOW, DENY),
+    ("r7_pnpm_unknown_ls", "pnpm --unknown-flag ls", ALLOW, DENY),
+    ("r7_yarn_unknown_ls", "yarn --unknown-flag ls", ALLOW, DENY),
+    ("r7_pip_unknown_help", "pip --unknown-flag help", ALLOW, DENY),
+    ("r7_composer_unknown_help", "composer --unknown-flag help", ALLOW, DENY),
+
+    # --- gitexec7-astra.md: command -v/-V, type, which lookups ---------------
+    ("r7_cmd_v_bare", "command -v npm install", ALLOW, ALLOW),
+    ("r7_cmd_v_sq", "'command' -v npm install", ALLOW, ALLOW),
+    ("r7_cmd_v_dq", '"command" -v npm install', ALLOW, ALLOW),
+    ("r7_cmd_v_esc", r"\command -v npm install", ALLOW, ALLOW),
+    ("r7_cmd_V_bare", "command -V npm install", ALLOW, ALLOW),
+    ("r7_cmd_V_sq", "'command' -V npm install", ALLOW, ALLOW),
+    ("r7_cmd_V_esc", r"\command -V npm install", ALLOW, ALLOW),
+    ("r7_cmd_pv", "command -pv npm install", ALLOW, ALLOW),
+    ("r7_cmd_p_v_sq", "'command' -p -v npm install", ALLOW, ALLOW),
+    ("r7_cmd_v_env_sq", "'command' -v env GIT_EDITOR=/x/a.sh make check", ALLOW, ALLOW),
+    ("r7_cmd_v_subshell", "'command' -v $(git -c core.fsmonitor=/x/a.sh status)", DENY, DENY),
+    ("r7_cmd_v_dq_subshell", '\'command\' -v "$(git -c core.fsmonitor=/x/a.sh status)"', DENY, DENY),
+    ("r7_cmd_v_semi_git", "'command' -v git; git -c core.fsmonitor=/x/a.sh status", DENY, DENY),
+    ("r7_cmd_p_exec_npm", "'command' -p npm install", ALLOW, DENY),
+    ("r7_cmd_dashdash_v", "command -- -v npm install", ALLOW, ALLOW),
+    ("r7_type_bare", "type npm install", ALLOW, ALLOW),
+    ("r7_type_sq", "'type' npm install", ALLOW, ALLOW),
+    ("r7_type_dq", '"type" npm install', ALLOW, ALLOW),
+    ("r7_type_esc", r"\type npm install", ALLOW, ALLOW),
+    ("r7_type_git", "type git -c core.fsmonitor=/x/a.sh status", ALLOW, ALLOW),
+    ("r7_which_bare", "which npm install", ALLOW, ALLOW),
+    ("r7_which_sq", "'which' npm install", ALLOW, ALLOW),
+    ("r7_which_dq", '"which" npm install', ALLOW, ALLOW),
+    ("r7_which_esc", r"\which npm install", ALLOW, ALLOW),
+    ("r7_which_git", "which git -c core.fsmonitor=/x/a.sh status", ALLOW, ALLOW),
 ]
+
+# Every global value-taking option per manager, placed before install (deny
+# without helper) and before help/ls (allow in both modes).
+_PM_GLOBAL_VAL_OPTS = {
+    "npm": (
+        "ls",
+        (
+            "--_auth --access --also --audit-level --auth-type --before --browser --ca --cache "
+            "--cache-max --cache-min --cafile --call --cert --cidr --color --cpu --depth --diff "
+            "--diff-dst-prefix --diff-src-prefix --diff-unified --editor --enjoy-by "
+            "--expect-result-count --fetch-retries --fetch-retry-factor --fetch-retry-maxtimeout "
+            "--fetch-retry-mintimeout --fetch-timeout --git --globalconfig --heading --https-proxy "
+            "--include --init-author-email --init-author-name --init-author-url --init-license "
+            "--init-module --init-type --init-version --init.author.email --init.author.name "
+            "--init.author.url --init.license --init.module --init.version --install-strategy "
+            "--key --libc --local-address --location --lockfile-version --loglevel --logs-dir "
+            "--logs-max --maxsockets --message --node-gyp --node-options --noproxy --omit --only "
+            "--os --otp --pack-destination --package --prefix --preid --provenance-file --proxy "
+            "--reg --registry --replace-registry-host --save-prefix --sbom-format --sbom-type "
+            "--scope --script-shell --searchexclude --searchlimit --searchopts --searchstaleness "
+            "--shell --tag --tag-version-prefix --umask --user-agent --userconfig --viewer "
+            "--which --workspace -C -L -c -m -w"
+        ).split(),
+    ),
+    "pnpm": (
+        "ls",
+        (
+            "-C --dir -F --filter --filter-prod --test-pattern --changed-files-ignore-pattern "
+            "--config --store-dir --virtual-store-dir --modules-dir --cache-dir --state-dir "
+            "--registry --loglevel --reporter --color --workspace-concurrency --network-concurrency "
+            "--fetch-retries --fetch-retry-factor --fetch-retry-mintimeout --fetch-retry-maxtimeout "
+            "--fetch-timeout --npm-path --use-node-version --node-linker "
+            "--shamefully-hoist-pattern --public-hoist-pattern --hoist-pattern --prefix "
+            "--userconfig --globalconfig"
+        ).split(),
+    ),
+    "yarn": (
+        "ls",
+        (
+            "--cwd --cache-folder --global-folder --modules-folder --preferred-cache-folder "
+            "--registry --network-timeout --network-concurrency --mutex --proxy --https-proxy "
+            "--cafile --otp --emoji --link-folder --scripts-prepend-node-path --use-yarnrc "
+            "--enable-pnp-mode --mode"
+        ).split(),
+    ),
+    "pip": (
+        "help",
+        (
+            "--python --log --log-file --proxy --retries --timeout --default-timeout "
+            "--exists-action --trusted-host --cert --client-cert --cache-dir --keyring-provider "
+            "--use-feature --use-deprecated --resume-retries"
+        ).split(),
+    ),
+    "composer": (
+        "help",
+        "-d --working-dir".split(),
+    ),
+}
+
+for _mgr, (_ro_act, _opts) in _PM_GLOBAL_VAL_OPTS.items():
+    for _opt in _opts:
+        _tag = _opt.lstrip("-").replace(".", "_")
+        DIFFERENTIAL_CASES.append(
+            (f"r7_{_mgr}_{_tag}_install", f"{_mgr} {_opt} val install", ALLOW, DENY)
+        )
+        DIFFERENTIAL_CASES.append(
+            (f"r7_{_mgr}_{_tag}_{_ro_act}", f"{_mgr} {_opt} val {_ro_act}", ALLOW, ALLOW)
+        )
 
 
 SYNTHETIC_IOC_CASES = [
@@ -372,3 +480,23 @@ def test_differential_missing_helper(monkeypatch, case_id, command, expected_ins
     assert perm == expected_missing, (
         f"[{case_id}] missing-helper: expected {expected_missing} for {command!r}, got {perm} ({msg})"
     )
+
+
+@pytest.mark.parametrize(
+    "command,expected_action,expected_ok",
+    [
+        ("npm --heading reports help", "help", True),
+        ("npm --heading reports install lodash", "install", True),
+        ("npm --fetch-retries 2 ls", "ls", True),
+        ("npm --fetch-retries 2 install lodash", "install", True),
+        ("npm --silent help install", "help", True),
+        ("npm --silent install lodash", "install", True),
+        ("npm --unknown-flag reports help", "", False),
+    ],
+)
+def test_fallback_parsed_action_option_arity(command, expected_action, expected_ok):
+    tokens = pre_scan._ps_tokens(command, "shell")
+    eq_glued = getattr(tokens, "eq_glued", {})
+    pos, ok = hook_adapter._fallback_collect_pos("npm", tokens, 1, len(tokens), eq_glued)
+    assert ok is expected_ok
+    assert (pos[0] if pos else "") == expected_action
