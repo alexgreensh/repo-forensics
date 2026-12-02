@@ -31,7 +31,7 @@ def _find_url_spans(line):
         paren_depth = 0
         while pos < n:
             ch = line[pos]
-            if ch in _URL_STOP_CHARS:
+            if ch in _URL_STOP_CHARS or ch.isspace():
                 break
             if ch == '(':
                 paren_depth += 1
