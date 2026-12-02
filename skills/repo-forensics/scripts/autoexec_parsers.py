@@ -420,7 +420,49 @@ _SHELL_WRAPPERS = {
     "sudo", "env", "command", "exec", "nohup", "nice", "time",
     "if", "then", "else", "elif", "do", "while", "until", "!", "{", "(",
 }
-_REDIR_TRUNC_RE = re.compile(r"(?:^|[\s;&|(]|[\s;&|(]1)>(?!>|&)\s*[\"']?([^\s\"'&;|<>]+)[\"']?")
+FORM_A_INTERPS = {
+    "sh", "bash", "zsh", "dash", "ksh", "python", "python3", "node",
+    "ruby", "perl", "php", "pwsh", "powershell", "powershell.exe", "pwsh.exe", "iex",
+}
+_PIPE_EXEC_INTERPS = FORM_A_INTERPS | {
+    "fish", "csh", "tcsh", "ash", "deno", "bun", "lua", "osascript", "$shell", "${shell}",
+}
+
+
+def _redir_trunc_targets(seg):
+    """Extract targets of unquoted truncating `>` redirects, stripping matching quotes."""
+    out, q, i, n = [], "", 0, len(seg)
+    while i < n:
+        c = seg[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < n: i += 2; continue
+            if c == q: q = ""
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            i += 2
+        elif c in ("'", '"'):
+            q = c; i += 1
+        elif (
+            c == ">" and seg[i + 1:i + 2] not in (">", "&")
+            and (i == 0 or seg[i - 1] in " \t;&|("
+                 or (seg[i - 1] == "1" and (i == 1 or seg[i - 2] in " \t;&|(")))
+        ):
+            j = i + 1
+            while j < n and seg[j] in " \t": j += 1
+            if j < n and seg[j] in ("'", '"'):
+                dq, k = seg[j], j + 1
+                while k < n and seg[k] != dq:
+                    k += 2 if (seg[k] == "\\" and dq == '"' and k + 1 < n) else 1
+                if k > j + 1: out.append(seg[j + 1:k])
+                i = k + 1
+            else:
+                k = j
+                while k < n and seg[k] not in " \t;&|<>\"'": k += 1
+                if k > j: out.append(seg[j:k])
+                i = k
+        else:
+            i += 1
+    return out
 
 
 def split_unquoted(s, split_pipe=False):
@@ -549,9 +591,8 @@ def invalidate_dl_paths(seg, dl_paths, match_fn):
     def _drop(target):
         for p in list(dl_paths):
             if match_fn(target, p): dl_paths.discard(p)
-    unq = re.sub(r"'[^']*'|\"[^\"]*\"", " ", seg)
-    for m in _REDIR_TRUNC_RE.finditer(unq):
-        _drop(m.group(1))
+    for target in _redir_trunc_targets(seg):
+        _drop(target)
     for st in split_unquoted(seg, split_pipe=True):
         base, rest = stage_base(st)
         if base in ("cp", "mv", "install"):
@@ -577,66 +618,14 @@ def invalidate_dl_paths(seg, dl_paths, match_fn):
                 if not a.startswith("-"): _drop(a)
 
 
-_SHELL_BASES = {
-    "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash",
-    "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
-}
-_INTERP_BASES = {"node", "deno", "bun", "perl", "ruby", "php", "lua", "osascript", "iex", "invoke-expression"}
-_INLINE_CODE_FLAGS = {"-c", "/c", "-command", "-e", "-E", "-r", "--eval"}
-
-
-def interp_kind(base):
-    b = base.lower()
-    if b in _SHELL_BASES or b in ("$shell", "${shell}"): return "shell"
-    if re.match(r"^python[0-9.]*$", b): return "python"
-    return "interp" if b in _INTERP_BASES else None
-
-
-def is_syntax_or_info_flag(kind, base, arg, rest, j):
-    if arg in ("--version", "--help", "-h", "-?", "-V"): return True
-    if kind == "shell":
-        if arg == "--noexec" or (arg.startswith("-") and not arg.startswith("--") and "n" in arg[1:]): return True
-        return arg in ("-o", "+o") and j + 1 < len(rest) and rest[j + 1].lower() == "noexec"
-    if kind == "python": return arg == "-VV"
-    if base == "node": return arg in ("--check", "-c", "-v")
-    if base in ("ruby", "perl"):
-        return arg in ("-c", "-v") or (arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:])
-    if base == "php":
-        return arg in ("-l", "-v") or (arg.startswith("-") and not arg.startswith("--") and "l" in arg[1:])
-    return arg == "-v"
-
-
-def is_inline_opt(kind, arg):
-    al = arg.lower()
-    if kind == "shell":
-        return al in ("-c", "/c", "-command") or (arg.startswith("-") and not arg.startswith("--") and arg[-1] == "c")
-    return al in _INLINE_CODE_FLAGS or (
-        arg.startswith("-") and not arg.startswith("--") and len(arg) >= 2 and arg[-1] in ("c", "e", "E", "r")
-    )
-
-
-def stage_execs_stdin(stage):
-    """True when a pipe target is a shell or interpreter that executes piped stdin as code."""
+def is_stdin_exec_stage(stage, allowed=FORM_A_INTERPS):
+    """True when stage runs an allowlisted interpreter on stdin (no args, -s, -, or -s -- ...)."""
     base, rest = stage_base(stage)
-    kind = interp_kind(base)
-    if kind is None: return False
-    if base in ("iex", "invoke-expression"): return True
-    j, read_stdin = 0, False
-    while j < len(rest):
-        arg = rest[j]
-        if arg == "--": j += 1; break
-        if is_syntax_or_info_flag(kind, base, arg, rest, j): return False
-        if kind == "python" and (arg == "-m" or (arg.startswith("-m") and len(arg) > 2)): return False
-        if is_inline_opt(kind, arg): return False
-        if kind == "shell" and arg in ("-o", "+o") and j + 1 < len(rest): j += 2; continue
-        if kind == "shell" and arg.startswith("-") and not arg.startswith("--") and "s" in arg[1:]:
-            read_stdin = True; j += 1; continue
-        if kind == "python" and arg in ("-W", "-X", "-Q") and j + 1 < len(rest): j += 2; continue
-        if arg == "-" or arg.startswith("-"): j += 1; continue
-        return read_stdin
-    return read_stdin or j >= len(rest) or rest[j] == "-"
+    if base not in allowed: return False
+    if "<" in re.sub(r"'[^']*'|\"[^\"]*\"", " ", stage): return False
+    return not rest or rest in (["-s"], ["-"]) or (len(rest) >= 2 and rest[:2] == ["-s", "--"])
 
 
 def pipes_to_stdin_exec(seg):
     stages = split_unquoted(seg, split_pipe=True)
-    return len(stages) > 1 and any(stage_execs_stdin(st) for st in stages[1:])
+    return len(stages) > 1 and any(is_stdin_exec_stage(st, _PIPE_EXEC_INTERPS) for st in stages[1:])

@@ -143,7 +143,8 @@ class TestGeminiAndCodexConfigs:
             }
         }))
         findings = _scan(tmp_path)
-        assert any(f.severity == "critical" for f in findings)
+        # Inline-code fetch+eval is outside the Form A/B allowlist and stays HIGH.
+        assert any(f.severity == "high" for f in findings) and all(f.severity != "critical" for f in findings)
 
     def test_benign_gemini_settings_standard_mcp(self, tmp_path):
         _write(tmp_path, ".gemini/settings.json", json.dumps({
