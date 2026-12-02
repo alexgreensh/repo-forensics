@@ -206,14 +206,14 @@ def _handle_termination_signal(signum, _frame):
 
 
 def install_signal_handlers():
-    """Install SIGTERM/SIGINT handlers that clean up tracked children before exit."""
+    """Install SIGTERM/SIGINT/SIGHUP handlers that clean up tracked children before exit."""
     global _HANDLERS_INSTALLED
     if _HANDLERS_INSTALLED:
         return
     import threading
     if threading.current_thread() is not threading.main_thread():
         return
-    for sig_name in ("SIGTERM", "SIGINT"):
+    for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
         sig = getattr(signal, sig_name, None)
         if sig is not None:
             try:

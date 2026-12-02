@@ -63,6 +63,8 @@ export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
 
+[ "$_RF_RELATIVE_HOME" = 1 ] && exit 0
+
 SCRIPT_DIR="$(dirname "$0")"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 

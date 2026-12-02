@@ -761,3 +761,17 @@ def test_first_run_nudge_drops_relative_and_empty_path_entries(tmp_path, tainted
     assert res.returncode == 0, "first-run-nudge.sh (PATH=%r) rc=%d stderr=%s" % (tainted_path, res.returncode, res.stderr)
     hits = _read_marker_hits(exe_log)
     assert hits == [], "first-run-nudge.sh executed cwd marker under PATH=%r: %r" % (tainted_path, hits)
+
+
+def test_first_run_nudge_exits_early_on_relative_home():
+    """Low 2: first-run-nudge.sh must exit 0 right after the sanitize block when
+    _RF_RELATIVE_HOME=1 (checked by reading the file, never by running with a
+    relative HOME)."""
+    nudge_path = os.path.join(HOOKS_DIR, "first-run-nudge.sh")
+    lines = open(nudge_path, "r", encoding="utf-8").read().splitlines()
+    end_idx = lines.index(_SANITIZE_END)
+    after_block = [line.strip() for line in lines[end_idx + 1 :] if line.strip() and not line.strip().startswith("#")]
+    assert after_block, "No executable lines found after sanitize block in first-run-nudge.sh"
+    assert after_block[0] == '[ "$_RF_RELATIVE_HOME" = 1 ] && exit 0', (
+        "Expected relative-HOME guard right after sanitize block, got %r" % (after_block[0],)
+    )

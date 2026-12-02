@@ -668,3 +668,127 @@ def test_resolve_tool_routing_and_scanned_root_child_paths(tmp_path, monkeypatch
         aggregate_json._invoke_adjudication_bridge([], scanned_root=scanned_str)
     assert venv_str not in captured["env"]["PATH"].split(os.pathsep)
     assert json.loads(captured["input"]).get("target") == scanned_str
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable bit test")
+def test_dast_and_bytecode_ignore_scanned_repo_on_path(tmp_path, monkeypatch):
+    """Low 1: a PATH whose first entry is an absolute folder inside the scanned
+    repo must never resolve DAST sandbox tools or bytecode alt interpreters to
+    the repo's copy."""
+    import scan_bytecode
+    import scan_dast
+
+    scanned = tmp_path / "scanned_repo"
+    repo_bin = scanned / "bin"
+    repo_bin.mkdir(parents=True)
+    scanned_real = os.path.realpath(str(scanned))
+
+    for name in ("sandbox-exec", "bwrap", "python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python3.9", "python3.8"):
+        fake = repo_bin / name
+        fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+
+    tainted_path = str(repo_bin) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("PATH", tainted_path)
+
+    # 1. scan_dast.main() resolves sandbox-exec and bwrap with scanned_root=repo_path
+    orig_sandbox = scan_dast._SANDBOX_EXEC
+    orig_sandbox_avail = scan_dast.SANDBOX_AVAILABLE
+    orig_bwrap = scan_dast._BWRAP_EXEC
+    orig_bwrap_avail = scan_dast.BWRAP_AVAILABLE
+    try:
+        monkeypatch.setattr(scan_dast.sys, "argv", ["scan_dast.py", str(scanned), "--format", "json"])
+        monkeypatch.setattr(scan_dast.core, "output_findings", lambda *a, **kw: None)
+        scan_dast.main()
+        assert not os.path.realpath(scan_dast._SANDBOX_EXEC).startswith(scanned_real + os.sep)
+        assert scan_dast._BWRAP_EXEC is None or not os.path.realpath(scan_dast._BWRAP_EXEC).startswith(scanned_real + os.sep)
+    finally:
+        scan_dast._SANDBOX_EXEC = orig_sandbox
+        scan_dast.SANDBOX_AVAILABLE = orig_sandbox_avail
+        scan_dast._BWRAP_EXEC = orig_bwrap
+        scan_dast.BWRAP_AVAILABLE = orig_bwrap_avail
+
+    # 2. scan_bytecode._alt_interpreters(scanned_root) skips interpreters inside scanned_root
+    scan_bytecode._alt_interpreters.cache_clear()
+    try:
+        alts = scan_bytecode._alt_interpreters(str(scanned))
+        for interp in alts:
+            assert not os.path.realpath(interp).startswith(scanned_real + os.sep), (
+                "Resolved alt interpreter inside scanned repo: %r" % (interp,)
+            )
+    finally:
+        scan_bytecode._alt_interpreters.cache_clear()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(signal, "SIGHUP"),
+    reason="POSIX SIGHUP process-group cleanup test",
+)
+def test_proc_group_cleans_up_stub_group_on_sighup(tmp_path):
+    """_proc_group.install_signal_handlers() must clean up tracked child groups on SIGHUP."""
+    pid_file = tmp_path / "stub_hup.pid"
+    stub_sh = tmp_path / "stub_hup.sh"
+    stub_sh.write_text(
+        "#!/bin/sh\n"
+        "trap '' TERM HUP\n"
+        "echo $$ > %r\n"
+        "sleep 30 &\n"
+        "wait\n" % (str(pid_file),),
+        encoding="utf-8",
+    )
+    stub_sh.chmod(0o755)
+
+    driver = tmp_path / "driver_sighup.py"
+    driver.write_text(
+        "import sys\n"
+        "sys.path.insert(0, %r)\n"
+        "import _proc_group\n"
+        "_proc_group.install_signal_handlers()\n"
+        "_proc_group.run_tracked_subprocess(['sh', %r], timeout=15, cwd=%r, start_new_session=True)\n"
+        % (SCRIPTS_DIR, str(stub_sh), str(tmp_path)),
+        encoding="utf-8",
+    )
+
+    stub_pid = None
+    proc = subprocess.Popen(
+        [sys.executable, str(driver)],
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if pid_file.exists():
+                raw = pid_file.read_text(encoding="utf-8").strip()
+                if raw.isdigit():
+                    stub_pid = int(raw)
+                    break
+            time.sleep(0.05)
+        assert stub_pid is not None, "Stub process did not write pid file"
+
+        os.kill(proc.pid, signal.SIGHUP)
+        proc.wait(timeout=5.0)
+
+        dead_deadline = time.monotonic() + 3.0
+        alive = True
+        while time.monotonic() < dead_deadline:
+            try:
+                os.kill(stub_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            except PermissionError:
+                break
+            time.sleep(0.05)
+        assert not alive, "Stub process %d survived parent SIGHUP" % stub_pid
+    finally:
+        if stub_pid is not None:
+            try:
+                os.kill(stub_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        _kill_pgroup(os.getpgid(proc.pid) if proc.poll() is None else None, proc)
