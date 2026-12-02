@@ -5,6 +5,7 @@ import os
 import sys
 
 import pytest
+from shell_compat import sh_argv
 
 SCRIPTS_DIR = os.path.join(os.path.dirname(__file__), '..', 'scripts')
 sys.path.insert(0, os.path.abspath(SCRIPTS_DIR))
@@ -706,7 +707,7 @@ def _run_hook_in_pgroup(script_path, payload, env, timeout=10):
     import signal
     import subprocess
     proc = subprocess.Popen(
-        ["bash", script_path],
+        sh_argv(script_path),  # plain "bash" is WSL on Windows runners
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

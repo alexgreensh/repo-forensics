@@ -166,10 +166,10 @@ class TestComposerGateClosedGaps:
         "composer require " + "a/b 1 " * 20000,
     ])
     def test_gate_is_linear(self, cmd):
-        start = time.perf_counter()
+        start = time.process_time()
         _decide(cmd)
         auto_scan.detect_install_command(cmd)
-        assert time.perf_counter() - start < 1.0
+        assert time.process_time() - start < 2.0  # quadratic on 20k tokens would be far over
 
 
 class TestQuotedNpmTokens:

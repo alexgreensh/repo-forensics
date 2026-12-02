@@ -913,8 +913,14 @@ def test_noise_expected_schema_and_invariants():
                     )
 
 
+# Fixtures written in syntax older Pythons cannot parse (they report "Unparseable" there instead).
+_MIN_PY = {"noise6_1_match_mapping_pattern": (3, 10), "noise8_4_generic_type_param": (3, 12)}
+
+
 @pytest.mark.parametrize("case_id,files", _ALL_FIXTURES, ids=[r[0] for r in _ALL_FIXTURES])
 def test_noise_differential_matrix(tmp_path, case_id, files):
+    if sys.version_info < _MIN_PY.get(case_id, (0,)):
+        pytest.skip("fixture syntax needs Python %d.%d+" % _MIN_PY[case_id])
     case_dir = tmp_path / case_id
     case_dir.mkdir()
     # Mark case_dir as a repo root so skill_threats' fail-closed stdlib-shadow
@@ -940,7 +946,7 @@ def test_branch_retains_all_main_high_and_critical_findings(tmp_path):
         if origin == "noise_reduction" and cid != "ordinary_loader_ok"
     )
     for case_id, files in _ALL_FIXTURES:
-        if case_id in noise_reduction_ids:
+        if case_id in noise_reduction_ids or sys.version_info < _MIN_PY.get(case_id, (0,)):
             continue
         main_entry = _EXPECTED_DATA["fixtures"][case_id]
         needed = {

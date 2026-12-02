@@ -2,6 +2,18 @@
 
 All notable changes to repo-forensics. Versions follow semver.
 
+## [2.14.21] - 2026-12-02
+
+### Added
+- New `autoexec_configs` scanner: finds commands a repository runs on its own when you open it (`.envrc`, devcontainer `initializeCommand` and lifecycle hooks, editor tasks and similar). CRITICAL is kept for real download-and-run.
+- Install hooks now ask or block when a git command runs code through config, such as `git -c core.sshCommand=...`, `GIT_SSH_COMMAND` or `gpg.ssh.program`.
+
+### Fixed
+- Offline CISA KEV lookups only reuse a cached feed that passes the same safety checks as a fresh one (#89).
+- Antivirus tools such as Bitdefender no longer quarantine `tests/test_scan_yara.py` on install or update (#92, #95).
+- Fewer false positives in the Python analysis on common first-party and standard-library code, while every HIGH and CRITICAL finding from 2.14.20 is kept.
+- Fixed a dead link in the research references (#91).
+
 ## [2.14.20] - 2026-12-02
 
 ### Security

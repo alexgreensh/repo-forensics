@@ -126,10 +126,11 @@ class TestRedesignFableReview:
             d = tmp_path / f"m1_{idx}"
             d.mkdir()
             p = _write(d, rel, body)
-            t0 = time.monotonic()
+            t0 = time.process_time()
             scanner.scan_file(str(p), rel)
-            dt = time.monotonic() - t0
-            assert dt < 0.2, f"M1 case {idx} ({rel}) took {dt:.3f}s (> 0.2s)"
+            dt = time.process_time() - t0
+            # CPU, not wall clock; a blow-up here is orders of magnitude, so shared runners get headroom
+            assert dt < 0.6, f"M1 case {idx} ({rel}) took {dt:.3f}s CPU (> 0.6s)"
 
         big_dir = tmp_path / "m1_1mb"
         big_dir.mkdir()

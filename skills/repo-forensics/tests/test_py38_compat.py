@@ -56,6 +56,12 @@ def test_no_python39_plus_constructs(path):
                 if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
                         and node.value.id in _GENERIC_BUILTINS):
                     problems.append(f"line {node.lineno}: {node.value.id}[...] annotation")
+    guarded = set()  # imports inside try/except ImportError fall back cleanly on 3.8
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Try) and any(
+                isinstance(h.type, ast.Name) and h.type.id in ("ImportError", "ModuleNotFoundError")
+                for h in node.handlers):
+            guarded.update(id(n) for stmt in node.body for n in ast.walk(stmt))
     for node in ast.walk(tree):
         if (isinstance(node, ast.Attribute) and node.attr in _NEW_ATTRS
                 and (name, node.attr) not in _KNOWN):
@@ -64,7 +70,7 @@ def test_no_python39_plus_constructs(path):
                 and node.func.attr in ("write_text", "read_text")
                 and any(k.arg == "newline" for k in node.keywords)):
             problems.append(f"line {node.lineno}: {node.func.attr}(newline=) is 3.10+")
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and id(node) not in guarded:
             modules = [a.name for a in node.names]
             if isinstance(node, ast.ImportFrom) and node.module:
                 modules.append(node.module)

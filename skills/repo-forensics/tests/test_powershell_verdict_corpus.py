@@ -103,7 +103,8 @@ def test_package_flag_prefix_contract(module):
     script = importlib.import_module(module)
     wrong = []
     for tool in ('uv', 'pnpm', 'bun'):
-        for flags in ('', '-r ', '--filter web ', '--project=web ', '-x val -r ', '--no-cache\n'):
+        # backslash-newline continues the command; a bare newline would end it
+        for flags in ('', '-r ', '--filter web ', '--project=web ', '-x val -r ', '--no-cache \\\n'):
             kind, match = script.detect_install_command(tool + ' ' + flags + 'add safe-package')
             if kind != tool + '_install' or script.extract_package_names(kind, match) != ['safe-package']:
                 wrong.append((tool, flags, kind))

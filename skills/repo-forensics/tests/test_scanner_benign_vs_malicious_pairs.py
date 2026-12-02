@@ -646,7 +646,7 @@ def test_payloads_in_modern_lockfiles_are_still_reported(tmp_path):
     bun = '{\n  "note": "%s"\n}\n' % blob
     assert _entropy_titles(tmp_path, "bun.lock", bun) == [(2, "Base64 Encoded Block")]
     deno = ('{\n  "remote": {\n    "http://deno.example.invalid/x/mod.ts": "%s",\n'
-            '    "https://hook.example.invalid/p.ts": "%s"\n  }\n}\n') % ("0" * 64, "1" * 64)
+            '    "https://hook.example.invalid/p.ts": "%s"\n  }\n}\n') % ("2" * 64, "1" * 64)  # all-zero hex is padding
     assert _entropy_titles(tmp_path, "deno.lock", deno) == [
         (3, "Long Hex String"), (4, "Long Hex String")]
     # A blob in a URL on a host that is not a package registry is not integrity.
