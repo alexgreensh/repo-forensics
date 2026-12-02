@@ -2,13 +2,10 @@
 import re, shlex
 _fs = lambda s: frozenset(s.split())
 _pairs = lambda s: frozenset(tuple(p.split('.')) for p in s.split())
-_NPM_VAL = _fs('-c --call --node-arg --shell --userconfig --registry --prefix --cache')
-_PYPI_PKG = _fs('--from --with --with-editable --spec')
-_PYPI_VAL = _fs('-p --python --index-url --extra-index-url --default-index --index --cache-dir --config-file '
-                '--env-file --python-preference --resolution --exclude-newer')
-_NPM_SUB = {'pnpm': ('dlx', 'create'), 'yarn': ('dlx', 'create'), 'npm': ('exec', 'x', 'create', 'init'), 'bun': ('x',)}
 _STD_INSTALL_TYPES = _fs('pip_install npm_install yarn_add gem_install cargo_install go_install brew_install '
                          'openclaw_install uv_install bun_install pnpm_install composer_install')
+_PM_HINT_RE = re.compile(
+    r'(?:uvx?|pip(?:3(?:\.\d+)?)?|pipx|pnpm|bunx?|npx|npm|yarn|gem|cargo|go|brew|openclaw|clawhub|composer)', re.I)
 def extra_install_patterns(pm):
     specs = (('pnpm', r'dlx|create', 'npm_runner'), ('yarn', r'dlx|create', 'npm_runner'), ('bun', r'x', 'npm_runner'),
              ('npm', r'exec|x|create|init', 'npm_runner'), ('uv', r'tool\s+run|run', 'pypi_runner'),
@@ -16,63 +13,11 @@ def extra_install_patterns(pm):
     rx = ((r'(?<![\w.-])(?:npx|bunx)\s+(.+)', 'npm_runner'), (r'(?<![\w.-])uvx\s+(.+)', 'pypi_runner'))
     return [(pm(t, p), k) for t, p, k in specs] + [(re.compile(p), k) for p, k in rx]
 def _split_shell_stmts(text):
-    try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=';&|')
-        lex.whitespace_split, lex.commenters = True, ''
-        tokens = list(lex)
-    except ValueError:
-        tokens = [t.strip('\'"') for t in text.split()]
-    stmts, cur = [], []
-    for tok in tokens:
-        if tok == '\n' or (tok and set(tok) <= {';', '&', '|'}):
-            if cur:
-                stmts.append(cur)
-                cur = []
-        else:
-            cur.append(tok)
-    if cur:
-        stmts.append(cur)
-    return stmts
-def _runner_stmt_pkgs(ptype, tokens, only_flags):
-    is_npm = ptype == 'npm_runner'
-    pkg_f, val_f = (('-p', '--package'), _NPM_VAL) if is_npm else (_PYPI_PKG, _PYPI_VAL)
-    eq_f = ('--package=',) if is_npm else ('--from=', '--with=', '--with-editable=', '--spec=')
-    pkgs, first_pos, has_src, i = [], None, False, 0
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok == '--' or not tok.startswith('-'):
-            pos = tokens[i + 1] if (tok == '--' and i + 1 < len(tokens)) else (None if tok == '--' else tok)
-            first_pos = pos if (first_pos is None and (tok != '--' or not only_flags)) else first_pos
-            break
-        if tok in pkg_f and i + 1 < len(tokens):
-            pkgs.append(tokens[i + 1])
-            has_src, i = has_src or tok in ('--from', '--spec'), i + 2
-        elif tok.startswith(eq_f):
-            flag, val = tok.split('=', 1)
-            pkgs.extend([val] if val else [])
-            has_src, i = has_src or flag in ('--from', '--spec'), i + 1
-        else:
-            i += 2 if (tok in val_f and i + 1 < len(tokens)) else 1
-    return (pkgs or ([first_pos] if first_pos else [])) if is_npm else (
-        pkgs + ([first_pos] if not only_flags and first_pos and not has_src else []))
+    import hook_adapter as _ha
+    return _ha._split_shell_stmts(text)
 def _extract_runner_raw(ptype, match):
-    out, is_npm = [], ptype == 'npm_runner'
-    for s in (_split_shell_stmts(match.string) if match else ()):
-        h = s[0].lower().replace('\\', '/').rsplit('/', 1)[-1]
-        k = next((i for i in range(1, len(s)) if not s[i].startswith('-')), None)
-        if (is_npm and h in ('npx', 'bunx')) or (not is_npm and h == 'uvx'):
-            out.extend(_runner_stmt_pkgs(ptype, s[1:], False))
-        elif k and ((is_npm and s[k] in _NPM_SUB.get(h, ())) or (not is_npm and h == 'pipx' and s[k] == 'run')):
-            out.extend(_runner_stmt_pkgs(ptype, s[k + 1:], False))
-        elif not is_npm and k and h == 'uv' and s[k] in ('tool', 'run'):
-            is_tool = s[k] == 'tool' and k + 1 < len(s) and s[k + 1] == 'run'
-            if is_tool or s[k] == 'run':
-                out.extend(_runner_stmt_pkgs(ptype, s[k + (2 if is_tool else 1):], not is_tool))
-    if not out and match:
-        stmts = _split_shell_stmts(match.group(1))
-        if stmts:
-            out.extend(_runner_stmt_pkgs(ptype, stmts[0], False))
-    return out
+    import hook_adapter as _ha
+    return _ha.extract_runner_raw(ptype, match)
 def extract_runner_packages(pattern_type, match):
     return [re.split(r'[>=<!\[\];@]', n)[0] if pattern_type == 'pypi_runner' else n
             for n in _extract_runner_raw(pattern_type, match) if n]
@@ -402,11 +347,11 @@ def _check_git_argv(tokens, start, stop, eq_glued, initial_subcmd=None):
                 best = _merge(best, _hit(_classify_raw(_SUB_EXEC_FLAGS[(subcmd, fk)], rhs)[0], fk, subcmd))
         i = nxt
     return best
-def _scan_git_tokens(command, ps, depth=0):
+def _scan_git_tokens(command, ps, depth=0, pm_out=None):
     if depth > 8:
         raise ps._PsInspectionLimit('executable nesting limit exceeded')
     command = _LINE_CONT_RE.sub('', command) if (command and '\\' in command) else (command or '')
-    if not command or not _GIT_HINT_RE.search(command):
+    if not command or not (_GIT_HINT_RE.search(command) or (pm_out is not None and _PM_HINT_RE.search(command))):
         return None
     raw_tokens = ps._ps_tokens(command, 'shell')
     eq_glued, raw_words = getattr(raw_tokens, 'eq_glued', {}), getattr(raw_tokens, 'raw_words', {})
@@ -416,12 +361,16 @@ def _scan_git_tokens(command, ps, depth=0):
     def add(cand):
         nonlocal best
         best = _merge(best, cand)
-    sub_scan = lambda text: _scan_git_tokens(text, ps, depth + 1) if text else None
+    sub_scan = lambda text: _scan_git_tokens(text, ps, depth + 1, pm_out) if text else None
     while stmt_start < n:
         stmt_end = stmt_start
         while stmt_end < n:
             if tokens[stmt_end][0] == 'symbol' and tokens[stmt_end][1] in _STMT_SEPS:
                 if tokens[stmt_end][1] == '{' and stmt_end + 1 < n and tokens[stmt_end + 1] == ('symbol', '}'):
+                    stmt_end += 2
+                    continue
+                if (tokens[stmt_end][1] == '&' and stmt_end > stmt_start
+                        and tokens[stmt_end - 1][0] == 'word' and tokens[stmt_end - 1][1].endswith(('>', '<'))):
                     stmt_end += 2
                     continue
                 break
@@ -443,6 +392,11 @@ def _scan_git_tokens(command, ps, depth=0):
                 add(sub_scan(tokens[cur + 1][1]))
                 cur += 2
                 continue
+            if at_cmd and kind == 'word' and val and (
+                    val[0] in '<>' or (len(val) >= 2 and val[0].isdigit() and val[1] in '<>')):
+                fd_dup = val.endswith(('>', '<')) and cur + 1 < stmt_end and tokens[cur + 1] == ('symbol', '&')
+                cur += 3 if fd_dup else (2 if val in ('<', '>', '>>', '2>', '1>', '&>') else 1)
+                continue
             if (allow_env and kind == 'word' and cur + 1 < stmt_end and tokens[cur + 1] == ('symbol', '=')
                     and eq_glued.get(cur + 1, (False, False))[0] and _ENV_NAME_RE.match(val)):
                 kl, (word, cur) = raw_words.get(cur, val), _read_glued(tokens, cur, stmt_end, eq_glued)
@@ -451,6 +405,14 @@ def _scan_git_tokens(command, ps, depth=0):
                     exported_env[kl] = rhs
                     add(_check_env_keys((kl,), exported_env))
                 continue
+            if not at_cmd:
+                cur += 1
+                continue
+            if (kind == 'word' and len(val) >= 3 and val[1:3] == ':/'
+                    and not val.lower().endswith(('.exe', '.cmd', '.bat'))):
+                while cur + 1 < stmt_end and tokens[cur + 1][0] == 'word' and '/' in tokens[cur + 1][1]:
+                    cur += 1
+                    val = tokens[cur][1]
             name = val.lower().replace('`', '').rsplit('/', 1)[-1] if kind in ('word', 'string', 'double') else ''
             if kind in ('word', 'double') and val.startswith('$'):
                 rv = raw_words.get(cur, val)
@@ -504,16 +466,54 @@ def _scan_git_tokens(command, ps, depth=0):
                 if dash and dash + 1 < stmt_end:
                     add(_check_git_argv(tokens, dash + 1, stmt_end, eq_glued, 'clone'))
                 break
+            if name in ('find', 'find.exe'):
+                for sub in _find_exec_subs(tokens, cur + 1, stmt_end, eq_glued):
+                    add(sub_scan(sub))
+                break
+            if pm_out is not None:
+                seg = ha.extract_pm_segment(name, tokens, cur, stmt_end, eq_glued, _read_glued)
+                if seg:
+                    pm_out.append(seg)
             if not checked_emb and kind == 'word':
                 checked_emb = True
                 for sub, _ in ps._ps_embedded_programs(tokens, cur, stmt_end):
                     add(sub_scan(sub))
             cur += 1
-        if best and best[0] == 'deny':
+        if best and best[0] == 'deny' and pm_out is None:
             return best
         shell_vars.update(local_assigns) if (cur >= stmt_end and local_assigns) else None
         stmt_start = stmt_end + 1
     return best
+def _find_exec_subs(tokens, start, stop, eq_glued):
+    out, i = [], start
+    while i < stop:
+        w, i = _read_glued(tokens, i, stop, eq_glued)
+        if w in ('-exec', '-execdir', '-ok', '-okdir'):
+            parts = []
+            while i < stop:
+                aw, i = _read_glued(tokens, i, stop, eq_glued)
+                if aw in (';', '+'):
+                    break
+                parts.append(shlex.quote(aw) if any(c.isspace() for c in aw) else aw)
+            if parts:
+                out.append(' '.join(parts))
+    return out
 def detect_git_exec_config(command, ps=None):
     import pre_scan as _ps
     return _scan_git_tokens(command, ps or _ps, depth=0)
+def collect_install_matches(executable, install_patterns, ps):
+    pm_segs, out = [], []
+    _scan_git_tokens(executable, ps, depth=0, pm_out=pm_segs)
+    for seg in pm_segs:
+        hit = next(((pt, m) for pat, pt in install_patterns for m in (pat.search(seg),) if m), None)
+        if hit:
+            out.append(hit)
+    return out
+def detect_command(executable, install_patterns, ps):
+    git_hit = detect_git_exec_config(executable, ps)
+    if git_hit and git_hit[0] == 'deny':
+        return 'git_exec_config', git_hit[1]
+    inst = collect_install_matches(executable, install_patterns, ps)
+    if inst:
+        return inst[0]
+    return ('git_exec_config_ask', git_hit[1]) if git_hit else (None, None)

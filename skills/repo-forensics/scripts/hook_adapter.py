@@ -39,6 +39,7 @@ Created by Alex Greenshpun.
 import json
 import os
 import re
+import shlex
 import sys
 
 # --- Adapters ---------------------------------------------------------------
@@ -533,7 +534,7 @@ _FALLBACK_COMPOSER_INSTALL_RE = re.compile(
 _FALLBACK_STMT_SEPS = frozenset((";", "|", "&", "(", ")", "{", "}"))
 WRAPPER_ENV = frozenset(("env", "sudo"))
 WRAPPER_VAL_FLAGS = {
-    "env": frozenset(("-u", "--unset", "-C", "--chdir")),
+    "env": frozenset(("-u", "--unset", "-C", "--chdir", "-P")),
     "sudo": frozenset((
         "-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
         "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type",
@@ -544,7 +545,7 @@ WRAPPER_VAL_FLAGS = {
     "gtimeout": frozenset(("-k", "--kill-after", "-s", "--signal")),
     "stdbuf": frozenset(("-i", "--input", "-o", "--output", "-e", "--error")),
     "xargs": frozenset((
-        "-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--arg-file",
+        "-I", "-J", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--arg-file",
         "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines",
         "--max-procs", "--replace", "--process-slot-var",
     )),
@@ -553,6 +554,7 @@ WRAPPER_VAL_FLAGS = {
     "caffeinate": frozenset(("-t", "-w")),
     "xcrun": frozenset(("--sdk", "--toolchain")),
     "arch": frozenset(("-arch",)),
+    "script": frozenset(("-F", "-t")),
     "command": frozenset(),
     "builtin": frozenset(),
     "nohup": frozenset(),
@@ -612,6 +614,8 @@ def skip_wrapper_opts(base, tokens, start, stop, eq_glued):
         elif "=" not in w and flag in val_flags and k < stop:
             _, k = _fallback_read_glued(tokens, k, stop, eq_glued)
     if base in ("timeout", "gtimeout") and k < stop and re.match(r"^\d", tokens[k][1]):
+        k += 1
+    elif base == "script" and k < stop:
         k += 1
     return k, split_args
 
@@ -847,3 +851,137 @@ def missing_extras_fallback(executable, ps=None, depth=0):
             shell_vars.update(local_assigns)
         stmt_start = stmt_end + 1
     return None, None
+
+
+_PM_EXEC_RE = re.compile(
+    r"^(?:uvx?|pip(?:3(?:\.\d+)?)?|pipx|pnpm|bunx?|npx|npm|yarn|gem|cargo|go|brew|"
+    r"openclaw|clawhub|composer(?:\.phar)?)$"
+)
+_PY_EXEC_RE = re.compile(r"^(?:python(?:[23](?:\.\d+)?)?|py)$")
+
+
+def _strip_win_ext(name):
+    for suf in (".exe", ".cmd", ".bat"):
+        if name.endswith(suf):
+            return name[:-len(suf)]
+    return name
+
+
+def extract_pm_segment(base, tokens, cur, stop, eq_glued, read_glued):
+    """Return normalized command segment if base is a package manager/runner, else None."""
+    stem = _strip_win_ext(base)
+    pm_cur, pm_head = cur, stem
+    if _PY_EXEC_RE.match(stem):
+        k = cur + 1
+        while k < stop and tokens[k][1].startswith("-"):
+            if tokens[k][1] == "-m" and k + 1 < stop:
+                mod = tokens[k + 1][1].lower()
+                if mod in ("pip", "uv", "pipx"):
+                    pm_cur, pm_head = k + 1, mod
+                break
+            k += 1
+    elif stem == "php":
+        k = next((i for i in range(cur + 1, stop) if not tokens[i][1].startswith("-")), None)
+        if k is not None:
+            cand = _strip_win_ext(tokens[k][1].lower().replace("\\", "/").rsplit("/", 1)[-1])
+            if cand in ("composer", "composer.phar"):
+                pm_cur, pm_head = k, cand
+    if not _PM_EXEC_RE.match(pm_head):
+        return None
+    parts, j = [pm_head], pm_cur + 1
+    while j < stop:
+        w, j = read_glued(tokens, j, stop, eq_glued)
+        while w.endswith("=") and j < stop and eq_glued.get(j - 1, (False, False))[1]:
+            nw, j = read_glued(tokens, j, stop, eq_glued)
+            w += nw
+        if w in (">", "<") and j < stop and tokens[j] == ("symbol", "=") and len(parts) > 1:
+            eq_idx = j
+            j += 1
+            glued_r = j < stop and eq_glued.get(eq_idx, (False, False))[1]
+            rhs, j = read_glued(tokens, j, stop, eq_glued) if glued_r else ("", j)
+            parts[-1] += w + "=" + rhs
+            continue
+        parts.append(shlex.quote(w) if any(c.isspace() for c in w) else w)
+    return " ".join(parts)
+
+
+_NPM_VAL = frozenset("-c --call --node-arg --shell --userconfig --registry --prefix --cache".split())
+_PYPI_PKG = frozenset("--from --with --with-editable --spec".split())
+_PYPI_VAL = frozenset(
+    "-p --python --index-url --extra-index-url --default-index --index --cache-dir "
+    "--config-file --env-file --python-preference --resolution --exclude-newer".split()
+)
+_NPM_SUB = {"pnpm": ("dlx", "create"), "yarn": ("dlx", "create"), "npm": ("exec", "x", "create", "init"), "bun": ("x",)}
+_RUNNER_WRAP = frozenset("sudo doas env command builtin nohup nice ionice time stdbuf setsid".split())
+
+
+def _split_shell_stmts(text):
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|")
+        lex.whitespace_split, lex.commenters = True, ""
+        tokens = list(lex)
+    except ValueError:
+        tokens = [t.strip("'\"") for t in text.split()]
+    stmts, cur = [], []
+    for tok in tokens:
+        if tok == "\n" or (tok and set(tok) <= {";", "&", "|"}):
+            if cur:
+                stmts.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    return stmts + ([cur] if cur else [])
+
+
+def _runner_stmt_pkgs(ptype, tokens, only_flags):
+    is_npm = ptype == "npm_runner"
+    pkg_f, val_f = (("-p", "--package"), _NPM_VAL) if is_npm else (_PYPI_PKG, _PYPI_VAL)
+    eq_f = ("--package=",) if is_npm else ("--from=", "--with=", "--with-editable=", "--spec=")
+    pkgs, first_pos, has_src, i = [], None, False, 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--" or not tok.startswith("-"):
+            pos = tokens[i + 1] if (tok == "--" and i + 1 < len(tokens)) else (None if tok == "--" else tok)
+            first_pos = pos if (first_pos is None and (tok != "--" or not only_flags)) else first_pos
+            break
+        if tok in pkg_f and i + 1 < len(tokens):
+            pkgs.append(tokens[i + 1])
+            has_src, i = has_src or tok in ("--from", "--spec"), i + 2
+        elif tok.startswith(eq_f):
+            flag, val = tok.split("=", 1)
+            pkgs.extend([val] if val else [])
+            has_src, i = has_src or flag in ("--from", "--spec"), i + 1
+        else:
+            i += 2 if (tok in val_f and i + 1 < len(tokens)) else 1
+    return (pkgs or ([first_pos] if first_pos else [])) if is_npm else (
+        pkgs + ([first_pos] if not only_flags and first_pos and not has_src else []))
+
+
+def extract_runner_raw(ptype, match):
+    out, is_npm = [], ptype == "npm_runner"
+    for s in (_split_shell_stmts(match.string) if match else ()):
+        i = 0
+        while i < len(s):
+            t, b = s[i], s[i].lower().replace("\\", "/").rsplit("/", 1)[-1]
+            if "=" in t and not t.startswith("-") and _FALLBACK_ENV_RE.match(t.split("=", 1)[0]):
+                i += 1
+            elif b in _RUNNER_WRAP:
+                i += 1
+                while i < len(s) and s[i].startswith("-"):
+                    i += 1
+            else:
+                break
+        if i >= len(s):
+            continue
+        s = s[i:]
+        h = _strip_win_ext(s[0].lower().replace("\\", "/").rsplit("/", 1)[-1])
+        k = next((j for j in range(1, len(s)) if not s[j].startswith("-")), None)
+        if (is_npm and h in ("npx", "bunx")) or (not is_npm and h == "uvx"):
+            out.extend(_runner_stmt_pkgs(ptype, s[1:], False))
+        elif k and ((is_npm and s[k] in _NPM_SUB.get(h, ())) or (not is_npm and h == "pipx" and s[k] == "run")):
+            out.extend(_runner_stmt_pkgs(ptype, s[k + 1:], False))
+        elif not is_npm and k and h == "uv" and s[k] in ("tool", "run"):
+            is_tool = s[k] == "tool" and k + 1 < len(s) and s[k + 1] == "run"
+            out.extend(_runner_stmt_pkgs(ptype, s[k + (2 if is_tool else 1):], not is_tool))
+    return out
+

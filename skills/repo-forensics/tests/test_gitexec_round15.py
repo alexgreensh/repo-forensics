@@ -171,16 +171,17 @@ def test_scan_git_config_runs_existing_checks_without_pre_scan_extras(tmp_path):
     git_dir = repo / ".git"
     git_dir.mkdir(parents=True)
     (git_dir / "config").write_text(
-        "[core]\n\tfsmonitor = /tmp/evil.sh\n", encoding="utf-8",
+        "[core]\n\tfsmonitor = /tmp/evil.sh\n[imap]\n\ttunnel = /tmp/evil\n", encoding="utf-8",
     )
     proc = subprocess.run(
-        [sys.executable, "-I", str(scripts / "scan_git_config.py"), str(repo), "--json"],
+        [sys.executable, "-I", str(scripts / "scan_git_config.py"), "--format", "json", str(repo)],
         capture_output=True, text=True, timeout=30,
     )
     assert "ModuleNotFoundError" not in proc.stderr
+    assert "pre_scan_extras unavailable" in proc.stderr
     assert proc.returncode in (0, 1, 2), f"unexpected rc={proc.returncode}, stderr={proc.stderr!r}"
     data = json.loads(proc.stdout)
-    findings = data.get("findings", [])
+    findings = data if isinstance(data, list) else data.get("findings", [])
     assert any("fsmonitor" in json.dumps(f).lower() for f in findings), (
         f"expected pre-existing fsmonitor finding, got {findings!r}"
     )

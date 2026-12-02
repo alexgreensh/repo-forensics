@@ -2452,12 +2452,9 @@ def _detect_install_command(command):
             return 'pipe_to_shell', None
         if not pre_scan_extras:
             return hook_adapter.missing_extras_fallback(executable, sys.modules[__name__])
-        git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
+        return pre_scan_extras.detect_command(executable, INSTALL_PATTERNS, sys.modules[__name__])
     except _PsInspectionLimit as limit:
         return 'inspection_limit', str(limit)
-    if git_hit:
-        return ('git_exec_config' if git_hit[0] == 'deny' else 'git_exec_config_ask'), git_hit[1]
-    return next(((ptype, m) for pattern, ptype in INSTALL_PATTERNS for m in (pattern.search(executable),) if m), (None, None))
 
 
 def extract_package_names(pattern_type, match):
@@ -2929,58 +2926,41 @@ def _decide(command):
         return hook_adapter.DENY, '[repo-forensics] BLOCKED: ' + match + '; command could not be fully inspected.'
     if pattern_type == 'git_exec_config':
         return hook_adapter.DENY, match
-    if pattern_type == 'git_exec_config_ask':
-        return hook_adapter.ASK, match
     # Pipe-to-shell: instant block
     if pattern_type == 'pipe_to_shell':
         if has_pipe_to_shell(command) and not is_inert_quote_carrier(command):
             return hook_adapter.DENY, BLOCK_LEGACY_PIPE
         return hook_adapter.DENY, BLOCK_PIPE_TO_SHELL
-
-    if not pattern_type:
-        return hook_adapter.ALLOW, ""
-
-    # Extract package names and check IOC
-    package_names = extract_package_names(pattern_type, match)
-    if not package_names:
-        risk = detect_registry_risk(command)
-        return (hook_adapter.ASK, _registry_ask_reason(risk)) if risk else (hook_adapter.ALLOW, "")
-
-    # Load the IOC set ONCE and pass it to both checkers. The npm-family path
-    # runs both check_ioc_packages() and check_ioc_pinned_versions(); without
-    # sharing, get_iocs() (disk read + Ed25519 verify + set rebuild) ran twice.
-    shared_iocs = None
-    try:
-        import ioc_manager
-        shared_iocs = ioc_manager.get_iocs()
-    except Exception:
-        # Any failure loading IOCs must fail OPEN cleanly (the checkers re-load and
-        # also fail open). Catch broadly so an unexpected error never crashes the
-        # hook without emitting the approve JSON the PreToolUse contract requires.
+    if pre_scan_extras:
+        executable = _ps_without_python_programs(_ps_without_literal_heredocs(command))
+        matches = pre_scan_extras.collect_install_matches(executable, INSTALL_PATTERNS, sys.modules[__name__])
+        if not matches and pattern_type and pattern_type != 'git_exec_config_ask':
+            matches = [(pattern_type, match)]
         shared_iocs = None
-
-    blocked_packages = check_ioc_packages(package_names, iocs=shared_iocs)
-    if blocked_packages:
-        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_packages))
-
-    # Version-pinned npm-family tokens (`name@version`) never match the name
-    # sets above, so re-check them by base name and exact pinned version.
-    blocked_pinned = check_ioc_pinned_versions(pattern_type, package_names, iocs=shared_iocs)
-    if blocked_pinned:
-        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pinned))
-
-    # pip/uv strip version specifiers above, so pins like `litellm==1.107.0`
-    # are re-read from the raw arguments here.
-    blocked_pypi = check_pypi_pinned_versions(pattern_type, match, iocs=shared_iocs)
-    if blocked_pypi:
-        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pypi))
-
-    # No IOC match. A redirected package index is the one remaining signal
-    # worth a human's attention without stopping the agent.
-    risk = detect_registry_risk(command)
-    if risk:
-        return hook_adapter.ASK, _registry_ask_reason(risk)
-
+        if matches:
+            try:
+                import ioc_manager
+                shared_iocs = ioc_manager.get_iocs()
+            except Exception:
+                shared_iocs = None
+        for ptype, m in matches:
+            names = extract_package_names(ptype, m)
+            if not names:
+                continue
+            blocked = (check_ioc_packages(names, iocs=shared_iocs)
+                       or check_ioc_pinned_versions(ptype, names, iocs=shared_iocs)
+                       or check_pypi_pinned_versions(ptype, m, iocs=shared_iocs))
+            if blocked:
+                return hook_adapter.DENY, _block_packages_reason(', '.join(blocked))
+        if pattern_type == 'git_exec_config_ask':
+            return hook_adapter.ASK, match
+        if matches:
+            git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
+            if git_hit:
+                return (hook_adapter.DENY if git_hit[0] == 'deny' else hook_adapter.ASK), git_hit[1]
+            risk = detect_registry_risk(command)
+            if risk:
+                return hook_adapter.ASK, _registry_ask_reason(risk)
     return hook_adapter.ALLOW, ""
 
 

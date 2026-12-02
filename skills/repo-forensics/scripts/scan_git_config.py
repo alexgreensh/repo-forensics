@@ -103,7 +103,25 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
-import pre_scan_extras
+
+_EXTRAS_UNSET = object()
+_extras_mod = _EXTRAS_UNSET
+_extras_warned = False
+
+
+def _get_pre_scan_extras():
+    global _extras_mod, _extras_warned
+    if _extras_mod is _EXTRAS_UNSET:
+        try:
+            import pre_scan_extras as _mod
+            _extras_mod = _mod
+        except ImportError:
+            _extras_mod = None
+            if not _extras_warned:
+                _extras_warned = True
+                print("[repo-forensics] WARNING: pre_scan_extras unavailable; "
+                      "skipping extended git-config key checks", file=sys.stderr)
+    return _extras_mod
 
 SCANNER_NAME = "git_config"
 
@@ -489,9 +507,11 @@ def _classify_entry(section, sub, key, value, root, repo_root):
                 "verification for HTTP(S) git operations",
                 "medium" if root else "high")
     else:
-        verdict, reason = pre_scan_extras.classify_git_config_key(section, sub, key, value)
-        if verdict:
-            return {"reason": reason}
+        extras = _get_pre_scan_extras()
+        if extras is not None:
+            verdict, reason = extras.classify_git_config_key(section, sub, key, value)
+            if verdict:
+                return {"reason": reason}
     return None
 
 
