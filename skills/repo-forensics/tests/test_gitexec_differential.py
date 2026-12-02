@@ -367,7 +367,7 @@ _PM_GLOBAL_VAL_OPTS = {
         "ls",
         (
             "--_auth --access --also --audit-level --auth-type --before --browser --ca --cache "
-            "--cache-max --cache-min --cafile --call --cert --cidr --color --cpu --depth --diff "
+            "--cache-max --cache-min --cafile --call --cert --cidr --cpu --depth --diff "
             "--diff-dst-prefix --diff-src-prefix --diff-unified --editor --enjoy-by "
             "--expect-result-count --fetch-retries --fetch-retry-factor --fetch-retry-maxtimeout "
             "--fetch-retry-mintimeout --fetch-timeout --git --globalconfig --heading --https-proxy "
@@ -426,6 +426,68 @@ for _mgr, (_ro_act, _opts) in _PM_GLOBAL_VAL_OPTS.items():
         )
         DIFFERENTIAL_CASES.append(
             (f"r7_{_mgr}_{_tag}_{_ro_act}", f"{_mgr} {_opt} val {_ro_act}", ALLOW, ALLOW)
+        )
+
+# Every npm boolean global option and optional-value global option, each before
+# ls (allow in both modes) and before install lodash (deny without helper).
+_NPM_BOOL_GLOBAL_OPTS = (
+    "-h -H -? -v -s -q -d -dd -ddd -a -f -g -l -p -S -B -D -E -O -P -y -n "
+    "--all --allow-same-version --audit --bin-links --commit-hooks --desc --description "
+    "--dev --diff-ignore-all-space --diff-name-only --diff-no-prefix --diff-text --dry-run "
+    "--engine-strict --expect-results --force --foreground-scripts --format-package-lock "
+    "--fund --git-tag-version --global --global-style --help --if-present --ignore-scripts "
+    "--include-staged --include-workspace-root --init-private --install-links --iwr --json "
+    "--legacy-bundling --legacy-peer-deps --link --local --long --no --no-color --offline "
+    "--omit-lockfile-registry-resolved --optional --package-lock --package-lock-only "
+    "--parseable --peer --porcelain --prefer-dedupe --prefer-offline --prefer-online "
+    "--production --progress --provenance --quiet --read-only --readonly --rebuild-bundle "
+    "--save --save-bundle --save-dev --save-exact --save-optional --save-peer --save-prod "
+    "--shrinkwrap --sign-git-commit --sign-git-tag --silent --strict-peer-deps --strict-ssl "
+    "--timing --unicode --update-notifier --usage --verbose --version --versions "
+    "--workspaces --workspaces-update --ws --yes"
+).split()
+
+_NPM_OPTVAL_GLOBAL_OPTS = {
+    "--color": ("true", "false", "always"),
+}
+
+DIFFERENTIAL_CASES.extend([
+    ("r10_npm_versions", "npm --versions", ALLOW, ALLOW),
+    ("r10_npm_color_bare_ls", "npm --color ls", ALLOW, ALLOW),
+    ("r10_npm_color_bare_install", "npm --color install lodash", ALLOW, DENY),
+    ("r10_npm_color_always_ls", "npm --color always ls", ALLOW, ALLOW),
+    ("r10_npm_color_always_install", "npm --color always install lodash", ALLOW, DENY),
+    ("r10_npm_color_eq_false_ls", "npm --color=false ls", ALLOW, ALLOW),
+    ("r10_npm_color_eq_false_install", "npm --color=false install lodash", ALLOW, DENY),
+    ("r10_npm_package_lock_only_ls", "npm --package-lock-only ls", ALLOW, ALLOW),
+    ("r10_npm_package_lock_only_install", "npm --package-lock-only install lodash", ALLOW, DENY),
+    ("r10_npm_save_dev_ls", "npm --save-dev ls", ALLOW, ALLOW),
+    ("r10_npm_save_dev_install", "npm --save-dev install lodash", ALLOW, DENY),
+])
+
+for _opt in _NPM_BOOL_GLOBAL_OPTS:
+    _tag = _opt.lstrip("-").replace("-", "_").replace("?", "qmark")
+    DIFFERENTIAL_CASES.append(
+        (f"r10_npm_bool_{_tag}_ls", f"npm {_opt} ls", ALLOW, ALLOW)
+    )
+    DIFFERENTIAL_CASES.append(
+        (f"r10_npm_bool_{_tag}_install", f"npm {_opt} install lodash", ALLOW, DENY)
+    )
+
+for _opt, _legal_vals in _NPM_OPTVAL_GLOBAL_OPTS.items():
+    _tag = _opt.lstrip("-").replace("-", "_")
+    for _val in _legal_vals:
+        DIFFERENTIAL_CASES.append(
+            (f"r10_npm_optval_{_tag}_{_val}_ls", f"npm {_opt} {_val} ls", ALLOW, ALLOW)
+        )
+        DIFFERENTIAL_CASES.append(
+            (f"r10_npm_optval_{_tag}_{_val}_install", f"npm {_opt} {_val} install lodash", ALLOW, DENY)
+        )
+        DIFFERENTIAL_CASES.append(
+            (f"r10_npm_optval_{_tag}_eq_{_val}_ls", f"npm {_opt}={_val} ls", ALLOW, ALLOW)
+        )
+        DIFFERENTIAL_CASES.append(
+            (f"r10_npm_optval_{_tag}_eq_{_val}_install", f"npm {_opt}={_val} install lodash", ALLOW, DENY)
         )
 
 
@@ -492,6 +554,20 @@ def test_differential_missing_helper(monkeypatch, case_id, command, expected_ins
         ("npm --silent help install", "help", True),
         ("npm --silent install lodash", "install", True),
         ("npm --unknown-flag reports help", "", False),
+        ("npm --color ls", "ls", True),
+        ("npm --color install lodash", "install", True),
+        ("npm --color always ls", "ls", True),
+        ("npm --color always install lodash", "install", True),
+        ("npm --color true ls", "ls", True),
+        ("npm --color false ls", "ls", True),
+        ("npm --color=false ls", "ls", True),
+        ("npm --color=false install lodash", "install", True),
+        ("npm --color val ls", "val", True),
+        ("npm --versions", "", True),
+        ("npm --package-lock-only ls", "ls", True),
+        ("npm --package-lock-only install lodash", "install", True),
+        ("npm --save-dev ls", "ls", True),
+        ("npm --save-dev install lodash", "install", True),
     ],
 )
 def test_fallback_parsed_action_option_arity(command, expected_action, expected_ok):
@@ -500,3 +576,13 @@ def test_fallback_parsed_action_option_arity(command, expected_action, expected_
     pos, ok = hook_adapter._fallback_collect_pos("npm", tokens, 1, len(tokens), eq_glued)
     assert ok is expected_ok
     assert (pos[0] if pos else "") == expected_action
+
+
+@pytest.mark.parametrize("opt", _NPM_BOOL_GLOBAL_OPTS)
+def test_fallback_npm_bool_options_preserve_action(opt):
+    for cmd, expected in ((f"npm {opt} ls", "ls"), (f"npm {opt} install lodash", "install")):
+        tokens = pre_scan._ps_tokens(cmd, "shell")
+        eq_glued = getattr(tokens, "eq_glued", {})
+        pos, ok = hook_adapter._fallback_collect_pos("npm", tokens, 1, len(tokens), eq_glued)
+        assert ok is True, f"expected ok=True for {cmd!r}"
+        assert (pos[0] if pos else "") == expected, f"expected {expected!r} for {cmd!r}, got {pos!r}"
