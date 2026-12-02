@@ -639,21 +639,12 @@ def scan_unicode_smuggling(content, rel_path):
                 category="unicode-smuggling"
             ))
 
-        # Homoglyph detection
-        m = HOMOGLYPH_PATTERN.search(content)
-        if m:
-            ch = m.group(0)
-            line_no = content[:m.start()].count('\n') + 1
-            lines = content.split('\n')
-            line_content = lines[line_no - 1] if line_no <= len(lines) else ""
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="high",
-                title="Homoglyph Character in Code",
-                description=f"Cyrillic '{ch}' (looks like Latin '{HOMOGLYPHS[ch]}') found in code file",
-                file=rel_path, line=line_no,
-                snippet=line_content.strip()[:120],
-                category="unicode-smuggling"
-            ))
+        # Homoglyph detection handled below for all files (code, strings, comments, docs)
+
+    import _skill_threat_filters
+    findings.extend(_skill_threat_filters.scan_homoglyphs(
+        content, rel_path, HOMOGLYPHS, ext in UNICODE_CODE_EXTS, SCANNER_NAME
+    ))
 
     return findings
 
@@ -1933,7 +1924,9 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
         findings.extend(scan_rules(content, rel_path, EXFIL_RULES_LOW, "credential-exfiltration", "low"))
         findings.extend(scan_rules(content, rel_path, EXFIL_RULES_OTHER, "credential-exfiltration", "critical"))
         # Cat 5: Persistence
-        findings.extend(scan_rules(content, rel_path, PERSISTENCE_RULES, "persistence", "high"))
+        import _skill_threat_filters
+        findings.extend(_skill_threat_filters.adjust_st_pe_005(
+            scan_rules(content, rel_path, PERSISTENCE_RULES, "persistence", "high"), content))
         # Cat 6: Scope escalation
         scope = scan_rules(content, rel_path, SCOPE_RULES, "scope-escalation", "high")
         if ext in code_exts and not is_agent_instruction_file:
@@ -1943,6 +1936,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
         stealth = scan_rules(content, rel_path, STEALTH_RULES, "stealth", "high")
         if ext in code_exts and not is_agent_instruction_file:
             stealth = _drop_plain_comment_suppression(stealth, content)
+            stealth = _skill_threat_filters.filter_st_st_001(stealth, content, ext, is_agent_instruction_file)
         stealth = _drop_bash_redirect_ampersand(stealth, content, ext)
         findings.extend(stealth)
 
@@ -1989,7 +1983,9 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
 
     # Cat 14: Sub-agent spawn detection (DeepMind Agent Traps, March 2026)
     if ext in text_exts or ext in code_exts:
-        findings.extend(scan_rules(content, rel_path, SUB_AGENT_SPAWN_RULES, "sub-agent-spawn", "high"))
+        import _skill_threat_filters
+        findings.extend(_skill_threat_filters.filter_st_sa_001(
+            scan_rules(content, rel_path, SUB_AGENT_SPAWN_RULES, "sub-agent-spawn", "high"), content))
 
     # Cat 15: Authority framing / social engineering (DeepMind Agent Traps, March 2026)
     if ext in text_exts:

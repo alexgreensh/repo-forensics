@@ -7,7 +7,7 @@
     {
       "id": "RD-DYN-001",
       "type": "regex",
-      "pattern": "importlib\\.import_module\\s*\\(\\s*[^\"\\']",
+      "pattern": "importlib\\.import_module\\s*\\(\\s*(?!\\)|(?:\"[^\"\\n]*\"|'[^'\\n]*')\\s*[,)])\\S",
       "title": "importlib.import_module() with variable argument",
       "severity": "high",
       "confidence": 0.7,
