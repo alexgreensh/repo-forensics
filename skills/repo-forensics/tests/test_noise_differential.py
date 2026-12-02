@@ -558,6 +558,27 @@ DIFFERENTIAL_TABLE = [
         {"README.md": "See ![plot](https://example.org/plots/\u03c1_air.png).\n"},
         origin="main",
     ),
+    _row("noise7_1_class_assign_before_read", {"formatter.py": (
+        "import importlib\nfrom preferences import format_name\nclass Formats:\n"
+        "    format_name = 'json'\n    renderer = importlib.import_module(format_name)\n"
+    )}, origin="main"),
+    _row("noise7_1_class_assign_after_read", {"formatter.py": (
+        "import importlib\nfrom preferences import format_name\nclass Formats:\n"
+        "    renderer = importlib.import_module(format_name)\n    format_name = 'json'\n"
+    )}, origin="main"),
+    _row("noise7_2_nested_global_with_decl", {"formatter.py": (
+        "import importlib\nfrom preferences import format_name\ndef outer():\n    format_name = 'json'\n"
+        "    def middle():\n        global format_name\n        def inner():\n"
+        "            return importlib.import_module(format_name)\n        return inner()\n    return middle()\n"
+    )}, origin="main"),
+    _row("noise7_2_nested_global_without_decl", {"formatter.py": (
+        "import importlib\nfrom preferences import format_name\ndef outer():\n    format_name = 'json'\n"
+        "    def middle():\n        def inner():\n"
+        "            return importlib.import_module(format_name)\n        return inner()\n    return middle()\n"
+    )}, origin="main"),
+    _row("noise7_3_public_helper_param", {"formatter.py": (
+        "import importlib\ndef render(format_name):\n    return importlib.import_module(format_name)\n"
+    )}, origin="main"),
 ]
 
 

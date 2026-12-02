@@ -373,6 +373,26 @@
       "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
       "runtime_dynamism": [["RD-DYN-001", "high"]]
     },
+    "noise7_1_class_assign_after_read": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise7_1_class_assign_before_read": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise7_2_nested_global_with_decl": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise7_2_nested_global_without_decl": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise7_3_public_helper_param": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
     "ordinary_bits_ok": {
       "entropy": [["Long Hex String", "high"]]
     },
