@@ -63,14 +63,26 @@ _STDIN_CAP = 1_048_576  # 1 MB, same bound pre_scan.py uses.
 # --------------------------------------------------------------------------- #
 # Plugin-root resolution
 # --------------------------------------------------------------------------- #
-def _plugin_root():
-    """Resolve plugin root from env, CLI arg (CLAUDE_PLUGIN_ROOT=...), or __file__."""
-    env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
-    if env_root:
-        return env_root
+def _installed_root():
+    """The CLAUDE_PLUGIN_ROOT=<root> argument the Cursor installer bakes in, or None."""
     for arg in sys.argv[1:]:
         if arg.startswith("CLAUDE_PLUGIN_ROOT=") and len(arg) > len("CLAUDE_PLUGIN_ROOT="):
             return arg.split("=", 1)[1]
+    return None
+
+
+def _plugin_root():
+    """Installed root argument first: an inherited env root never overrides it.
+
+    The env root and then __file__ serve only the bundle form, which passes no
+    argument.
+    """
+    installed = _installed_root()
+    if installed:
+        return installed
+    env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
+    if env_root:
+        return env_root
     here = os.path.dirname(os.path.abspath(__file__))
     return os.path.abspath(os.path.join(here, "..", "..", ".."))
 
@@ -383,7 +395,7 @@ def _resolve_python():
     return None
 
 
-def _run_gate(script_path, stdin_bytes):
+def _run_gate(script_path, stdin_bytes, plugin_root=None):
     """Run pre_scan.py --adapter cursor with the resolved interpreter, feeding it
     the original stdin. Returns (stdout_text, returncode). We DO NOT route
     through hooks/python-launcher.sh at runtime: we are already under a resolved
@@ -405,6 +417,8 @@ def _run_gate(script_path, stdin_bytes):
             tmp_home = "/var/empty" if os.name != "nt" else tempfile.gettempdir()
             _warn("[repo-forensics] Relative HOME ignored; mktemp failed, using fallback for pre-scan.")
     child_env = _safe_exec.sanitize_child_env(relative_home_dir=tmp_home)
+    if plugin_root:
+        child_env["CLAUDE_PLUGIN_ROOT"] = plugin_root  # the scanner uses the root we checked
     try:
         proc = subprocess.run(
             interp + ["-I", script_path, "--adapter", "cursor"],
@@ -435,6 +449,16 @@ def main():
     checksums = os.path.join(skill_dir, "checksums.json")
 
     _bootstrap_refresh(plugin_root)
+
+    # --- installed gate: its own root must hold both scanner and manifest -----
+    if _installed_root() is not None:
+        absent = [p for p in (script, manifest) if not os.path.isfile(p)]
+        if absent:
+            _warn("[repo-forensics] The installed gate cannot find %s." % absent[0])
+            _emit_verdict("deny",
+                          "[repo-forensics] The installed pre-execution gate is missing "
+                          "%s, so it cannot check this command. Reinstall repo-forensics "
+                          "or run cursor_install.py --uninstall." % absent[0])
 
     # --- (R8) missing scanner ------------------------------------------------
     if not os.path.isfile(script):
@@ -498,7 +522,7 @@ def main():
     except (OSError, ValueError):
         stdin_bytes = b""
 
-    out, rc = _run_gate(script, stdin_bytes)
+    out, rc = _run_gate(script, stdin_bytes, plugin_root)
 
     log_path = os.environ.get("REPO_FORENSICS_HOOK_LOG")
     if log_path:

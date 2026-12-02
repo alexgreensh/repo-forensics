@@ -566,21 +566,14 @@ def _run_hook_process(command, payload_input, env):
         if proc.returncode is None and (pgid == proc.pid or pgid is None):
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError as exc:
-                if not _proc_group.is_benign_zombie_eperm(proc, exc):
+            except OSError as exc:
+                # EPERM/ESRCH are harmless only once no group member is alive.
+                if not _proc_group.group_signal_failure_is_benign(proc, exc):
                     cleanup_errors.append(f"process group could not be killed: {exc}")
                     try:
                         proc.kill()
                     except OSError as kill_exc:
                         cleanup_errors.append(f"launcher could not be killed: {kill_exc}")
-            except OSError as exc:
-                cleanup_errors.append(f"process group could not be killed: {exc}")
-                try:
-                    proc.kill()
-                except OSError as kill_exc:
-                    cleanup_errors.append(f"launcher could not be killed: {kill_exc}")
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None and not pipe.closed:
                 try:

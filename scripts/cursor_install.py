@@ -70,6 +70,7 @@ MANIFEST_FILES = (
     # hook actually launches, so it belongs in the R8 tamper oracle: deleting it
     # while the manifest claims it must DENY, not silently degrade to approve.
     "skills/repo-forensics/scripts/cursor_pre_scan.py",
+    "skills/repo-forensics/scripts/cursor_hook.py",
     "skills/repo-forensics/scripts/pre_scan.py",
     "skills/repo-forensics/scripts/auto_scan.py",
     "skills/repo-forensics/scripts/session_scan.py",
@@ -105,6 +106,9 @@ def _cursor_config_path(scope="user"):
 # The cross-platform Python gate that replaces the bash-only
 # hooks/cursor/run_pre_scan.sh for the blocking event. Plugin-root-relative.
 CURSOR_GATE_REL = "skills/repo-forensics/scripts/cursor_pre_scan.py"
+# The non-blocking events run this Python entrypoint (port of the bash wrappers).
+CURSOR_HOOK_REL = "skills/repo-forensics/scripts/cursor_hook.py"
+CURSOR_HOOK_EVENTS = {"run_auto_scan.sh": "auto", "run_session_scan.sh": "session"}
 
 
 def _gate_interpreter():
@@ -114,23 +118,36 @@ def _gate_interpreter():
     return sys.executable
 
 
+def _quote_interpreter(path):
+    """Quote the interpreter for the shell Cursor runs the command in, always.
+
+    POSIX sh: double quotes with \\ " $ ` escaped, so (, ), ;, &, | and spaces are
+    inert. Windows PowerShell: the call operator with a single-quoted literal,
+    where only ' needs doubling and $ or ` are never expanded.
+    """
+    if os.name == "nt":
+        return "& '" + str(path).replace("'", "''") + "'"
+    return '"' + _dq(path) + '"'
+
+
 def _managed_hooks(root=None):
-    """The hook entries this installer owns, with the plugin root baked in."""
+    """The hook entries this installer owns, with the plugin root baked in.
+
+    Every event uses the same platform-neutral form: interpreter, -I, a Python
+    entrypoint, then the ownership marker and the authoritative plugin root as
+    arguments. No POSIX env assignment and no bash.
+    """
     raw_root = _repo_root() if root is None else Path(root)
     quoted = _dq(raw_root)
-    interp = _dq(_gate_interpreter())
+    exe = _quote_interpreter(_gate_interpreter())
     hooks = {}
     for event, script, timeout, blocking in HOOK_EVENTS:
         if blocking:
-            if " " in interp:
-                exe = f'& "{interp}"' if os.name == "nt" else f'"{interp}"'
-            else:
-                exe = interp
-            command = (f'{exe} -I "{quoted}/{CURSOR_GATE_REL}" '
-                       f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}"')
+            target = f'"{quoted}/{CURSOR_GATE_REL}"'
         else:
-            command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
-                       f'/bin/bash "{quoted}/hooks/cursor/{script}"')
+            target = f'"{quoted}/{CURSOR_HOOK_REL}" {CURSOR_HOOK_EVENTS[script]}'
+        command = (f'{exe} -I {target} '
+                   f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}"')
         entry = {"command": command, "timeout": timeout}
         if blocking:
             entry["failClosed"] = True

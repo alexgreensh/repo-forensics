@@ -10,13 +10,13 @@
     ],
     "afterShellExecution": [
       {
-        "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cursor/run_auto_scan.sh\"",
+        "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_hook.py\" auto",
         "timeout": 30
       }
     ],
     "sessionStart": [
       {
-        "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cursor/run_session_scan.sh\"",
+        "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_hook.py\" session",
         "timeout": 25
       }
     ]

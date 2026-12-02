@@ -550,9 +550,11 @@ def test_proc_group_sigkill_before_reap_and_never_after_reap():
     fake_proc2.returncode = None
     fake_proc2.wait.side_effect = lambda timeout=None: events.append(("wait", 434343))
     _proc_group._ACTIVE.clear()
-    _proc_group.register_child(434343, fake_proc2)
-    with mock.patch.object(os, "killpg", side_effect=_fake_killpg):
-        _proc_group.kill_registered_children(grace=0.0)
+    # A registered child is only signalled with a recorded, still-matching identity.
+    with mock.patch.object(_proc_group, "get_process_identity", return_value=("t0", 434343)):
+        _proc_group.register_child(434343, fake_proc2)
+        with mock.patch.object(os, "killpg", side_effect=_fake_killpg):
+            _proc_group.kill_registered_children(grace=0.0)
     k_idx = [i for i, e in enumerate(events) if e == ("killpg", 434343, signal.SIGKILL)]
     w_idx = [i for i, e in enumerate(events) if e[0] == "wait"]
     assert k_idx and w_idx and k_idx[0] < w_idx[0], "kill_registered_children reaped before SIGKILL: %r" % (events,)

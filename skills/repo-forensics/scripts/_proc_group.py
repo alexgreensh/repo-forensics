@@ -4,6 +4,7 @@ Used by session_scan.py, auto_scan.py, and scan_dast.py so child scanners and
 process groups do not survive parent timeouts, SIGTERM, or SIGINT. Python 3.8+,
 stdlib only, and safe on Windows (where os.getpgid/os.killpg do not exist).
 """
+import contextlib
 import errno
 import os
 import signal
@@ -24,6 +25,8 @@ _SHUTTING_DOWN = False
 _IN_SIGNAL_HANDLER = False
 _DEFERRED_EXIT_SIGNUM = None
 _LATE_STOPPED = 0
+# Identity marker for a Popen the caller holds but never registered.
+_CALLER_OWNED = object()
 
 # Lock and condition coordinating worker spawns/registration and shutdown.
 # _LOCK_OWNER tracks the holder so a signal interrupting the main thread while
@@ -97,23 +100,40 @@ def _darwin_bsdinfo(pid):
 
 
 def _darwin_group_has_live(pgid):
-    """Return True if macOS libproc reports any live (non-zombie) member in *pgid*."""
+    """True/False from macOS libproc for live members of *pgid*; None when unknown."""
     lib = _get_libsystem()
     if lib is None or not isinstance(pgid, int) or pgid <= 0:
         return None
     import ctypes
-    pids_buf = (ctypes.c_int32 * 256)()
+    slots = 1024
+    pids_buf = (ctypes.c_int32 * slots)()
     try:
-        nb = lib.proc_listpgrppids(
+        count = lib.proc_listpgrppids(
             ctypes.c_uint32(pgid), pids_buf, ctypes.sizeof(pids_buf)
         )
     except (AttributeError, OSError):
         return None
-    if nb <= 0:
-        return False
-    for i in range(nb // 4):
-        info = _darwin_bsdinfo(int(pids_buf[i]))
-        if info is not None and info[0] != _SZOMB:
+    if count < 0 or count >= slots:
+        return None  # error or a possibly truncated list: not a proof of emptiness
+    # proc_listpgrppids returns a PID count here, not bytes. Scanning every slot
+    # (zero-filled past the end) stays correct if a release ever returns bytes.
+    for pid in pids_buf[:slots]:
+        if pid <= 0:
+            continue
+        info = _darwin_bsdinfo(int(pid))
+        if info is not None:
+            if info[0] != _SZOMB:
+                return True
+            continue
+        # libproc returns nothing for zombies. Anything else still present is
+        # unknown, which is never reported as "no live member".
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            continue
+        except OSError:
+            return True
+        if int(pid) != pgid:
             return True
     return False
 
@@ -125,9 +145,44 @@ def _acquire_lock():
 
 
 def _release_lock():
+    """Leave a registry critical section and service any shutdown it deferred."""
     global _LOCK_OWNER
     _LOCK_OWNER = None
     _LOCK.release()
+    _service_deferred_shutdown()
+
+
+def _service_deferred_shutdown():
+    # The handler only defers on the main thread, so only the main thread
+    # services it, and never while a main-thread launch is still registering.
+    signum = _DEFERRED_EXIT_SIGNUM
+    if (signum is None or _IN_SIGNAL_HANDLER or _MAIN_LAUNCHING > 0
+            or threading.current_thread() is not threading.main_thread()):
+        return
+    _finalize_termination(signum)
+
+
+@contextlib.contextmanager
+def _signal_guard(proc):
+    """Single owner for signalling *proc*: no reap can run between check and signal.
+
+    Popen's wait/poll take proc._waitpid_lock before waitpid(), so holding it
+    while we verify ownership and signal keeps the PID pinned. If another
+    thread is blocked in waitpid() we cannot take it and rely on identity alone.
+    """
+    waitpid_lock = getattr(proc, "_waitpid_lock", None)
+    with _SIGNAL_LOCK:
+        held = False
+        if waitpid_lock is not None:
+            try:
+                held = waitpid_lock.acquire(False)
+            except (AttributeError, TypeError, RuntimeError):
+                held = False
+        try:
+            yield
+        finally:
+            if held:
+                waitpid_lock.release()
 
 
 def get_process_group_id(proc):
@@ -311,13 +366,22 @@ def wait_leader_exited_no_reap(proc, timeout):
         time.sleep(min(0.02, remaining))
 
 
-def is_benign_zombie_eperm(proc, exc):
-    """True only for macOS/BSD EPERM when *proc*'s group has only the zombie leader."""
-    if getattr(exc, "errno", None) != errno.EPERM:
+def group_signal_failure_is_benign(proc, exc):
+    """True only when a failed group signal (EPERM/ESRCH) provably left nothing alive.
+
+    macOS answers EPERM for a group whose only member is the zombie leader. That
+    is harmless only after a positive check that no live member remains; an
+    unknown answer keeps the cleanup error.
+    """
+    code = getattr(exc, "errno", None)
+    if code not in (errno.EPERM, errno.ESRCH):
         return False
-    if not leader_exited_no_reap(proc):
+    if code == errno.EPERM and not leader_exited_no_reap(proc):
         return False
-    return not group_has_live_members(getattr(proc, "pid", None))
+    return group_has_live_members(getattr(proc, "pid", None)) is False
+
+
+is_benign_zombie_eperm = group_signal_failure_is_benign
 
 
 def _is_own_group(pgid, proc, my_pgrp, killpg):
@@ -336,11 +400,13 @@ def _verify_pid_ownership(proc, expected_identity):
     """Re-verify *proc* is unreaped and its recorded start time and pgid still match."""
     if proc is None or getattr(proc, "returncode", None) is not None:
         return False
-    if expected_identity is None:
+    if os.name != "posix" or expected_identity is _CALLER_OWNED:
+        # The caller's unreaped Popen pins the PID (a Windows handle does too);
+        # _signal_guard keeps Popen from reaping it while we signal.
         return True
-    exp_start, exp_pgid = expected_identity
-    if exp_start is None and exp_pgid is None:
-        return True
+    exp_start, exp_pgid = expected_identity or (None, None)
+    if exp_start is None:
+        return False  # identity unknown at record time: never ours to signal
     cur_start, cur_pgid = get_process_identity(proc.pid)
     # On macOS proc_pidinfo returns 0 for an unreaped zombie leader; POSIX
     # guarantees the PID cannot be reused while still unreaped, so allow
@@ -380,8 +446,12 @@ def _normalize_entry(item):
     if len(item) == 3:
         return item
     pgid, proc = item
-    pid = getattr(proc, "pid", None)
-    return (pgid, proc, _IDENTITIES.get(pid))
+    return (pgid, proc, _recorded_identity(proc))
+
+
+def _recorded_identity(proc):
+    """Identity recorded at registration, or _CALLER_OWNED for a never-registered Popen."""
+    return _IDENTITIES.get(getattr(proc, "pid", None), _CALLER_OWNED)
 
 
 def _teardown_entries(entries, grace, reap_budget):
@@ -405,7 +475,7 @@ def _teardown_entries(entries, grace, reap_budget):
         pgid, proc, identity = _normalize_entry(raw_item)
         if proc is None:
             continue
-        with _SIGNAL_LOCK:
+        with _signal_guard(proc):
             if not _verify_pid_ownership(proc, identity):
                 continue
             if _is_own_group(pgid, proc, my_pgrp, killpg):
@@ -427,7 +497,7 @@ def _teardown_entries(entries, grace, reap_budget):
     grace_deadline = time.monotonic() + max(0.0, grace)
     for pgid, proc, identity in own_groups:
         _wait_without_reap(proc, max(0.0, grace_deadline - time.monotonic()))
-        with _SIGNAL_LOCK:
+        with _signal_guard(proc):
             if (
                 sigkill is not None
                 and _is_own_group(pgid, proc, my_pgrp, killpg)
@@ -449,7 +519,7 @@ def _teardown_entries(entries, grace, reap_budget):
             if getattr(proc, "returncode", None) is None:
                 unexited_direct.append((proc, identity))
     for proc, identity in unexited_direct:
-        with _SIGNAL_LOCK:
+        with _signal_guard(proc):
             if not _verify_pid_ownership(proc, identity):
                 continue
             try:
@@ -471,14 +541,14 @@ def kill_process_group(pgid, proc, grace=1.0):
     """Terminate a POSIX process group (escalating to SIGKILL), or fall back to proc."""
     if proc is None:
         return
-    identity = _IDENTITIES.get(getattr(proc, "pid", None))
+    identity = _recorded_identity(proc)
     killpg = getattr(os, "killpg", None)
     getpgrp = getattr(os, "getpgrp", None)
     my_pgrp = getpgrp() if getpgrp is not None else None
     if _is_own_group(pgid, proc, my_pgrp, killpg):
         _teardown_entries([(pgid, proc, identity)], grace=grace, reap_budget=1.0)
         return
-    with _SIGNAL_LOCK:
+    with _signal_guard(proc):
         if _verify_pid_ownership(proc, identity):
             try:
                 proc.kill()
@@ -669,9 +739,7 @@ def launch_tracked_subprocess(popen_fn, start_new_session=True):
                 _IN_FLIGHT_WORKERS = max(0, _IN_FLIGHT_WORKERS - 1)
             _LAUNCH_COND.notify_all()
         finally:
-            _release_lock()
-        if on_main and _DEFERRED_EXIT_SIGNUM is not None and _MAIN_LAUNCHING == 0:
-            _finalize_termination(_DEFERRED_EXIT_SIGNUM)
+            _release_lock()  # services a shutdown deferred during this launch
 
 
 def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=True, env=None):

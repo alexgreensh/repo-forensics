@@ -497,7 +497,7 @@ def _shell_cleanup_harness(tmp_path, pre_cleanup, record_identity):
         + KILL_RECORDER
         + _extract_shell(["_rf_pid_meta", "_rf_pid_still_owned"])
         + cleanup_block + "\n"
-        + "/bin/sleep 30 &\n_p=$!\n"
+        + "/bin/sleep 30 >/dev/null 2>&1 </dev/null &\n_p=$!\n"
         + f'echo "$_p" > "{pid_file}"\n'
         + '_RF_JOB_PIDS=("$_p")\n' + record + pre_cleanup
         + '_RF_CLEANUP_SIGNAL="TERM"\ncleanup\n',

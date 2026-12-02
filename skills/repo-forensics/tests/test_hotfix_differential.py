@@ -85,6 +85,14 @@ def _run_pg(cmd, cwd, env, timeout=20, input_text=None):
             pass
 
 
+def _pid_helpers(src):
+    """_rf_pid_meta and _rf_pid_still_owned: the watchdog checks identity with them."""
+    return "".join(
+        re.search(r"^%s\(\)\s*\{.*?^\}" % name, src, re.M | re.S).group(0) + "\n"
+        for name in ("_rf_pid_meta", "_rf_pid_still_owned")
+    )
+
+
 def _first_exec_token(command, posix=True):
     tokens = shlex.split(command, posix=posix)
     for tok in tokens:
@@ -154,7 +162,7 @@ def _collect_hook_wires():
     import cursor_install
     for event, entries in cursor_install._managed_hooks().items():
         for idx, entry in enumerate(entries):
-            platform_mode = "current" if event == "beforeShellExecution" else "posix"
+            platform_mode = "current"  # every event now starts with the installer's interpreter
             rows.append((f"cursor-installer:{event}:{idx}", platform_mode, entry["command"]))
 
     return rows
@@ -442,6 +450,7 @@ def test_bash_watchdog_group_empty_immediately_after_success(tmp_path):
     helper_file = tmp_path / "watchdog_helper.sh"
     helper_file.write_text(
         "#!/bin/bash\n"
+        + _pid_helpers(src)
         + m.group(0)
         + "\n_rf_bash_timeout 3 /bin/sleep 0.1\n"
         "exit $?\n",
@@ -785,6 +794,7 @@ def test_r5_5_watchdog_does_not_signal_retired_timer_during_escalation(tmp_path)
         'sleep() {\n'
         '    /bin/sleep "$@"\n'
         '}\n'
+        + _pid_helpers(src)
         + m.group(0).replace(
             '_spid=$!',
             '_spid=$!; echo "$_spid" > "$TIMER_PID_FILE"',
@@ -832,6 +842,8 @@ def _make_stub_cursor_plugin_root(tmp_path):
         "sys.exit(0)\n",
         encoding="utf-8",
     )
+    # The installer always writes this; the installed gate denies without it.
+    (root / "install-manifest.json").write_text('{"files": []}', encoding="utf-8")
     return root
 
 

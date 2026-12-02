@@ -179,11 +179,11 @@ _rf_pid_meta() {
 }
 
 _rf_pid_still_owned() {
+    # 0 = owned, 1 = gone or now someone else, 2 = unknown (no recorded identity or lookup failed).
     local _p="$1" _g="${2:-}" _l="${3:-}"
     [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null || return 1
-    [ -z "$_g" ] && [ -z "$_l" ] && return 0
-    _rf_pid_meta "$_p" || return 1
-    [ "$_RF_META_PGID" = "$_g" ] && [ "$_RF_META_LSTART" = "$_l" ]
+    [ -n "$_g" ] && [ -n "$_l" ] && _rf_pid_meta "$_p" || return 2
+    [ "$_RF_META_PGID" = "$_g" ] && [ "$_RF_META_LSTART" = "$_l" ] || return 1
 }
 
 _RF_TARGET_RAW=""
@@ -318,58 +318,55 @@ exit($?&127?128+($?&127):$?>>8)
 _rf_bash_timeout() {
     local _secs="$1"
     shift
-    local _cmd_pid="" _killer_pid="" _rc=0 _timed_out=0 _flag=""
+    local _cmd_pid="" _killer_pid="" _rc=0 _timed_out=0 _flag="" _cg="" _cl=""
     local _mk="${_RF_MKTEMP_CMD:-/usr/bin/mktemp}" _rm="${_RF_RM_CMD:-/bin/rm}"
     local _slp="${_RF_SLEEP_CMD:-/bin/sleep}"
     _flag=$("$_mk" "${TMPDIR:-/tmp}/rf-to.XXXXXX" 2>/dev/null || true)
     [ -n "$_flag" ] && "$_rm" -f "$_flag" 2>/dev/null || true
+    _rf_bt_stop_cmd() {
+        # Identity is re-checked before each signal; an unknown or reused PID is left alone.
+        _rf_pid_still_owned "$_cmd_pid" "$_cg" "$_cl" || return 0
+        kill -TERM "$_cmd_pid" 2>/dev/null || true
+        "$_slp" "$1" 2>/dev/null || true
+        if _rf_pid_still_owned "$_cmd_pid" "$_cg" "$_cl"; then kill -KILL "$_cmd_pid" 2>/dev/null || true; fi
+    }
     _rf_bt_abort() {
         trap - TERM INT HUP
         if [ -n "$_killer_pid" ]; then
             kill -TERM "$_killer_pid" 2>/dev/null || true
             wait "$_killer_pid" 2>/dev/null || true
         fi
-        if [ -n "$_cmd_pid" ] && kill -0 "$_cmd_pid" 2>/dev/null; then
-            kill -TERM "$_cmd_pid" 2>/dev/null || true
-            "$_slp" 0.2 2>/dev/null || true
-            if kill -0 "$_cmd_pid" 2>/dev/null; then
-                kill -KILL "$_cmd_pid" 2>/dev/null || true
-            fi
-        fi
+        _rf_bt_stop_cmd 0.2
         [ -n "$_flag" ] && "$_rm" -f "$_flag" 2>/dev/null || true
         exit 143
     }
     trap _rf_bt_abort TERM INT HUP
     "$@" &
     _cmd_pid=$!
+    if _rf_pid_meta "$_cmd_pid" || _rf_pid_meta "$_cmd_pid"; then _cg="$_RF_META_PGID"; _cl="$_RF_META_LSTART"; fi
     if [ -x "$_slp" ]; then
         (
-            _spid="" _timer_active=0
+            _spid="" _sg="" _sl="" _timer_active=0 _tdone=0
             _wd_stop() {
                 trap - TERM
-                if [ "$_timer_active" -eq 1 ]; then
-                    local _tpid="${_spid:-$!}"
-                    [ -n "$_tpid" ] && kill -KILL "$_tpid" 2>/dev/null || true
-                    wait "$_tpid" 2>/dev/null || true
+                # A reaped timer no longer matches its recorded identity, so a trap landing
+                # between the timer wait and the flag clear cannot signal a reused PID.
+                if [ "$_timer_active" -eq 1 ] && _rf_pid_still_owned "$_spid" "$_sg" "$_sl"; then
+                    kill -KILL "$_spid" 2>/dev/null || true
+                    wait "$_spid" 2>/dev/null || true
                 fi
                 exit 0
             }
             trap _wd_stop TERM
-            _timer_active=1
             "$_slp" "$_secs" 2>/dev/null &
             _spid=$!
-            _tdone=0
-            wait "$_spid" 2>/dev/null && _tdone=1 || true
-            _timer_active=0
-            _spid=""
+            if _rf_pid_meta "$_spid"; then _sg="$_RF_META_PGID"; _sl="$_RF_META_LSTART"; fi
+            _timer_active=1
+            wait "$_spid" 2>/dev/null && _tdone=1; _timer_active=0
             [ "$_tdone" -eq 1 ] || exit 0
-            if kill -0 "$_cmd_pid" 2>/dev/null; then
+            if _rf_pid_still_owned "$_cmd_pid" "$_cg" "$_cl"; then
                 [ -n "$_flag" ] && : > "$_flag" 2>/dev/null || true
-                kill -TERM "$_cmd_pid" 2>/dev/null || true
-                "$_slp" 1 2>/dev/null || true
-                if kill -0 "$_cmd_pid" 2>/dev/null; then
-                    kill -KILL "$_cmd_pid" 2>/dev/null || true
-                fi
+                _rf_bt_stop_cmd 1
             fi
         ) </dev/null >/dev/null 2>&1 &
         _killer_pid=$!
@@ -600,16 +597,16 @@ _RF_JOB_PGIDS=()
 _RF_JOB_LSTARTS=()
 _RF_CLEANUP_SIGNAL=""
 _rf_prune_finished_jobs() {
+    # Drop jobs that are gone (wait cannot block on those); keep owned and unknown ones.
     local -a _still_p=() _still_g=() _still_l=()
-    local _idx=0 _cnt=${#_RF_JOB_PIDS[@]} _p _g _l
+    local _idx=0 _cnt=${#_RF_JOB_PIDS[@]} _p _g _l _st
     while [ "$_idx" -lt "$_cnt" ]; do
-        _p="${_RF_JOB_PIDS[$_idx]}"
-        _g="${_RF_JOB_PGIDS[$_idx]:-}"
-        _l="${_RF_JOB_LSTARTS[$_idx]:-}"
-        if _rf_pid_still_owned "$_p" "$_g" "$_l"; then
-            _still_p+=("$_p"); _still_g+=("$_g"); _still_l+=("$_l")
-        else
+        _p="${_RF_JOB_PIDS[$_idx]}"; _g="${_RF_JOB_PGIDS[$_idx]:-}"; _l="${_RF_JOB_LSTARTS[$_idx]:-}"
+        _st=0; _rf_pid_still_owned "$_p" "$_g" "$_l" || _st=$?
+        if [ "$_st" -eq 1 ]; then
             wait "$_p" 2>/dev/null || true
+        else
+            _still_p+=("$_p"); _still_g+=("$_g"); _still_l+=("$_l")
         fi
         _idx=$((_idx + 1))
     done
@@ -617,57 +614,50 @@ _rf_prune_finished_jobs() {
     _RF_JOB_PGIDS=(${_still_g[@]+"${_still_g[@]}"})
     _RF_JOB_LSTARTS=(${_still_l[@]+"${_still_l[@]}"})
 }
+# Signal (or, with 0, count) the owned jobs in cleanup's _own_* arrays; identity is re-checked
+# before every signal. Returns 0 while at least one owned job is still alive.
+_rf_signal_owned() {
+    local _k=0 _any=1
+    while [ "$_k" -lt "${#_own_p[@]}" ]; do
+        if _rf_pid_still_owned "${_own_p[$_k]}" "${_own_g[$_k]}" "${_own_l[$_k]}"; then
+            _any=0
+            [ "$1" = "0" ] || kill "-$1" "${_own_p[$_k]}" 2>/dev/null
+        fi
+        _k=$((_k + 1))
+    done
+    return "$_any"
+}
 # shellcheck disable=SC2329  # invoked indirectly via trap
 cleanup() {
     local _saved=$?
     trap - EXIT INT TERM HUP
     set +e
-    local _idx=0 _cnt _p _g _l _i=0 _stopped=0 _errf _sname _has_own=0
+    local _idx=0 _i=0 _stopped=0 _errf _sname _p
     local _slp="${_RF_SLEEP_CMD:-/bin/sleep}" _rm="${_RF_RM_CMD:-/bin/rm}" _cat="${_RF_CAT_CMD:-/bin/cat}"
-    local -a _live_pids=() _live_pgids=() _live_lstarts=() _still_live=()
-    declare -F _rf_pid_still_owned >/dev/null 2>&1 && _has_own=1
-    declare -F _rf_prune_finished_jobs >/dev/null 2>&1 && _rf_prune_finished_jobs
-    _cnt=${#_RF_JOB_PIDS[@]}
-    if [ "$_cnt" -gt 0 ]; then
-        while [ "$_idx" -lt "$_cnt" ]; do
-            _p="${_RF_JOB_PIDS[$_idx]}"; _g="${_RF_JOB_PGIDS[$_idx]:-}"; _l="${_RF_JOB_LSTARTS[$_idx]:-}"
-            if { [ "$_has_own" -eq 1 ] && _rf_pid_still_owned "$_p" "$_g" "$_l"; } || \
-               { [ "$_has_own" -eq 0 ] && kill -0 "$_p" 2>/dev/null; }; then
-                _live_pids+=("$_p"); _live_pgids+=("$_g"); _live_lstarts+=("$_l")
-            fi
-            _idx=$((_idx + 1))
-        done
-        _stopped=${#_live_pids[@]}
-        if [ "$_stopped" -gt 0 ]; then
-            kill -TERM "${_live_pids[@]}" 2>/dev/null
-            while [ "$_i" -lt 16 ]; do
-                _still_live=(); _idx=0
-                while [ "$_idx" -lt "${#_live_pids[@]}" ]; do
-                    _p="${_live_pids[$_idx]}"
-                    if { [ "$_has_own" -eq 1 ] && _rf_pid_still_owned "$_p" "${_live_pgids[$_idx]}" \
-                        "${_live_lstarts[$_idx]}"; } || { [ "$_has_own" -eq 0 ] && kill -0 "$_p" 2>/dev/null; }; then
-                        _still_live+=("$_p")
-                    fi
-                    _idx=$((_idx + 1))
-                done
-                [ ${#_still_live[@]} -eq 0 ] && break
-                "$_slp" 0.05 2>/dev/null || "$_slp" 1
-                _i=$((_i + 1))
-            done
-            _still_live=(); _idx=0
-            while [ "$_idx" -lt "${#_live_pids[@]}" ]; do
-                _p="${_live_pids[$_idx]}"
-                if { [ "$_has_own" -eq 1 ] && _rf_pid_still_owned "$_p" "${_live_pgids[$_idx]}" \
-                    "${_live_lstarts[$_idx]}"; } || { [ "$_has_own" -eq 0 ] && kill -0 "$_p" 2>/dev/null; }; then
-                    _still_live+=("$_p")
-                fi
-                _idx=$((_idx + 1))
-            done
-            [ ${#_still_live[@]} -gt 0 ] && kill -KILL "${_still_live[@]}" 2>/dev/null
+    local -a _own_p=() _own_g=() _own_l=()
+    _rf_prune_finished_jobs
+    # Only jobs with a matching recorded identity are ours; unknown ones are neither
+    # signalled nor waited on, so cancellation stays bounded.
+    while [ "$_idx" -lt "${#_RF_JOB_PIDS[@]}" ]; do
+        if _rf_pid_still_owned "${_RF_JOB_PIDS[$_idx]}" "${_RF_JOB_PGIDS[$_idx]:-}" "${_RF_JOB_LSTARTS[$_idx]:-}"; then
+            _own_p+=("${_RF_JOB_PIDS[$_idx]}"); _own_g+=("${_RF_JOB_PGIDS[$_idx]}")
+            _own_l+=("${_RF_JOB_LSTARTS[$_idx]}")
         fi
-        for _p in "${_RF_JOB_PIDS[@]}"; do wait "$_p" 2>/dev/null; done
-        _RF_JOB_PIDS=(); _RF_JOB_PGIDS=(); _RF_JOB_LSTARTS=()
+        _idx=$((_idx + 1))
+    done
+    _stopped=${#_own_p[@]}
+    if [ "$_stopped" -gt 0 ]; then
+        _rf_signal_owned TERM
+        while [ "$_i" -lt 16 ] && _rf_signal_owned 0; do
+            "$_slp" 0.05 2>/dev/null || "$_slp" 1
+            _i=$((_i + 1))
+        done
+        _rf_signal_owned KILL
+        _i=0
+        while [ "$_i" -lt 20 ] && _rf_signal_owned 0; do "$_slp" 0.05 2>/dev/null || break; _i=$((_i + 1)); done
+        for _p in "${_own_p[@]}"; do kill -0 "$_p" 2>/dev/null || wait "$_p" 2>/dev/null; done
     fi
+    _RF_JOB_PIDS=(); _RF_JOB_PGIDS=(); _RF_JOB_LSTARTS=()
     if [ -n "$_RF_CLEANUP_SIGNAL" ]; then
         echo "[repo-forensics] Scan interrupted by SIG${_RF_CLEANUP_SIGNAL}; stopped ${_stopped} active scanner(s)." >&2
         for _errf in "$TMPDIR"/*.err; do
@@ -736,13 +726,9 @@ _rf_launch_scanner() {
     ) &
     _jpid=$!
     _RF_JOB_PIDS+=("$_jpid")
-    if _rf_pid_meta "$_jpid"; then
-        _RF_JOB_PGIDS+=("$_RF_META_PGID")
-        _RF_JOB_LSTARTS+=("$_RF_META_LSTART")
-    else
-        _RF_JOB_PGIDS+=("")
-        _RF_JOB_LSTARTS+=("")
-    fi
+    # One retry; an identity still missing means "not owned": never signalled.
+    _rf_pid_meta "$_jpid" || _rf_pid_meta "$_jpid" || { _RF_META_PGID=""; _RF_META_LSTART=""; }
+    _RF_JOB_PGIDS+=("$_RF_META_PGID"); _RF_JOB_LSTARTS+=("$_RF_META_LSTART")
 }
 
 _rf_wait_all_jobs() {

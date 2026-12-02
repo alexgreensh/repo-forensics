@@ -27,6 +27,12 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 
+
+def _shell_fn(src, name):
+    """One run_forensics.sh function by name, for harnesses that run it directly."""
+    import re as _re
+    return _re.search(r"^%s\(\)\s*\{.*?^\}" % name, src, _re.M | _re.S).group(0) + "\n"
+
 def _lane_env(tmp_path, extra=None):
     base = tmp_path / ".lane"
     home = base / "home"
@@ -333,9 +339,10 @@ def test_dast_kills_hook_group_on_scanner_sigterm(tmp_path):
 def test_run_forensics_cleanup_signals_nothing_after_normal_wait(tmp_path):
     src = Path(RUN_FORENSICS).read_text(encoding="utf-8")
     # Extract cleanup() and _rf_wait_all_jobs() directly from run_forensics.sh
-    c_start = src.index("cleanup() {")
+    # cleanup() and its helpers, plus the identity helpers it relies on.
+    c_start = src.index("_rf_prune_finished_jobs() {")
     c_end = src.index("_rf_on_signal()", c_start)
-    cleanup_fn = src[c_start:c_end]
+    cleanup_fn = _shell_fn(src, "_rf_pid_meta") + _shell_fn(src, "_rf_pid_still_owned") + src[c_start:c_end]
     w_start = src.index("_rf_wait_all_jobs() {")
     w_end = src.index("# Reuse the timeout probe", w_start)
     wait_fn = src[w_start:w_end]
@@ -372,9 +379,10 @@ def test_run_forensics_cleanup_signals_nothing_after_normal_wait(tmp_path):
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell runner")
 def test_run_forensics_cleanup_cancellation_signals_only_live_workers(tmp_path):
     src = Path(RUN_FORENSICS).read_text(encoding="utf-8")
-    c_start = src.index("cleanup() {")
+    # cleanup() and its helpers, plus the identity helpers it relies on.
+    c_start = src.index("_rf_prune_finished_jobs() {")
     c_end = src.index("_rf_on_signal()", c_start)
-    cleanup_fn = src[c_start:c_end]
+    cleanup_fn = _shell_fn(src, "_rf_pid_meta") + _shell_fn(src, "_rf_pid_still_owned") + src[c_start:c_end]
 
     kill_log = tmp_path / "kill_cancel.log"
     harness = tmp_path / "test_cancel.sh"
@@ -392,8 +400,11 @@ def test_run_forensics_cleanup_cancellation_signals_only_live_workers(tmp_path):
         + cleanup_fn + "\n"
         + "true & DEAD_PID=$!\n"
         + "wait $DEAD_PID\n"
-        + "sleep 30 & LIVE_PID=$!\n"
+        + "sleep 30 >/dev/null 2>&1 & LIVE_PID=$!\n"
         + "_RF_JOB_PIDS=($DEAD_PID $LIVE_PID)\n"
+        # Production records identity at launch; a job without one is never signalled.
+        + '_RF_JOB_PGIDS=(""); _RF_JOB_LSTARTS=("")\n'
+        + '_rf_pid_meta "$LIVE_PID"; _RF_JOB_PGIDS+=("$_RF_META_PGID"); _RF_JOB_LSTARTS+=("$_RF_META_LSTART")\n'
         + 'echo "DEAD=$DEAD_PID LIVE=$LIVE_PID"\n'
         + "cleanup\n",
         encoding="utf-8",
@@ -593,7 +604,7 @@ def test_run_forensics_pure_bash_watchdog_enforces_deadline(tmp_path):
     src = Path(RUN_FORENSICS).read_text(encoding="utf-8")
     b_start = src.index("_rf_bash_timeout() {")
     b_end = src.index("_rf_bounded() {", b_start)
-    watchdog_fn = src[b_start:b_end]
+    watchdog_fn = _shell_fn(src, "_rf_pid_meta") + _shell_fn(src, "_rf_pid_still_owned") + src[b_start:b_end]
 
     harness = tmp_path / "test_watchdog.sh"
     harness.write_text(

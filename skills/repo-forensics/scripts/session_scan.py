@@ -803,19 +803,13 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
     pgid = None
     stdout = ""
     try:
-        proc = subprocess.Popen(
+        # Tracked launch: a shutdown between Popen and registration still kills it.
+        proc, pgid = _proc_group.launch_tracked_subprocess(lambda: subprocess.Popen(
             [bash, RUN_FORENSICS_SCRIPT, dirpath, "--format", "json"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=SCRIPTS_DIR,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", cwd=SCRIPTS_DIR,
             start_new_session=True,
-        )
-        pgid = _get_process_group_id(proc)
-        _proc_group.register_child(pgid, proc)
+        ))
         stdout, _ = proc.communicate(timeout=effective_timeout)
     except subprocess.TimeoutExpired:
         _kill_process_group(pgid, proc)
