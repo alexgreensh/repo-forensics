@@ -94,6 +94,18 @@ _INTERP_BASE_RE = re.compile(
     r"perl|ruby|php|lua|osascript|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|\$\{?shell\}?)$",
     re.I,
 )
+_INLINE_INTERP_RE = re.compile(r"^(?:python[0-9.]*|node|ruby|perl)$", re.I)
+_INLINE_LOADER_RE = re.compile(
+    r"(?:\b(?:exec|eval|compile|require|load)\s*\("
+    r"|\b(?:runpy|importlib)\b"
+    r"|(?:^|[;\s])(?:require|load|do)\s+[\"'])"
+)
+_INLINE_DYN_IMPORT_RE = re.compile(r"\b__import__\s*\(\s*([^)]*)\)")
+_INLINE_OPEN_READ_RE = re.compile(r"\bopen\s*\([^)]*\)\s*\.\s*read\s*\(")
+_INLINE_PRINT_ONLY_RE = re.compile(r"^\s*(?:print|console\.log|puts)\s*\([^;]*\)\s*$")
+_DANGEROUS_IMPORT_MODS = {
+    "os", "subprocess", "runpy", "importlib", "pty", "ctypes", "builtins", "shutil", "posix", "nt",
+}
 _DECODE_RUN_RE = re.compile(
     r"(?i)(?:\b(?:base64\s+(?:-d|--decode)|openssl\s+enc\s+-d)\b[^;\n]*\|&?\s*" + _WRAPPER_S + _INTERP_S + r"\b"
     r"|\b(?:eval|exec)\s*\([^)]*\b(?:base64|atob|fromCharCode)\b|\bpowershell(?:\.exe)?\b[^\n]*-(?:enc|encodedcommand)\b)"
@@ -201,8 +213,71 @@ def _matches_dl_path(tok, path):
     return not path.startswith(("/", "./", "../", "$")) and t == "./" + path
 
 
+def _split_cmd_segs(s):
+    """Split shell command text on unquoted &&, ||, ;, or newline (preserving pipes)."""
+    segs, buf, q, i, n = [], [], "", 0, len(s)
+    while i < n:
+        ch = s[i]
+        if q:
+            buf.append(ch)
+            if ch == "\\" and q == '"' and i + 1 < n:
+                buf.append(s[i + 1])
+                i += 2
+                continue
+            if ch == q:
+                q = ""
+            i += 1
+        elif ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(s[i + 1])
+            i += 2
+        elif ch in ("'", '"'):
+            q = ch
+            buf.append(ch)
+            i += 1
+        elif ch in ";\n":
+            segs.append("".join(buf))
+            buf = []
+            i += 1
+        elif i + 1 < n and s[i:i + 2] in ("&&", "||"):
+            segs.append("".join(buf))
+            buf = []
+            i += 2
+        else:
+            buf.append(ch)
+            i += 1
+    if buf:
+        segs.append("".join(buf))
+    return segs
+
+
+def _inline_code_execs_path(base, arg, code, path):
+    """Amended Rule C: inline interpreter program mentions path and loads/executes code."""
+    if not _INLINE_INTERP_RE.match(base) or path not in code:
+        return False
+    if base.startswith("python") and not arg.endswith("c"):
+        return False
+    if not base.startswith("python") and not arg.endswith("e"):
+        return False
+    if _INLINE_LOADER_RE.search(code):
+        return True
+    if re.search(r"(?:^|[;&|(\s'\"])(?:source|\.)\s+[\"']?" + re.escape(path), code):
+        return True
+    stem = os.path.splitext(os.path.basename(path))[0]
+    for m in _INLINE_DYN_IMPORT_RE.finditer(code):
+        inner = m.group(1).strip()
+        if not (len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"')):
+            return True
+        mod = inner[1:-1].split(".", 1)[0]
+        if mod in _DANGEROUS_IMPORT_MODS or (stem and mod == stem):
+            return True
+    if _INLINE_OPEN_READ_RE.search(code) and not _INLINE_PRINT_ONLY_RE.match(code):
+        return True
+    return False
+
+
 def _tokens_exec_dl_path(toks, path, depth=0):
-    """Rule C: True only when path is executed in program position, never inside string literals."""
+    """Rule C: True when path is executed in program position or loaded by inline interpreter code."""
     if depth > 2:
         return False
     i = 0
@@ -250,7 +325,7 @@ def _tokens_exec_dl_path(toks, path, depth=0):
                             sub_toks = sub_s.split()
                         if _tokens_exec_dl_path(sub_toks, path, depth + 1):
                             return True
-                return False
+                return _inline_code_execs_path(base, arg, rest[j + 1], path)
             if arg in ("-W", "-X", "-Q") and j + 1 < len(rest):
                 j += 2
                 continue
@@ -289,7 +364,7 @@ def _is_critical_cmd(cmd):
     if not cmd: return False
     s = cmd[:parsers.MAX_LINE_LEN]
     if _REVSHELL_RE.search(s) or (_DECODE_TOK_RE.search(s) and _DECODE_RUN_RE.search(s)): return True
-    segs, dl_paths, dl_vars = re.split(r"(?:&&|\|\||[;\n])", s), set(), set()
+    segs, dl_paths, dl_vars = _split_cmd_segs(s), set(), set()
     for seg in segs:
         if _SECRET_RE.search(seg) and _OUTBOUND_TOOL_RE.search(seg) and not _is_legit_api_auth(seg) and _seg_has_non_loopback(seg):
             return True
@@ -618,7 +693,7 @@ def scan_envrc(text, rel):
         if _is_critical_cmd(s) or _PIPE_SHELL_RE.search(s):
             add("critical", "direnv (.envrc): Dangerous Auto-Executing Command", ln, s, "envrc-critical"); continue
         hit_dl_exec = False
-        for seg in re.split(r"(?:&&|\|\||;)", s):
+        for seg in _split_cmd_segs(s):
             if _DL_TOK_RE.search(seg) and _seg_has_non_loopback(seg):
                 _record_dl_targets(seg, dl_paths, dl_vars)
             elif (dl_paths or dl_vars) and _seg_execs_dl(seg, dl_paths, dl_vars):
