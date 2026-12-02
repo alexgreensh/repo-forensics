@@ -549,8 +549,9 @@ def test_finding10_exports_linear_not_quadratic():
         best = None
         for _ in range(3):  # best of 3 damps shared-runner noise
             t0 = time.process_time()
-            ptype, msg = pre_scan.detect_install_command(cmd)
-            took = time.process_time() - t0
+            for _ in range(5):  # 5 calls per sample so the small input is well above timer resolution
+                ptype, msg = pre_scan.detect_install_command(cmd)
+            took = (time.process_time() - t0) / 5
             best = took if best is None else min(best, took)
         assert ptype is None, f"expected None, got {ptype} ({msg})"
         return best
@@ -559,7 +560,7 @@ def test_finding10_exports_linear_not_quadratic():
     # 4x the input: linear is ~4x the time, quadratic ~16x. A ratio holds on slow CI machines
     # where a fixed wall-clock budget does not.
     assert big < 1.0, f"4000 exports took {big:.3f}s CPU"
-    assert big <= max(small, 0.005) * 9, f"1000 exports {small:.4f}s, 4000 exports {big:.4f}s (quadratic)"
+    assert big <= small * 9, f"1000 exports {small:.4f}s, 4000 exports {big:.4f}s (quadratic)"
 
 
 def test_finding12_no_semicolon_squeezing_and_size_targets():
