@@ -13,6 +13,7 @@ class SuspiciousContext(set):
         super().__init__(iterable)
         self.tainted_params = {}   # func_key -> set of tainted param names
         self.call_enclosing = {}   # (lineno, col_offset) -> enclosing func_key
+        self.safe_bound_names = set()  # names bound to plain string literals/collections
 
 
 def is_plain_str_literal(node):
@@ -230,8 +231,10 @@ def collect_suspicious_names(tree):
         if not names or value is None:
             return
         if is_plain_str_literal(value):
+            ctx.safe_bound_names.update(names)
             return
         if allow_str_collection and _is_plain_str_collection(value):
+            ctx.safe_bound_names.update(names)
             return
         if isinstance(value, ast.Name):
             for name in names:
@@ -367,6 +370,15 @@ def collect_suspicious_names(tree):
                         tainted_set.add(dst)
                         q.append(dst)
 
+    # Propagate safe_bound_names through plain Name-to-Name assignments.
+    sq = deque(ctx.safe_bound_names)
+    while sq:
+        src = sq.popleft()
+        for dst in deps.get(src, ()):
+            if dst not in ctx and dst not in ctx.safe_bound_names:
+                ctx.safe_bound_names.add(dst)
+                sq.append(dst)
+
     return ctx
 
 
@@ -398,11 +410,17 @@ def is_relative_package_import(call_node, suspicious_names, extra_names=None):
 
 
 def import_module_severity(call_node, suspicious_names):
-    """Return 'high' only for a clean bare Name / relative package import; else 'critical'."""
+    """Return 'high' only for an explained clean Name or relative package import; else 'critical'."""
     extra = _extra_param_names(call_node, suspicious_names)
     if is_relative_package_import(call_node, suspicious_names, extra_names=extra):
         return "high"
     arg = import_module_arg(call_node)
-    if arg is not None and _is_safe_expr(arg, suspicious_names, extra_names=extra):
-        return "high"
-    return "critical"
+    if arg is None or not _is_safe_expr(arg, suspicious_names, extra_names=extra):
+        return "critical"
+    if isinstance(arg, ast.Name) and isinstance(suspicious_names, SuspiciousContext):
+        enclosing = suspicious_names.call_enclosing.get(
+            (call_node.lineno, call_node.col_offset)
+        )
+        if enclosing is None and arg.id not in suspicious_names.safe_bound_names:
+            return "critical"
+    return "high"

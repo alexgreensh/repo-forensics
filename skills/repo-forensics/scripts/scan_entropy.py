@@ -46,11 +46,19 @@ _JSON_CHECKSUM_PATH_KEY = re.compile(
 )
 
 
-def _scan_quotes_prefix(text, limit, open_triple=None):
-    """Return (quote, triple) state after scanning text[:limit]."""
-    triple = open_triple
-    quote = None
-    i = 0
+_HASH_COMMENT_EXTS = frozenset({'.py', '.sh', '.bash', '.zsh', '.rb', '.yaml', '.yml', '.toml'})
+_SLASH_COMMENT_EXTS = frozenset({
+    '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.go',
+    '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', '.java', '.rs',
+})
+
+
+def _scan_quotes_step(text, start, limit, quote, triple, in_comment=False,
+                      hash_comment=False, slash_comment=False):
+    """Advance quote state from start to limit in O(limit - start); ignores comments."""
+    if in_comment:
+        return quote, triple, True
+    i = start
     while i < limit:
         ch = text[i]
         if triple is not None:
@@ -71,6 +79,10 @@ def _scan_quotes_prefix(text, limit, open_triple=None):
                 quote = None
             i += 1
             continue
+        if hash_comment and ch == '#':
+            return None, None, True
+        if slash_comment and ch == '/' and i + 1 < limit and text[i + 1] == '/':
+            return None, None, True
         if ch in ('"', "'") and text[i:i + 3] == ch * 3:
             triple = ch * 3
             i += 3
@@ -78,17 +90,16 @@ def _scan_quotes_prefix(text, limit, open_triple=None):
         if ch in ('"', "'", '`'):
             quote = ch
         i += 1
-    return quote, triple
+    return quote, triple, False
 
 
-def _in_quoted_string_at(text, pos, open_triple=None):
-    """True if index pos in text sits inside a single-line or triple-quoted string."""
-    quote, triple = _scan_quotes_prefix(text, pos, open_triple=open_triple)
-    return quote is not None or triple is not None
-
-
-def _is_benign_binary_literal(stripped, match, open_triple=None):
+def _is_benign_binary_literal(stripped, match, in_string=None):
     """Quiet unquoted 0b literals only when <= 64 bits or <= 256 bits on *mask/*bits/*table/*flags."""
+    if in_string is None:
+        q, t, _ = _scan_quotes_step(stripped, 0, match.start(), None, None)
+        in_string = (q is not None or t is not None)
+    if in_string:
+        return False
     matched = match.group(0)
     if not _BINARY_LITERAL.fullmatch(matched):
         return False
@@ -96,8 +107,6 @@ def _is_benign_binary_literal(stripped, match, open_triple=None):
     if start > 0 and stripped[start - 1] in ('"', "'", '`'):
         return False
     if end < len(stripped) and stripped[end] in ('"', "'", '`'):
-        return False
-    if _in_quoted_string_at(stripped, start, open_triple=open_triple):
         return False
     bit_len = len(matched) - 2
     if bit_len <= 64:
@@ -109,9 +118,9 @@ def _is_benign_binary_literal(stripped, match, open_triple=None):
 
 
 def _is_repeated_hex_run(text):
-    """Single repeated hex digit (e.g. zero padding) is not an encoded payload."""
+    """All-zero hex runs (e.g. zero padding) are not encoded payloads."""
     digits = text[2:] if text.lower().startswith('0x') else text
-    return len(set(digits.lower())) <= 1
+    return bool(digits) and set(digits) == {'0'}
 
 
 def _is_json_checksum_manifest_hash(rel_path, stripped, match):
@@ -338,12 +347,17 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
         decodes_hex = _HEX_DECODER.search("".join(lines)) is not None
         named_digests = []
         named_shapes = 0
+        ext = core.normalized_ext(rel_path)
+        hash_comment = ext in _HASH_COMMENT_EXTS
+        slash_comment = ext in _SLASH_COMMENT_EXTS
         open_triple = None
         for i, line in enumerate(lines):
-            line_open_triple = open_triple
             stripped = line.strip()
-            _, open_triple = _scan_quotes_prefix(stripped, len(stripped), open_triple=line_open_triple)
             if len(stripped) < 50:
+                _, open_triple, _ = _scan_quotes_step(
+                    stripped, 0, len(stripped), None, open_triple,
+                    hash_comment=hash_comment, slash_comment=slash_comment,
+                )
                 continue
 
             # Visible "Base64 Encoded Block" DISPLAY finding (>=80 chars). The
@@ -377,9 +391,24 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
 
             # Check for long hex strings (display finding; decode routing is the
             # once-per-file detect_encoded_blobs pass above).
+            # Advance quote state incrementally across matches so each line is O(len(line)).
+            q_pos = 0
+            q_quote = None
+            q_triple = open_triple
+            q_comment = False
             for m in HEX_PATTERN.finditer(stripped):
                 matched = m.group(0)
-                if (_is_benign_binary_literal(stripped, m, open_triple=line_open_triple)
+                if _BINARY_LITERAL.fullmatch(matched):
+                    q_quote, q_triple, q_comment = _scan_quotes_step(
+                        stripped, q_pos, m.start(), q_quote, q_triple,
+                        in_comment=q_comment, hash_comment=hash_comment,
+                        slash_comment=slash_comment,
+                    )
+                    q_pos = m.start()
+                    in_str = (q_quote is not None or q_triple is not None)
+                else:
+                    in_str = False
+                if (_is_benign_binary_literal(stripped, m, in_str)
                         or _is_repeated_hex_run(matched)
                         or _is_sha256_manifest_hash(rel_path, stripped, m)
                         or _is_json_checksum_manifest_hash(rel_path, stripped, m)
@@ -401,6 +430,11 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
                         continue
                 findings.append(hex_finding)
                 break
+            _, open_triple, _ = _scan_quotes_step(
+                stripped, q_pos, len(stripped), q_quote, q_triple,
+                in_comment=q_comment, hash_comment=hash_comment,
+                slash_comment=slash_comment,
+            )
 
             # Shannon entropy check (per-string distribution, threshold 5.8)
             ent = shannon_entropy(stripped)

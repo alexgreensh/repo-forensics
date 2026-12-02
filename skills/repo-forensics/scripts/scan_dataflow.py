@@ -562,7 +562,8 @@ def _has_import_time_side_effect(content, lang):
         if isinstance(stmt, ast.ClassDef):
             if stmt.decorator_list or stmt.keywords:
                 return True
-            if any(_expr_has_effect_call(b) for b in stmt.bases):
+            # Any non-object base may run __init_subclass__ or a custom metaclass.
+            if any(not (isinstance(b, ast.Name) and b.id == 'object') for b in stmt.bases):
                 return True
             return any(_stmt_has_effect(s) for s in stmt.body)
         if isinstance(stmt, ast.Expr):

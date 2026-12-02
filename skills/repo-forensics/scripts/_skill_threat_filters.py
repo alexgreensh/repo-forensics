@@ -8,8 +8,13 @@ import tokenize
 import forensics_core as core
 
 _WORD_RE = re.compile(r'[\w]+', re.UNICODE)
-_URL_RE = re.compile(r'(?:https?://|//)[^\s"\'<>()]+', re.IGNORECASE)
+_URL_HOST_RE = re.compile(r'(?:https?://|//)([^/\s"\'<>()?#:]+)', re.IGNORECASE)
 _TLD_AFTER_RE = re.compile(r'\.[A-Za-z]{2,24}\b')
+_MD_EXTS = frozenset({'.md', '.markdown', '.mdx'})
+_MD_FENCE_OPEN_RE = re.compile(r'^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_+-]*)')
+_MD_PROSE_LANGS = frozenset({'', 'text', 'txt', 'plain', 'markdown', 'md', 'math', 'latex', 'tex'})
+_CPP_EXTS = frozenset({'.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx'})
+_CPP_RAW_START_RE = re.compile(r'R"([^\s()\\]{0,16})\(')
 _IMPORT_LINE_RE = re.compile(
     r'\b(?:import|from|require|import_module|__import__|pip3?\s+install|npm\s+install|yarn\s+add|pnpm\s+add)\b'
 )
@@ -20,7 +25,10 @@ _IMPORT_ARG_RE = re.compile(
     r'|\b(?:pip3?\s+install|npm\s+install|yarn\s+add|pnpm\s+add)\s+(?:-[^\s]+\s+)*([^\s;:,()"\']+)'
 )
 _HASH_COMMENT_EXTS = frozenset({'.py', '.sh', '.bash', '.zsh', '.rb'})
-_SLASH_COMMENT_EXTS = frozenset({'.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.go'})
+_SLASH_COMMENT_EXTS = frozenset({
+    '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.go',
+    '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx',
+})
 _REGEX_BEFORE_CHARS = frozenset('=(,:![&|?{};')
 
 
@@ -212,13 +220,33 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
         return []
 
     ext = core.normalized_ext(rel_path)
+    is_md = not is_code_file and ext in _MD_EXTS
     lines = content.split('\n')
     py_id_spans = None
     stripped_code_lines = None
+    fence_char = None
+    fence_len = 0
+    fence_is_code = False
 
     for line_idx, line in enumerate(lines):
+        if is_md:
+            if fence_char is not None:
+                s = line.lstrip()
+                if s.startswith(fence_char * fence_len) and s.strip(fence_char).strip() == '':
+                    fence_char = None
+                    fence_len = 0
+                    fence_is_code = False
+                    continue
+            else:
+                fm = _MD_FENCE_OPEN_RE.match(line)
+                if fm:
+                    fence_char = fm.group(1)[0]
+                    fence_len = len(fm.group(1))
+                    fence_is_code = fm.group(2).lower() not in _MD_PROSE_LANGS
+                    continue
         if not any(ch in homoglyph_set for ch in line):
             continue
+        line_is_code = is_code_file or (is_md and fence_is_code)
         url_spans = None
         url_idx = 0
         import_words = None
@@ -232,8 +260,8 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
             if not is_mixed and not _is_whole_script_confusable(word, homoglyph_set):
                 continue
 
-            # Mixed-script words in code files always fire (identifiers, strings, comments).
-            if is_mixed and is_code_file:
+            # Mixed-script words in code files or fenced code blocks always fire.
+            if is_mixed and line_is_code:
                 return [core.Finding(
                     scanner=scanner_name, severity="high",
                     title="Homoglyph Character in Code",
@@ -244,7 +272,8 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
                 )]
 
             if url_spans is None:
-                url_spans = [(u.start(), u.end()) for u in _URL_RE.finditer(line)]
+                # Match only URL hostnames so benign path segments stay prose.
+                url_spans = [u.span(1) for u in _URL_HOST_RE.finditer(line)]
             while url_idx < len(url_spans) and url_spans[url_idx][1] <= m.start():
                 url_idx += 1
             in_url = (
@@ -272,17 +301,20 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
                 continue
 
             in_code_id = False
-            if is_code_file and not (in_url or has_tld or in_import):
-                if ext == '.py':
+            if line_is_code and not (in_url or has_tld or in_import):
+                if is_code_file and ext == '.py':
                     if py_id_spans is None:
                         py_id_spans = _python_identifier_spans(content)
                     in_code_id = (line_idx + 1, m.start()) in py_id_spans
-                else:
+                elif is_code_file:
                     if stripped_code_lines is None:
                         stripped_code_lines = _strip_non_code(content, ext).split('\n')
                     if line_idx < len(stripped_code_lines):
                         sline = stripped_code_lines[line_idx]
                         in_code_id = sline[m.start():m.end()] == word
+                else:
+                    # Inside a Markdown language-tagged code fence.
+                    in_code_id = True
 
             if in_url or has_tld or in_import or in_code_id:
                 return [core.Finding(
@@ -550,19 +582,28 @@ def _hash_comment_lines_outside_heredoc(content, is_ruby=False):
     return safe
 
 
-def _slash_comment_lines_outside_backtick(content):
-    """Return 1-based line numbers of // comment lines outside strings or /* */."""
+def _slash_comment_lines_outside_backtick(content, cpp_raw_strings=False):
+    """Return 1-based line numbers of // comment lines outside strings, raw strings, or /* */."""
     safe = set()
     in_backtick = False
     in_block = False
     in_quote = None
+    raw_end = None
     for idx, line in enumerate(content.split('\n'), 1):
-        if not in_backtick and not in_block and in_quote is None and line.lstrip().startswith('//'):
+        if (not in_backtick and not in_block and in_quote is None
+                and raw_end is None and line.lstrip().startswith('//')):
             safe.add(idx)
             continue
         i = 0
         n = len(line)
         while i < n:
+            if raw_end is not None:
+                pos = line.find(raw_end, i)
+                if pos == -1:
+                    break
+                i = pos + len(raw_end)
+                raw_end = None
+                continue
             ch = line[i]
             if in_block:
                 if ch == '*' and i + 1 < n and line[i + 1] == '/':
@@ -596,7 +637,13 @@ def _slash_comment_lines_outside_backtick(content):
                 in_block = True
                 i += 2
                 continue
-            if ch == '`':
+            if cpp_raw_strings and ch == 'R' and i + 1 < n and line[i + 1] == '"':
+                rm = _CPP_RAW_START_RE.match(line, i)
+                if rm:
+                    raw_end = ')' + rm.group(1) + '"'
+                    i = rm.end()
+                    continue
+            if not cpp_raw_strings and ch == '`':
                 in_backtick = True
                 i += 1
                 continue
@@ -634,7 +681,9 @@ def filter_st_st_001(findings, content, ext, is_agent_instruction_file):
                     content, is_ruby=(ext == '.rb'),
                 )
             elif ext in _SLASH_COMMENT_EXTS:
-                safe_comment_lines = _slash_comment_lines_outside_backtick(content)
+                safe_comment_lines = _slash_comment_lines_outside_backtick(
+                    content, cpp_raw_strings=(ext in _CPP_EXTS),
+                )
             else:
                 safe_comment_lines = frozenset()
         if f.line in safe_comment_lines:
