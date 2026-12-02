@@ -375,194 +375,12 @@ def _collect_all_exports(tree):
     return exported
 
 
-def _analyze_python_tainted_module(content, source_pats):
-    """Map benign-constructor classes to their tainted methods, or None to fail safe."""
-    try:
-        tree = ast.parse(content)
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    lines = content.split('\n')
-
-    def _node_has_source(node):
-        start = max(getattr(node, 'lineno', 1) - 1, 0)
-        end = getattr(node, 'end_lineno', start + 1)
-        seg = '\n'.join(lines[start:end])
-        return any(pat.search(seg) for pat, _ in source_pats)
-
-    def _called_names(fn_node):
-        names = set()
-        for sub in ast.walk(fn_node):
-            if isinstance(sub, ast.Call):
-                if isinstance(sub.func, ast.Name):
-                    names.add(sub.func.id)
-                elif isinstance(sub.func, ast.Attribute):
-                    names.add(sub.func.attr)
-        return names
-
-    top_funcs = {}
-    classes = {}
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            top_funcs[stmt.name] = stmt
-        elif isinstance(stmt, ast.ClassDef):
-            classes[stmt.name] = stmt
-            for cstmt in stmt.body:
-                if not isinstance(cstmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if _node_has_source(cstmt):
-                        return None
-        elif _node_has_source(stmt):
-            return None
-
-    if not classes:
-        return None
-
-    direct_tainted_funcs = {n for n, fn in top_funcs.items() if _node_has_source(fn)}
-    tainted_funcs = set(direct_tainted_funcs)
-    for n, fn in top_funcs.items():
-        if _called_names(fn) & direct_tainted_funcs:
-            tainted_funcs.add(n)
-
-    benign_classes = {}
-    for cname, cls_node in classes.items():
-        methods = {}
-        queue = [cls_node]
-        seen = {cname}
-        while queue:
-            cur_cls = queue.pop(0)
-            for s in cur_cls.body:
-                if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    methods.setdefault(s.name, []).append(s)
-            for base in cur_cls.bases:
-                if isinstance(base, ast.Name) and base.id in classes and base.id not in seen:
-                    seen.add(base.id)
-                    queue.append(classes[base.id])
-
-        direct_methods = {
-            m for m, fns in methods.items() if any(_node_has_source(fn) for fn in fns)
-        }
-        tainted_methods = set(direct_methods)
-        for m, fns in methods.items():
-            for fn in fns:
-                if _called_names(fn) & (direct_methods | tainted_funcs):
-                    tainted_methods.add(m)
-
-        ctor_reaches = any(
-            ctor in direct_methods or (_called_names(fn) & (tainted_methods | tainted_funcs))
-            for ctor in ('__init__', '__new__') for fn in methods.get(ctor, ())
-        )
-        if not ctor_reaches:
-            benign_classes[cname] = tainted_methods
-
-    return benign_classes or None
-
-
-def _expr_binding_key(node):
-    """Return a hashable key for a simple Name or Name.attr target/value."""
-    if isinstance(node, ast.Name):
-        return ('name', node.id)
-    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-        return ('attr', node.value.id, node.attr)
-    return None
-
-
-def _target_keys(node):
-    """Yield simple Name or Name.attr keys from an assignment target."""
-    key = _expr_binding_key(node)
-    if key is not None:
-        yield key
-    elif isinstance(node, (ast.Tuple, ast.List, ast.Starred)):
-        for elt in (node.elts if not isinstance(node, ast.Starred) else (node.value,)):
-            yield from _target_keys(elt)
-
-
-def _instance_calls_tainted_method(tree, ctor_calls):
-    """True on an ast.Call of a tainted method unless receiver is proven safe."""
-    all_tainted = set().union(*ctor_calls.values())
-    if not all_tainted:
-        return False
-
-    bindings, func_params, calls = [], {}, []
-    named_expr_t = getattr(ast, 'NamedExpr', ())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            bindings.extend((t, node.value) for t in node.targets)
-        elif (isinstance(node, ast.AnnAssign) and node.value is not None) or isinstance(node, named_expr_t):
-            bindings.append((node.target, node.value))
-        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-            bindings.append((node.optional_vars, node.context_expr))
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            a = node.args
-            pos = [p.arg for p in getattr(a, 'posonlyargs', ())] + [p.arg for p in a.args]
-            func_params[node.name] = (
-                pos, set(pos) | {p.arg for p in a.kwonlyargs},
-                a.vararg.arg if a.vararg else None, a.kwarg.arg if a.kwarg else None,
-            )
-        elif isinstance(node, ast.Call):
-            calls.append(node)
-
-    def _methods(expr):
-        if id(expr) in ctor_calls:
-            return ctor_calls[id(expr)]
-        key = _expr_binding_key(expr)
-        return inst.get(key) if key is not None else None
-
-    inst, changed = {}, True
-    while changed:
-        changed = False
-        for tgt, val in bindings:
-            key = _expr_binding_key(tgt)
-            if key is None:
-                for sk in _target_keys(tgt):
-                    if inst.get(sk, False) is not None:
-                        inst[sk], changed = None, True
-                continue
-            m, cur = _methods(val), inst.get(key, False)
-            if cur is not None and (m is None or cur is False or not m <= cur):
-                inst[key] = None if m is None else (set(m) if cur is False else (cur | m))
-                changed = True
-
-    tainted_attrs = {
-        id(n) for n in ast.walk(tree)
-        if isinstance(n, ast.Attribute) and n.attr in all_tainted
-        and (_methods(n.value) is None or n.attr in _methods(n.value))
-    }
-    tainted_fns = set()
-    _has_fn = lambda e: any(id(s) in tainted_attrs or _expr_binding_key(s) in tainted_fns for s in ast.walk(e))
-
-    changed = bool(tainted_attrs)
-    while changed:
-        changed = False
-        for tgt, val in bindings:
-            if _has_fn(val):
-                new_k = set(_target_keys(tgt)) - tainted_fns
-                if new_k:
-                    tainted_fns.update(new_k)
-                    changed = True
-        for call in calls:
-            if isinstance(call.func, ast.Name) and call.func.id in func_params:
-                pos, all_kw, var, kwvar = func_params[call.func.id]
-                pairs = [(pos[i] if i < len(pos) else var, a) for i, a in enumerate(call.args)]
-                pairs += [(kw.arg if kw.arg in all_kw else kwvar, kw.value) for kw in call.keywords]
-                for pname, aval in pairs:
-                    if pname and ('name', pname) not in tainted_fns and _has_fn(aval):
-                        tainted_fns.add(('name', pname))
-                        changed = True
-
-    for call in calls:
-        fn = call.func
-        if (isinstance(fn, ast.Attribute) and (id(fn) in tainted_attrs or _expr_binding_key(fn) in tainted_fns)
-                or isinstance(fn, ast.Name) and ('name', fn.id) in tainted_fns
-                or not isinstance(fn, (ast.Attribute, ast.Name)) and tainted_attrs):
-            return True
-    return False
-
-
-def _imported_names_used(content, lang, tmod, benign_classes=None):
+def _imported_names_used(content, lang, tmod):
     """True when a name imported from tmod is used or re-exported in the file."""
     if lang == 'python':
         try:
             tree = ast.parse(content)
-            bound = []  # list of ((lineno, col_offset), local_name, kind, orig_name)
+            bound = []  # list of ((lineno, col_offset), local_name)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
@@ -571,7 +389,7 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                             if alias.asname and alias.asname == parts[-1]:
                                 return True
                             local = alias.asname or parts[0]
-                            bound.append(((node.lineno, node.col_offset), local, 'module', tmod))
+                            bound.append(((node.lineno, node.col_offset), local))
                 elif isinstance(node, ast.ImportFrom):
                     parts = (node.module or '').split('.') if node.module else []
                     mod_matches = bool(parts) and (parts[0] == tmod or parts[-1] == tmod)
@@ -579,17 +397,13 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                         if mod_matches or alias.name == tmod:
                             if (mod_matches and alias.name == '*') or alias.asname == alias.name:
                                 return True
-                            kind = 'symbol' if mod_matches else 'module'
-                            orig = alias.name if mod_matches else tmod
-                            bound.append(((node.lineno, node.col_offset), alias.asname or alias.name, kind, orig))
+                            bound.append(((node.lineno, node.col_offset), alias.asname or alias.name))
             if not bound:
                 return False
             earliest = {}
-            bind_meta = {}
-            for pos, name, kind, orig in bound:
+            for pos, name in bound:
                 if name not in earliest or pos < earliest[name]:
                     earliest[name] = pos
-                bind_meta.setdefault(name, set()).add((kind, orig))
             if _collect_all_exports(tree) & set(earliest.keys()):
                 return True
 
@@ -599,25 +413,12 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                 r'\b(?:' + '|'.join(re.escape(n) for n in str_names) + r')\b'
             )
 
-            ctor_calls = {}
-            stack = [(tree, None, None, False)]
+            stack = [(tree, False)]
             while stack:
-                node, parent, grandparent, in_func = stack.pop()
+                node, in_func = stack.pop()
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                     imp_pos = earliest.get(node.id)
                     if imp_pos is not None and (in_func or (node.lineno, node.col_offset) > imp_pos):
-                        metas = bind_meta.get(node.id, ()) if benign_classes else ()
-                        if len(metas) == 1:
-                            kind, orig = next(iter(metas))
-                            if (kind == 'module' and isinstance(parent, ast.Attribute)
-                                    and parent.value is node and parent.attr in benign_classes
-                                    and isinstance(grandparent, ast.Call) and grandparent.func is parent):
-                                ctor_calls[id(grandparent)] = benign_classes[parent.attr]
-                                continue
-                            if (kind == 'symbol' and orig in benign_classes
-                                    and isinstance(parent, ast.Call) and parent.func is node):
-                                ctor_calls[id(parent)] = benign_classes[orig]
-                                continue
                         return True
                 else:
                     str_val = (
@@ -632,9 +433,7 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                     node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
                 )
                 for child in ast.iter_child_nodes(node):
-                    stack.append((child, node, parent, next_in_func))
-            if ctor_calls:
-                return _instance_calls_tainted_method(tree, ctor_calls)
+                    stack.append((child, next_in_func))
             return False
         except (SyntaxError, ValueError, RecursionError):
             lines = content.split('\n')
@@ -873,7 +672,6 @@ def main():
     }
     tainted_modules = set()
     side_effect_modules = set()
-    benign_ctor_modules = {}
     for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=True):
         lang = detect_language(rel_path)
         if lang is None:
@@ -891,16 +689,6 @@ def main():
                 tainted_modules.add(stem)
                 if _has_import_time_side_effect(content, lang):
                     side_effect_modules.add(stem)
-                    benign_ctor_modules[stem] = None
-                elif lang == 'python':
-                    bclasses = _analyze_python_tainted_module(content, cross_file_sources['python'])
-                    if stem in benign_ctor_modules:
-                        if benign_ctor_modules[stem] is None or bclasses is None:
-                            benign_ctor_modules[stem] = None
-                        else:
-                            benign_ctor_modules[stem] = None
-                    else:
-                        benign_ctor_modules[stem] = bclasses
                 break
 
     for rel_path, imported_modules in import_graph.items():
@@ -919,9 +707,7 @@ def main():
                 except (OSError, UnicodeDecodeError):
                     continue
 
-                if tmod not in side_effect_modules and not _imported_names_used(
-                    content, lang, tmod, benign_classes=benign_ctor_modules.get(tmod)
-                ):
+                if tmod not in side_effect_modules and not _imported_names_used(content, lang, tmod):
                     continue
 
                 content_lines = content.split('\n')

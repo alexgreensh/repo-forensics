@@ -799,6 +799,12 @@
         "reason": "Branch detects mixed-script homoglyph in URL host with parenthesized path."
       }
     },
+    "noise6_2_construct_alloc_only_formatter": {
+      "dataflow": {
+        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
+        "reason": "Constructor/method exemption removed (noise11): imported class use retains HIGH."
+      }
+    },
     "noise6_2_construct_and_call_defaults": {
       "dataflow": {
         "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
@@ -833,6 +839,18 @@
       "runtime_dynamism": {
         "expected": [["RD-DYN-001", "high"]],
         "reason": "Branch detects dynamic import with quoted prefix concatenation."
+      }
+    },
+    "noise8_3_printed_method_name_defaults": {
+      "dataflow": {
+        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
+        "reason": "Constructor/method exemption removed (noise11): imported class use retains HIGH."
+      }
+    },
+    "noise8_3_printed_method_name_formats": {
+      "dataflow": {
+        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
+        "reason": "Constructor/method exemption removed (noise11): imported class use retains HIGH."
       }
     },
     "ordinary_bits_ok": {

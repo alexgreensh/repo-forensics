@@ -348,7 +348,8 @@ class TestNoise9ConstructorTaintCallOnly:
         ("attr_no_call", "fmt = style.Pretty()\nref = fmt.defaults\n"),
         ("resolved_safe_instance", "fmt = style.Pretty()\nplain = style.Plain()\nplain.defaults()\n"),
     ])
-    def test_non_call_or_safe_instance_stays_quiet(self, tmp_path, label, body):
+    def test_constructed_instance_retains_high(self, tmp_path, label, body):
+        """Constructor/method exemption removed (noise11): using imported class keeps HIGH."""
         d = tmp_path / label
         d.mkdir()
         (d / "style.py").write_text(self.STYLE)
@@ -356,7 +357,7 @@ class TestNoise9ConstructorTaintCallOnly:
             "import style, subprocess\n" + body + "subprocess.run(['fmt', '--version'])\n"
         )
         findings = _run_dataflow_dir(d)
-        assert findings == []
+        assert any(f.get("severity") == "high" for f in findings)
 
     @pytest.mark.parametrize("label,body", [
         ("direct_call", "fmt = style.Pretty()\nenv = fmt.defaults()\n"),

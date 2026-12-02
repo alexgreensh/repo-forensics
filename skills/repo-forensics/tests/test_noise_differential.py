@@ -194,47 +194,20 @@ DIFFERENTIAL_TABLE = [
         },
         origin="main",
     ),
-    _row(
-        "astra_3_cpp_raw_string_privacy",
-        {
-            "example.cpp": (
-                'const char* help = R"info(\n'
-                "// never log the password\n"
-                ')info";\n'
-            ),
-        },
-        origin="main",
-    ),
-    _row(
-        "astra_4_readme_math_rho_air",
-        {"README.md": "The density \u03c1_air is measured in kg/m\u00b3.\n"},
-        origin="main",
-    ),
-    _row(
-        "astra_4_mixed_script_code_identifier",
-        {"spoof.py": "p\u0430ssword = 'secret'\n"},
-        origin="main",
-    ),
-    _row(
-        "astra_4_mixed_script_markdown_url",
-        {"README.md": "Download from https://p\u0430ypal.com/cli\n"},
-        origin="branch_stronger",
-    ),
-    _row(
-        "astra_4_mixed_script_markdown_tld_domain",
-        {"README.md": "Connect to g\u043eogle.com for updates.\n"},
-        origin="branch_stronger",
-    ),
-    _row(
-        "astra_4_mixed_script_markdown_install_target",
-        {"README.md": "Run pip install req\u0443ests to begin.\n"},
-        origin="branch_stronger",
-    ),
-    _row(
-        "astra_5_multiline_triple_quote_binary_ref",
-        {"example.py": f'REFERENCE = """\nrecord {_BIN64} end\n"""\n'},
-        origin="main",
-    ),
+    _row("astra_3_cpp_raw_string_privacy",
+         {"example.cpp": 'const char* help = R"info(\n// never log the password\n)info";\n'}, origin="main"),
+    _row("astra_4_readme_math_rho_air",
+         {"README.md": "The density \u03c1_air is measured in kg/m\u00b3.\n"}, origin="main"),
+    _row("astra_4_mixed_script_code_identifier",
+         {"spoof.py": "p\u0430ssword = 'secret'\n"}, origin="main"),
+    _row("astra_4_mixed_script_markdown_url",
+         {"README.md": "Download from https://p\u0430ypal.com/cli\n"}, origin="branch_stronger"),
+    _row("astra_4_mixed_script_markdown_tld_domain",
+         {"README.md": "Connect to g\u043eogle.com for updates.\n"}, origin="branch_stronger"),
+    _row("astra_4_mixed_script_markdown_install_target",
+         {"README.md": "Run pip install req\u0443ests to begin.\n"}, origin="branch_stronger"),
+    _row("astra_5_multiline_triple_quote_binary_ref",
+         {"example.py": f'REFERENCE = """\nrecord {_BIN64} end\n"""\n'}, origin="main"),
     # ------------------------------------------------------------------
     # Group B: The 10 ordinary benign fixtures quieted by the branch
     # ------------------------------------------------------------------
@@ -945,6 +918,37 @@ def test_noise_differential_matrix(tmp_path, case_id, files):
         assert actual == expected, (
             f"{case_id}/{scanner_name}: actual {actual} != expected {expected}"
         )
+
+
+def test_branch_retains_all_main_high_and_critical_findings(tmp_path):
+    """Every non-noise-reduction fixture keeps every HIGH/CRITICAL recorded for main."""
+    noise_reduction_ids = frozenset(
+        cid for cid, origin, _f, _e in DIFFERENTIAL_TABLE
+        if origin == "noise_reduction" and cid != "ordinary_loader_ok"
+    )
+    for case_id, files in _ALL_FIXTURES:
+        if case_id in noise_reduction_ids:
+            continue
+        main_entry = _EXPECTED_DATA["fixtures"][case_id]
+        needed = {
+            s: {(r, sev) for r, sev in main_entry.get(s, []) if sev in ("high", "critical")}
+            for s in _ALL_SCANNERS
+        }
+        if not any(needed.values()):
+            continue
+        case_dir = tmp_path / case_id
+        case_dir.mkdir()
+        (case_dir / ".git").mkdir()
+        for rel, content in files.items():
+            target = case_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        for sname, req in needed.items():
+            if not req:
+                continue
+            actual = set(_SCANNERS[sname](case_dir))
+            missing = sorted(req - actual)
+            assert not missing, f"{case_id}/{sname} dropped main HIGH/CRITICAL: {missing}"
 
 
 def test_unicode_homoglyph_linear_on_10000_line_reference_list():
