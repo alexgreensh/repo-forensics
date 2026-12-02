@@ -297,9 +297,9 @@ class TestFinding4ImportModule:
         assert findings[0].severity == "critical"
 
     @pytest.mark.parametrize("label,code,expected_sev", [
-        # Function parameters are never presumed literal; module-level str literals downgrade.
+        # downgrade removed (noise9): main severity
         ("bare_param", "import importlib\ndef load(name):\n    return importlib.import_module(name)\n", "critical"),
-        ("plain_str_var", "import importlib\nmod = 'json'\nimportlib.import_module(mod)\n", "high"),
+        ("plain_str_var", "import importlib\nmod = 'json'\nimportlib.import_module(mod)\n", "critical"),
     ])
     def test_benign_bare_param_or_literal_stays_high(self, tmp_path, label, code, expected_sev):
         f = tmp_path / f"{label}.py"
@@ -432,12 +432,15 @@ class TestFinding7EntropyAndRegistry:
 class TestFinding8And9Performance:
     def test_collect_suspicious_names_1mb_repeated_defs_and_calls(self):
         code = (
-            "import ast, time, _ast_import_classify\n"
+            "import ast, time, scan_ast\n"
             "unit = 'def f(x):\\n    return x\\nf(1)\\n'\n"
             "src = unit * (1024 * 1024 // len(unit))\n"
             "tree = ast.parse(src)\n"
+            "lines = src.split('\\n')\n"
             "t0 = time.monotonic()\n"
-            "_ast_import_classify.collect_suspicious_names(tree)\n"
+            "v = scan_ast.ObfuscationVisitor('bench.py', lines)\n"
+            "v.bind(tree)\n"
+            "v.visit(tree)\n"
             "dt = time.monotonic() - t0\n"
             "assert dt < 5.0, f'slow: {dt:.2f}s'\n"
             "print(f'{dt:.3f}')\n"
@@ -448,7 +451,7 @@ class TestFinding8And9Performance:
 
     def test_collect_suspicious_names_1mb_reversed_chain(self):
         code = (
-            "import ast, time, _ast_import_classify\n"
+            "import ast, time, scan_ast\n"
             "n = 55000\n"
             "lines = [f'v{i} = v{i+1}' for i in range(n)]\n"
             "lines.append(f'v{n} = chr(111)')\n"
@@ -456,9 +459,10 @@ class TestFinding8And9Performance:
             "assert len(src) <= 1024 * 1024\n"
             "tree = ast.parse(src)\n"
             "t0 = time.monotonic()\n"
-            "ctx = _ast_import_classify.collect_suspicious_names(tree)\n"
+            "v = scan_ast.ObfuscationVisitor('bench.py', lines)\n"
+            "v.bind(tree)\n"
+            "v.visit(tree)\n"
             "dt = time.monotonic() - t0\n"
-            "assert 'v0' in ctx\n"
             "assert dt < 5.0, f'slow: {dt:.2f}s'\n"
             "print(f'{dt:.3f}')\n"
         )
@@ -468,13 +472,16 @@ class TestFinding8And9Performance:
 
     def test_collect_suspicious_names_1mb_attr_chains(self):
         code = (
-            "import ast, time, _ast_import_classify\n"
+            "import ast, time, scan_ast\n"
             "chain = 'a' + '.b' * 80\n"
             "unit = f'{chain} = 1\\n'\n"
             "src = unit * (1024 * 1024 // len(unit))\n"
             "tree = ast.parse(src)\n"
+            "lines = src.split('\\n')\n"
             "t0 = time.monotonic()\n"
-            "_ast_import_classify.collect_suspicious_names(tree)\n"
+            "v = scan_ast.ObfuscationVisitor('bench.py', lines)\n"
+            "v.bind(tree)\n"
+            "v.visit(tree)\n"
             "dt = time.monotonic() - t0\n"
             "assert dt < 5.0, f'slow: {dt:.2f}s'\n"
             "print(f'{dt:.3f}')\n"

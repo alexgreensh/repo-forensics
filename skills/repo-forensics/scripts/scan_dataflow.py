@@ -461,6 +461,84 @@ def _analyze_python_tainted_module(content, source_pats):
     return benign_classes or None
 
 
+def _expr_binding_key(node):
+    """Return a hashable key for a simple Name or Name.attr target/value."""
+    if isinstance(node, ast.Name):
+        return ('name', node.id)
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return ('attr', node.value.id, node.attr)
+    return None
+
+
+def _instance_calls_tainted_method(tree, ctor_calls):
+    """True only on an ast.Call of a tainted method on a constructed instance."""
+    inst_methods = {}
+
+    def _methods_for_expr(expr):
+        if id(expr) in ctor_calls:
+            return ctor_calls[id(expr)]
+        key = _expr_binding_key(expr)
+        return inst_methods.get(key) if key is not None else None
+
+    def _bind_target(tgt, methods):
+        key = _expr_binding_key(tgt)
+        if key is not None:
+            cur = inst_methods.setdefault(key, set())
+            before = len(cur)
+            cur.update(methods)
+            return len(cur) > before
+        return False
+
+    # Collect assignments/aliases and local function signatures in one pass.
+    bindings = []
+    func_params = {}
+    calls = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                bindings.append((tgt, node.value))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            bindings.append((node.target, node.value))
+        elif hasattr(ast, 'NamedExpr') and isinstance(node, ast.NamedExpr):
+            bindings.append((node.target, node.value))
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            bindings.append((node.optional_vars, node.context_expr))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            params = [a.arg for a in getattr(node.args, 'posonlyargs', ())]
+            params.extend(a.arg for a in node.args.args)
+            func_params[node.name] = params
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+
+    changed = True
+    while changed:
+        changed = False
+        for tgt, val in bindings:
+            methods = _methods_for_expr(val)
+            if methods and _bind_target(tgt, methods):
+                changed = True
+        for call in calls:
+            if isinstance(call.func, ast.Name) and call.func.id in func_params:
+                params = func_params[call.func.id]
+                for idx, arg in enumerate(call.args):
+                    if idx < len(params):
+                        methods = _methods_for_expr(arg)
+                        if methods and _bind_target(ast.Name(id=params[idx]), methods):
+                            changed = True
+                for kw in call.keywords:
+                    if kw.arg and kw.arg in params:
+                        methods = _methods_for_expr(kw.value)
+                        if methods and _bind_target(ast.Name(id=kw.arg), methods):
+                            changed = True
+
+    for call in calls:
+        if isinstance(call.func, ast.Attribute):
+            methods = _methods_for_expr(call.func.value)
+            if methods and call.func.attr in methods:
+                return True
+    return False
+
+
 def _imported_names_used(content, lang, tmod, benign_classes=None):
     """True when a name imported from tmod is used or re-exported in the file."""
     if lang == 'python':
@@ -510,16 +588,10 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                 r'\b(?:' + '|'.join(re.escape(n) for n in str_names) + r')\b'
             )
 
-            watched_methods = set()
-            attr_accesses = []
-            str_values = []
+            ctor_calls = {}
             stack = [(tree, None, None, False)]
             while stack:
                 node, parent, grandparent, in_func = stack.pop()
-                if isinstance(node, ast.Attribute):
-                    attr_accesses.append(
-                        (node.attr, (getattr(node, 'lineno', 0), getattr(node, 'col_offset', 0)), in_func)
-                    )
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                     imp_pos = earliest.get(node.id)
                     if imp_pos is not None:
@@ -536,7 +608,7 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                                         and isinstance(grandparent, ast.Call)
                                         and grandparent.func is parent
                                     ):
-                                        watched_methods.update(benign_classes[parent.attr])
+                                        ctor_calls[id(grandparent)] = benign_classes[parent.attr]
                                         continue
                                     if (
                                         kind == 'symbol'
@@ -544,7 +616,7 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                                         and isinstance(parent, ast.Call)
                                         and parent.func is node
                                     ):
-                                        watched_methods.update(benign_classes[orig])
+                                        ctor_calls[id(parent)] = benign_classes[orig]
                                         continue
                             return True
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -552,30 +624,18 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                     if in_func or pos > min_imp_pos:
                         if str_name_re.search(node.value):
                             return True
-                        if benign_classes:
-                            str_values.append(node.value)
                 elif hasattr(ast, 'Str') and isinstance(node, ast.Str):
                     pos = (getattr(node, 'lineno', 0), getattr(node, 'col_offset', 0))
                     if in_func or pos > min_imp_pos:
                         if str_name_re.search(node.s):
                             return True
-                        if benign_classes:
-                            str_values.append(node.s)
                 next_in_func = in_func or isinstance(
                     node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
                 )
                 for child in ast.iter_child_nodes(node):
                     stack.append((child, node, parent, next_in_func))
-            if watched_methods:
-                for attr, pos, in_func in attr_accesses:
-                    if attr in watched_methods and (in_func or pos > min_imp_pos):
-                        return True
-                method_re = re.compile(
-                    r'\b(?:' + '|'.join(re.escape(m) for m in watched_methods) + r')\b'
-                )
-                for val in str_values:
-                    if method_re.search(val):
-                        return True
+            if ctor_calls:
+                return _instance_calls_tainted_method(tree, ctor_calls)
             return False
         except (SyntaxError, ValueError, RecursionError):
             lines = content.split('\n')

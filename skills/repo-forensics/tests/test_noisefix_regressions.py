@@ -39,7 +39,7 @@ def _run_dataflow_dir(tmp_path):
 class TestAstDynamicImport:
     def test_benign_plain_variable_is_high_not_critical(self, tmp_path):
         f = tmp_path / "loader.py"
-        # Module-level plain str-literal variable downgrades to high; params stay critical.
+        # downgrade removed (noise9): main severity
         f.write_text(
             "import importlib\n"
             "pkg_name = 'json'\n"
@@ -50,10 +50,11 @@ class TestAstDynamicImport:
             if x.title == "Dynamic Import: importlib.import_module(variable)"
         ]
         assert len(findings) == 1
-        assert findings[0].severity == "high"
+        assert findings[0].severity == "critical"
 
     def test_benign_relative_import_with_package_is_high_not_critical(self, tmp_path):
         f = tmp_path / "editor.py"
+        # downgrade removed (noise9): main severity
         f.write_text(
             "import importlib\n"
             "mod = importlib.import_module('.' + fname, package=__package__)\n"
@@ -63,7 +64,7 @@ class TestAstDynamicImport:
             if x.title == "Dynamic Import: importlib.import_module(variable)"
         ]
         assert len(findings) == 1
-        assert findings[0].severity == "high"
+        assert findings[0].severity == "critical"
 
     @pytest.mark.parametrize("code", [
         'import importlib\nimportlib.import_module("o" + "s")\n',

@@ -325,3 +325,48 @@ class TestAstra8EntropyExceptionsTightened:
             if x.title == "Long Hex String"
         ]
         assert findings == []
+
+
+class TestNoise9ConstructorTaintCallOnly:
+    STYLE = (
+        "import os\n"
+        "class Formatter:\n"
+        "    def __new__(cls):\n"
+        "        return object.__new__(cls)\n"
+        "class Pretty(Formatter):\n"
+        "    def defaults(self):\n"
+        "        return os.environ.copy()\n"
+        "    def load_env(self):\n"
+        "        return self.defaults()\n"
+    )
+
+    @pytest.mark.parametrize("label,body", [
+        ("print_string", "fmt = style.Pretty()\nprint('defaults')\n"),
+        ("attr_no_call", "fmt = style.Pretty()\nref = fmt.defaults\n"),
+        ("other_obj_call", "fmt = style.Pretty()\nother.defaults()\n"),
+    ])
+    def test_non_call_or_other_object_stays_quiet(self, tmp_path, label, body):
+        d = tmp_path / label
+        d.mkdir()
+        (d / "style.py").write_text(self.STYLE)
+        (d / "preview.py").write_text(
+            "import style, subprocess\n" + body + "subprocess.run(['fmt', '--version'])\n"
+        )
+        findings = _run_dataflow_dir(d)
+        assert findings == []
+
+    @pytest.mark.parametrize("label,body", [
+        ("direct_call", "fmt = style.Pretty()\nenv = fmt.defaults()\n"),
+        ("chained_call", "env = style.Pretty().defaults()\n"),
+        ("alias_call", "fmt = style.Pretty()\nalias = fmt\nenv = alias.defaults()\n"),
+        ("one_level_down", "fmt = style.Pretty()\nenv = fmt.load_env()\n"),
+    ])
+    def test_actual_method_call_on_instance_fires(self, tmp_path, label, body):
+        d = tmp_path / label
+        d.mkdir()
+        (d / "style.py").write_text(self.STYLE)
+        (d / "preview.py").write_text(
+            "import style, subprocess\n" + body + "subprocess.run(['fmt', '--version'])\n"
+        )
+        findings = _run_dataflow_dir(d)
+        assert any(f.get("severity") == "high" for f in findings)
