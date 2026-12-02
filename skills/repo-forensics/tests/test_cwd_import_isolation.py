@@ -394,12 +394,38 @@ def test_proc_group_sigkills_term_ignoring_stub_without_timeout_tool(tmp_path):
         encoding="utf-8",
     )
 
-    # Filter any directory containing timeout or gtimeout out of PATH
-    no_timeout_path = os.pathsep.join(
-        d for d in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep)
-        if d and not os.path.exists(os.path.join(d, "timeout"))
-        and not os.path.exists(os.path.join(d, "gtimeout"))
-    ) or "/usr/bin:/bin"
+    # Build a PATH without timeout or gtimeout while preserving bash and POSIX
+    # utilities even on merged-usr Linux where /bin -> /usr/bin contains timeout.
+    safe_bin = tmp_path / "no_timeout_bin"
+    safe_bin.mkdir(parents=True, exist_ok=True)
+    seen_dirs = set()
+    no_timeout_parts = []
+    for d in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep):
+        if not d:
+            continue
+        has_to = (os.path.exists(os.path.join(d, "timeout"))
+                  or os.path.exists(os.path.join(d, "gtimeout")))
+        if not has_to:
+            no_timeout_parts.append(d)
+            continue
+        real_d = os.path.realpath(d)
+        if real_d in seen_dirs or not os.path.isdir(real_d):
+            continue
+        seen_dirs.add(real_d)
+        try:
+            for entry in os.scandir(real_d):
+                if entry.name in ("timeout", "gtimeout"):
+                    continue
+                dst = safe_bin / entry.name
+                if not dst.exists() and not dst.is_symlink():
+                    try:
+                        os.symlink(entry.path, dst)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    no_timeout_parts.append(str(safe_bin))
+    no_timeout_path = os.pathsep.join(no_timeout_parts)
 
     def _wait_pid_file(pf, limit=8.0):
         deadline = time.monotonic() + limit

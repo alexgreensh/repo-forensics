@@ -244,9 +244,15 @@ class TestPayloadExecution:
                 return -9
 
         proc = StuckProcess()
+        real_popen = subprocess.Popen
+        launched = []
 
         def launch(*args, **kwargs):
+            cmd = args[0] if args else kwargs.get("args")
+            if cmd != ["hook"]:
+                return real_popen(*args, **kwargs)
             assert kwargs["start_new_session"] is True
+            launched.append(cmd)
             return proc
 
         def denied_group_kill(*args):
@@ -255,6 +261,7 @@ class TestPayloadExecution:
         monkeypatch.setattr(scanner.subprocess, "Popen", launch)
         monkeypatch.setattr(scanner.os, "killpg", denied_group_kill)
         completed, timed_out, error = scanner._run_hook_process(["hook"], "", {})
+        assert launched == [["hook"]]
         assert timed_out and completed.stdout == "partial"
         assert proc.timeouts == [scanner.EXEC_TIMEOUT]
         assert proc.killed and proc.reaped
@@ -501,7 +508,8 @@ class TestLinuxBwrapSandbox:
         binds = [cmd[i + 1] for i, a in enumerate(cmd[:-1])
                  if a == "--ro-bind"]
         assert "/" not in binds, "host root must never be bound"
-        allowed = set(scanner._bwrap_system_roots()) | {"/x", "/etc/ld.so.cache"}
+        allowed = set(scanner._bwrap_system_roots()) | {"/x/hook.sh", "/etc/ld.so.cache"}
+        assert "/x" not in binds, "parent directory must not be bound"
         for src in binds:
             assert src in allowed, f"unexpected ro-bind source {src}"
 

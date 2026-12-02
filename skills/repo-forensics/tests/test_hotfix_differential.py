@@ -907,7 +907,9 @@ def test_r5_6_cursor_blocking_command_executes_in_pwsh(tmp_path):
         timeout=20,
         input_text=malicious,
     )
-    assert res_bad.returncode == 2, f"pwsh deny failed: rc={res_bad.returncode} out={res_bad.stdout!r}"
+    # pwsh -Command reports a failing native command as exit 1, not its own code;
+    # Cursor acts on the JSON permission, which must be deny.
+    assert res_bad.returncode != 0, f"pwsh deny failed: rc={res_bad.returncode} out={res_bad.stdout!r}"
     assert json.loads(res_bad.stdout.strip())["permission"] == "deny"
 
 

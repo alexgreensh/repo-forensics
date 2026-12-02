@@ -462,7 +462,7 @@ if [ "$1" = "--inventory" ]; then
         esac
     done
     _rf_inv_self="${BASH_SOURCE[0]}"
-    _rf_inv_dir="${_rf_inv_self%/*}"
+    _rf_inv_dir="${_rf_inv_self%[/\\]*}"  # either separator: Git Bash may pass C:\ paths
     [ "$_rf_inv_dir" = "$_rf_inv_self" ] && _rf_inv_dir="."
     SCRIPT_DIR="$(cd -P -- "$_rf_inv_dir" && pwd -P)"
     FORENSIFY_DIR="$(cd "$SCRIPT_DIR/../../forensify/scripts" 2>/dev/null && pwd)" || {
@@ -474,7 +474,7 @@ fi
 
 # Resolve script directory and any relative path env vars before leaving cwd.
 _rf_self="${BASH_SOURCE[0]}"
-_rf_self_dir="${_rf_self%/*}"
+_rf_self_dir="${_rf_self%[/\\]*}"  # either separator: Git Bash may pass C:\ paths
 [ "$_rf_self_dir" = "$_rf_self" ] && _rf_self_dir="."
 SKILL_DIR="$(cd -P -- "$_rf_self_dir" && pwd -P)"
 unset _rf_self _rf_self_dir
