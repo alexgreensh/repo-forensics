@@ -586,13 +586,12 @@ def stage_base(stage):
 
 
 def invalidate_dl_paths(seg, dl_paths, match_fn):
-    """Clear download taint when a segment definitely replaces or removes a path."""
+    """Clear download taint when a segment definitely replaces, removes, or changes cwd."""
     if not dl_paths: return
     def _drop(target):
         for p in list(dl_paths):
             if match_fn(target, p): dl_paths.discard(p)
-    for target in _redir_trunc_targets(seg):
-        _drop(target)
+    for target in _redir_trunc_targets(seg): _drop(target)
     for st in split_unquoted(seg, split_pipe=True):
         base, rest = stage_base(st)
         if base in ("cp", "mv", "install"):
@@ -614,8 +613,9 @@ def invalidate_dl_paths(seg, dl_paths, match_fn):
                 for a in rest:
                     if a != "-" and not a.startswith("-"): _drop(a)
         elif base == "rm":
-            for a in rest:
-                if not a.startswith("-"): _drop(a)
+            for a in (x for x in rest if not x.startswith("-")): _drop(a)
+        elif base in ("cd", "pushd", "popd"):
+            dl_paths.difference_update({p for p in dl_paths if not p.startswith("/")})
 
 
 def is_stdin_exec_stage(stage, allowed=FORM_A_INTERPS):

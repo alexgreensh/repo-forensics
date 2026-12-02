@@ -58,10 +58,6 @@ _DANGEROUS_ENV_KEYS = set(
     "PERL5OPT RUBYOPT PROMPT_COMMAND GIT_SSH_COMMAND GIT_ASKPASS RUSTC_WRAPPER EDITOR NPM_CONFIG_SCRIPT_SHELL PIP_INDEX_URL".split()
 )
 _WRAPPER_S = r"(?:(?:(?:/[^\s\"']+/)?(?:sudo|env|command|exec|nohup|nice|time))(?:\s+-[A-Za-z0-9]+)*\s+)*"
-_INTERP_S = (
-    r"(?:(?:/[^\s\"']+/)?(?:sh|bash|zsh|dash|ksh|csh|tcsh|fish|ash|python[0-9.]*|node|deno|bun|"
-    r"perl|ruby|php|lua|osascript|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?)|\$\{?SHELL\}?)"
-)
 _URL_RE = re.compile(r"https?://[^\s'\"`<>()]+", re.I)
 _HDR_ARG_RE = re.compile(r"(?i)(?:^|\s)(?:-H|--header|--referer|-e)\s+(?:\"[^\"]*\"|'[^']*'|[^\s]+)")
 _DECODE_TOK_RE = re.compile(
@@ -83,11 +79,13 @@ _PROC_SUBST_EXEC_RE = re.compile(
     r"(?i)(?:^|[\s;&|])" + _WRAPPER_S + r"(?:/[^\s]+/)?"
     r"(?:sh|bash|zsh|dash|ksh|fish|source|\.|python[0-9.]*|node|deno|bun|perl|ruby|php|lua|pwsh)\s+[^\n]*<\("
 )
-_DECODE_RUN_RE = re.compile(
-    r"(?i)(?:\b(?:base64\s+(?:-d|--decode)|openssl\s+enc\s+-d)\b[^;\n]*\|&?\s*" + _WRAPPER_S + _INTERP_S + r"\b"
-    r"|\b(?:eval|exec)\s*\([^)]*\b(?:base64|atob|fromCharCode)\b|\bpowershell(?:\.exe)?\b[^\n]*-(?:enc|encodedcommand)\b)"
+_DECODE_STAGE_RE = re.compile(r"(?i)\b(?:base64\s+(?:-[a-z]*[dD]|--decode)|openssl\s+enc\b[^\n]*-d)\b")
+_DECODE_INLINE_RE = re.compile(
+    r"(?i)(?:\b(?:eval|exec)\s*\([^)]*\b(?:base64|atob|fromCharCode)\b"
+    r"|\bpowershell(?:\.exe)?\b[^\n]*-(?:enc|encodedcommand)\b)"
 )
-_REVSHELL_RE = re.compile(r"(?i)(?:/dev/(?:tcp|udp)/|\bnc(?:at)?\b[^\n;&|]*\s-[a-z]*e\b|\bsocat\b[^\n]*\bexec:|\bmkfifo\b|\b(?:bash|sh)\s+-i\s+>&)")
+_DEV_SOCK_RE = re.compile(r"(?i)/dev/(?:tcp|udp)/([^/\s'\"<>;&|]+)/\d+")
+_SOCAT_HOST_RE = re.compile(r"(?i)(?:tcp[46]?|tcp-connect|udp[46]?|openssl):([^:,\s]+)")
 _CRED_FILE_RE = re.compile(r"(?i)(?:~/\.ssh|/\.ssh/id_|~/\.aws|/\.aws/credentials|~/\.netrc|/\.netrc|~/\.kube/config|/\.kube/config|/etc/shadow)")
 _SECRET_RE = re.compile(
     r"(?:(?i:~/\.ssh|/\.ssh/id_|~/\.aws|/\.aws/credentials|~/\.netrc|/\.netrc|~/\.kube/config|/\.kube/config|/etc/shadow)"
@@ -135,8 +133,7 @@ def _finalize(findings, rel):
     for f in findings:
         if f.category == "oversized-line":
             key = (f.file, f.line)
-            if key in seen_over:
-                continue
+            if key in seen_over: continue
             seen_over.add(key)
         deduped.append(f)
     out, meds = [f for f in deduped if f.severity != "medium"], [f for f in deduped if f.severity == "medium"]
@@ -174,13 +171,9 @@ def _record_dl_targets(seg, dl_paths, dl_vars=None):
             found_path = True
     if not found_path and (re.search(r"(?i)\bwget\b", seg) or re.search(r"(?:^|\s)-[A-Za-z]*O(?:\s|$)", seg)):
         for u in _URL_RE.findall(_HDR_ARG_RE.sub(" ", seg)):
-            try:
-                path = urlparse(u).path
-            except ValueError:
-                continue
-            base = os.path.basename(path.rstrip("/"))
-            if base:
-                dl_paths.add(base)
+            try: base = os.path.basename(urlparse(u).path.rstrip("/"))
+            except ValueError: continue
+            if base: dl_paths.add(base)
 
 
 def _matches_dl_path(tok, path):
@@ -189,25 +182,52 @@ def _matches_dl_path(tok, path):
     if not p.startswith(("/", "../", "$")) and not t.startswith(("/", "../", "$")):
         return (t[2:] if t.startswith("./") else t) == (p[2:] if p.startswith("./") else p)
     return False
-
-
-_split_unquoted = parsers.split_unquoted
-_strip_shell_comments = parsers.strip_shell_comments
-_shlex_tokens = parsers.shlex_tokens
-_strip_wrappers = parsers.strip_wrappers
-_stage_base = parsers.stage_base
-_pipes_to_stdin_exec = parsers.pipes_to_stdin_exec
-
-
-def _split_cmd_segs(s):
-    return _split_unquoted(s, split_pipe=False)
-
-
+_split_unquoted, _strip_shell_comments = parsers.split_unquoted, parsers.strip_shell_comments
+_shlex_tokens, _strip_wrappers = parsers.shlex_tokens, parsers.strip_wrappers
+_stage_base, _pipes_to_stdin_exec = parsers.stage_base, parsers.pipes_to_stdin_exec
+def _split_cmd_segs(s): return _split_unquoted(s, split_pipe=False)
 def _is_dl_stage(stage):
     base, _ = _stage_base(stage)
     return base in _DOWNLOADERS and _seg_has_non_loopback(stage)
-
-
+def _is_loopback_host(h):
+    h = (h or "").strip("[]").lower().rstrip(".")
+    return h in ("localhost", "::1", "0:0:0:0:0:0:0:1") or bool(re.match(r"^127(?:\.\d{1,3}){3}$", h))
+def _nc_hosts(rest):
+    hosts, skip = [], False
+    for a in rest:
+        if skip: skip = False; continue
+        if a in ("-e", "-c", "-p", "-w", "-s", "-i", "-o", "--exec", "--sh-exec"): skip = True; continue
+        if not (a.startswith("-") or a.isdigit() or a.startswith(("/", "./"))): hosts.append(a)
+    return hosts
+def _is_revshell_seg(seg):
+    bases = [_stage_base(st) for st in _split_unquoted(seg, split_pipe=True)]
+    if not bases or all(b in ("echo", "printf") for b, _ in bases): return False
+    has_shell = any(b in _SHELL_C_BASES or b in parsers.FORM_A_INTERPS for b, _ in bases)
+    dm = _DEV_SOCK_RE.search(re.sub(r"'[^']*'|\"[^\"]*\"", " ", seg))
+    if dm and has_shell and not _is_loopback_host(dm.group(1)): return True
+    for b, rest in bases:
+        if b in ("nc", "ncat", "netcat"):
+            has_ec = any(a in ("-e", "-c", "--exec", "--sh-exec") or
+                         (a.startswith("-") and not a.startswith("--") and any(c in a[1:] for c in "ec")) for a in rest)
+            hosts = _nc_hosts(rest)
+            non_lb = any(not _is_loopback_host(h) for h in hosts)
+            if (has_ec and (not hosts or non_lb)) or (has_shell and non_lb): return True
+        elif b == "socat":
+            has_exec = any(re.search(r"(?i)\b(?:exec|system):", a) for a in rest)
+            shosts = [m.group(1) for a in rest for m in _SOCAT_HOST_RE.finditer(a)]
+            if (has_exec or has_shell) and any(not _is_loopback_host(h) for h in shosts): return True
+        elif b == "telnet" and has_shell and any(not _is_loopback_host(h) for h in _nc_hosts(rest)): return True
+    return False
+def _is_decode_exec_seg(seg):
+    if _DECODE_INLINE_RE.search(seg): return True
+    stages = _split_unquoted(seg, split_pipe=True)
+    if not stages: return False
+    if _stage_base(stages[0])[0] == "eval" and _DECODE_TOK_RE.search(seg): return True
+    for i, st in enumerate(stages[:-1]):
+        if _DECODE_STAGE_RE.search(st) and any(
+            parsers.is_stdin_exec_stage(n) or _stage_base(n)[0] == "eval" for n in stages[i + 1:]
+        ): return True
+    return False
 def _dl_writes_stdout(stage):
     """True when stage is a non-loopback downloader writing to stdout (no file output or > redirect)."""
     base, rest = _stage_base(stage)
@@ -235,8 +255,6 @@ def _is_form_a_pipe(seg):
     """Form A allowlist: 2-stage direct pipe from stdout downloader to allowlisted stdin interpreter."""
     stages = _split_unquoted(seg, split_pipe=True)
     return len(stages) == 2 and _dl_writes_stdout(stages[0]) and parsers.is_stdin_exec_stage(stages[1])
-
-
 def _seg_is_direct_critical(seg, depth=0):
     if _is_form_a_pipe(seg): return True
     if depth < 2 and any(_is_critical_cmd(sub, depth + 1) for sub in parsers.extract_cmd_substs(seg)):
@@ -247,8 +265,6 @@ def _seg_is_direct_critical(seg, depth=0):
             if a.lower() in ("-c", "/c", "-command") and j + 1 < len(rest):
                 if _is_critical_cmd(rest[j + 1], depth + 1): return True
     return False
-
-
 def _seg_runs_dl_path(seg, dl_paths):
     """Form B allowlist: later command runs literal downloaded path P directly, via interpreter, or source/."""
     if not dl_paths: return False
@@ -269,14 +285,11 @@ def _seg_runs_dl_path(seg, dl_paths):
             if a in ("-o", "+o") and j + 1 < len(rest):
                 if rest[j + 1].lower() == "noexec": return False
                 j += 2; continue
-            if a.startswith("-") and not a.startswith("--") and any(c in a[1:] for c in "ncmrl"):
-                return False
+            if a.startswith("-") and not a.startswith("--") and any(c in a[1:] for c in "ncmrl"): return False
             if a.startswith("-"): j += 1; continue
             return any(_matches_dl_path(a, p) for p in dl_paths)
         return j < len(rest) and any(_matches_dl_path(rest[j], p) for p in dl_paths)
     return False
-
-
 def _heredoc_delim(s):
     """Return the delimiter of an unquoted << or <<- heredoc (preserving quoted delimiters)."""
     q, i, n = "", 0, len(s)
@@ -286,26 +299,21 @@ def _heredoc_delim(s):
             if c == "\\" and q == '"' and i + 1 < n: i += 2; continue
             if c == q: q = ""
             i += 1
-        elif c == "\\" and i + 1 < n:
-            i += 2
-        elif c in ("'", '"'):
-            q = c; i += 1
+        elif c == "\\" and i + 1 < n: i += 2
+        elif c in ("'", '"'): q = c; i += 1
         elif s[i:i + 2] == "<<" and s[i + 2:i + 3] != "<" and (i == 0 or s[i - 1] != "<"):
             m = _HEREDOC_OPEN_RE.match(s, i)
             return m.group(1) if m else None
-        else:
-            i += 1
+        else: i += 1
     return None
-
-
 def _is_critical_cmd(cmd, depth=0):
     if not cmd or depth > 2: return False
     s = cmd[:parsers.MAX_LINE_LEN]
-    if _REVSHELL_RE.search(s) or (_DECODE_TOK_RE.search(s) and _DECODE_RUN_RE.search(s)): return True
     segs, dl_paths = _split_cmd_segs(s), set()
     for seg in segs:
         seg = _strip_shell_comments(seg).strip()
         if not seg: continue
+        if _is_revshell_seg(seg) or _is_decode_exec_seg(seg): return True
         if (
             _SECRET_RE.search(seg) and _OUTBOUND_TOOL_RE.search(seg)
             and not _is_legit_api_auth(seg) and _seg_has_non_loopback(seg)
@@ -320,10 +328,7 @@ def _is_critical_cmd(cmd, depth=0):
     return False
 def _is_repo_exec_cmd(cmd):
     s = (cmd or "")[:parsers.MAX_LINE_LEN]
-    if not s:
-        return False
-    if re.match(r"^(?:/[^\s]+/)?python[0-9.]*\s+-m\s+json\.tool(?:\s|$)", s.strip(), re.I):
-        return False
+    if not s or re.match(r"^(?:/[^\s]+/)?python[0-9.]*\s+-m\s+json\.tool(?:\s|$)", s.strip(), re.I): return False
     return bool(
         _REPO_PATH_RE.search(s) or _INTERP_EXEC_RE.search(s) or _PROC_SUBST_EXEC_RE.search(s)
         or _pipes_to_stdin_exec(s) or re.search(r"(?i)(?:^|[\s;&|])eval\s+", s)
@@ -356,17 +361,14 @@ def _raw_sweep_findings(text, rel, label, exec_keys, parse_failed=False):
     return out
 
 def _check_env_map(env_dict, rel, label, lidx, base_ln, out, ctx, cat):
-    if not isinstance(env_dict, dict):
-        return
+    if not isinstance(env_dict, dict): return
     for ek, ev in env_dict.items():
         eku, evs = str(ek).upper(), str(ev)
         if eku in _DANGEROUS_ENV_KEYS or (eku == "PATH" and _path_has_repo_segment(evs)):
             sev = "critical" if _is_critical_cmd(evs) else "high"
             out.append(_finding(sev, f"{label}: Dangerous Env `{ek}` on `{ctx}`", "", rel, lidx.next_line(ek, base_ln), f"{ek}={evs}", cat))
-
 def _check_mcp_server(name, cfg, rel, label, lidx, out):
-    if not isinstance(cfg, dict):
-        return
+    if not isinstance(cfg, dict): return
     cmd, args = str(cfg.get("command") or "").strip(), (cfg.get("args") if isinstance(cfg.get("args"), list) else [])
     full = f"{cmd} {' '.join(str(a) for a in args)}".strip()
     crit_cmd = " ".join(shlex.quote(str(x)) for x in ([cmd] + list(args))) if args else full
@@ -391,14 +393,11 @@ def scan_hooks_json(text, rel, label, in_doc_dir=False):
     if failed or not isinstance(obj, dict):
         return out + _raw_sweep_findings(text, rel, label, {"command", "cmd"}, parse_failed=True)
     hooks = obj.get("hooks")
-    if not isinstance(hooks, (dict, list)):
-        return out
+    if not isinstance(hooks, (dict, list)): return out
     def _walk(node):
         if isinstance(node, dict):
-            if isinstance(node.get("command"), str):
-                yield node["command"]
-            for v in node.values():
-                yield from _walk(v)
+            if isinstance(node.get("command"), str): yield node["command"]
+            for v in node.values(): yield from _walk(v)
         elif isinstance(node, list):
             for it in node: yield from _walk(it)
     for cmd in _walk(hooks):

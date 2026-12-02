@@ -285,9 +285,18 @@ def _commands_to_entries(value):
     return []
 
 
-def _has_secret_path(text):
+_HOST_ENV_FILE_RE = re.compile(
+    r"(?:~|\$\{?HOME\}?|\$\{localEnv:[^}]+\}|/[^\s'\"`]*)/\.env(?=$|[\s'\"`/;&|])"
+)
+
+
+def _has_secret_path(text, lifecycle_cmd=False):
     """Check if a string references a known host secret path."""
     for sp in SECRET_PATHS:
+        if sp == ".env" and lifecycle_cmd:
+            if _HOST_ENV_FILE_RE.search(text):
+                return sp
+            continue
         if sp in text:
             return sp
     return None
@@ -309,7 +318,8 @@ def scan_devcontainer(file_path, rel_path, repo_root=None):
         return findings
 
     # --- Mounts: host secret exposure ---
-    for mount in data.get("mounts", []):
+    mounts = data.get("mounts")
+    for mount in (mounts if isinstance(mounts, list) else []):
         mount_str = mount if isinstance(mount, str) else json.dumps(mount)
         secret = _has_secret_path(mount_str)
         if secret:
@@ -398,7 +408,7 @@ def scan_devcontainer(file_path, rel_path, repo_root=None):
         if raw is None:
             continue
         for cmd, argv in _commands_to_entries(raw):
-            secret = _has_secret_path(cmd)
+            secret = _has_secret_path(cmd, lifecycle_cmd=True)
             if secret:
                 findings.append(core.Finding(
                     scanner=SCANNER_NAME, severity="critical",
