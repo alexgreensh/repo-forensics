@@ -48,7 +48,7 @@ def _hook_command(script_name):
     script = root / "hooks" / script_name
     if not script.exists():
         print(f"[repo-forensics] WARNING: {script} not found", file=sys.stderr)
-    return f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{_dq(root)}" bash "{_dq(script)}"'
+    return f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{_dq(root)}" /bin/bash "{_dq(script)}"'
 
 
 def _managed_hooks():

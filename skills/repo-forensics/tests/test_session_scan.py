@@ -82,7 +82,7 @@ def test_stub_forensics_round_trips_json_through_bash(tmp_dir, monkeypatch):
 
 def test_missing_bash_keeps_changed_item_uncleared(tmp_dir, monkeypatch):
     stub_forensics(tmp_dir, monkeypatch, {"findings": []}, 0)
-    monkeypatch.setattr(session_scan, "_bash_executable", lambda: None)
+    monkeypatch.setattr(session_scan, "_bash_executable", lambda scanned_root=None: None)
     uncleared = []
     findings = session_scan.deep_scan_item(
         tmp_dir, "test", "plugin", uncleared_sink=uncleared,
@@ -838,8 +838,7 @@ class TestDeepScanItem:
         """Windows lacks os.killpg and signal.SIGKILL; direct proc.kill is used."""
         class FakeProc:
             def __init__(self):
-                self.killed = False
-                self.wait_calls = []
+                self.pid, self.returncode, self.killed, self.wait_calls = 12345, None, False, []
 
             def kill(self):
                 self.killed = True
@@ -848,13 +847,10 @@ class TestDeepScanItem:
                 self.wait_calls.append(timeout)
 
         proc = FakeProc()
-        monkeypatch.delattr(session_scan.os, 'killpg', raising=False)
-        monkeypatch.delattr(session_scan.signal, 'SIGKILL', raising=False)
-
-        session_scan._kill_process_group(12345, proc)
-
-        assert proc.killed is True
-        assert proc.wait_calls == [2]
+        monkeypatch.delattr(session_scan._proc_group.os, 'killpg', raising=False)
+        monkeypatch.delattr(session_scan._proc_group.signal, 'SIGKILL', raising=False)
+        session_scan._proc_group.kill_process_group(12345, proc)
+        assert proc.killed is True and len(proc.wait_calls) == 1 and 0 < proc.wait_calls[0] <= 2
 
     def test_unparseable_output_fallback(self, tmp_dir, monkeypatch):
         script = os.path.join(tmp_dir, "bad_forensics.sh")

@@ -38,6 +38,7 @@ Created by Alex Greenshpun.
 
 import json
 import os
+import re
 import sys
 
 # --- Adapters ---------------------------------------------------------------
@@ -411,28 +412,31 @@ def plugin_root(env=None):
     return root.strip() if isinstance(root, str) and root.strip() else None
 
 
+def _manifest_name(root):
+    """The scope manifest the Cursor gate selected, if it names one that exists."""
+    name = os.environ.get("REPO_FORENSICS_INSTALL_MANIFEST", "")
+    if re.match(r"\Ainstall-manifest\.(?:user|project)-[0-9a-f]{16}\.json\Z", name) \
+            and os.path.lexists(os.path.join(root, name)):
+        return name
+    return INSTALL_MANIFEST_NAME
+
+
 def check_install_integrity(root, required_rel=PRE_SCAN_REL):
-    """Classify the runtime state of an installed plugin root (PRD v3 R8).
-
-    Returns (state, detail):
-      INTEGRITY_OK        - nothing to worry about (also: no root to check).
-      INTEGRITY_TAMPER    - the install manifest claims a file that is gone,
-                            or the manifest itself is unreadable/corrupt.
-                            The blocking path must DENY.
-      INTEGRITY_UNCLAIMED - `required_rel` is absent and no manifest claims it.
-                            Genuinely not installed here: allow, but loudly.
-
-    "Scanner absent" and "scanner deleted" are the same observation at runtime;
-    the manifest is what tells them apart. Checking it BEFORE the allow branch
-    is the whole point — otherwise deleting pre_scan.py silently converts a
-    failClosed blocker into approve-and-warn.
-    """
+    """Distinguish missing claimed files (tampering) from an incomplete installation."""
     if not root:
         return INTEGRITY_OK, ""
 
-    manifest_path = os.path.join(root, INSTALL_MANIFEST_NAME)
+    manifest_path = os.path.join(root, _manifest_name(root))
+    local = sys.argv[1:4] == ["--adapter", "cursor", "--cursor-manifest"]
+    if local:
+        # Only the gate's argv may select a config-local file. Env stays basename-only.
+        from _cursor_scope import MANIFEST
+        path = sys.argv[4] if len(sys.argv) > 4 else ""
+        if not os.path.isabs(path) or os.path.basename(path) != MANIFEST:
+            return INTEGRITY_TAMPER, "Cursor install manifest missing or invalid: {}".format(path)
+        manifest_path = path
     manifest = None
-    if os.path.exists(manifest_path):
+    if local or os.path.lexists(manifest_path):
         try:
             with open(manifest_path, "r") as handle:
                 manifest = json.load(handle)

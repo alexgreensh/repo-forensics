@@ -218,6 +218,8 @@ Known limits: the PowerShell check is a bounded detector for the common download
 
 Do not assume those families are covered. The tested PowerShell profile writes are covered.
 
+On Windows, native Python reads `USERPROFILE`, so the relative-`HOME` defence in the shell wrappers is POSIX only.
+
 ### Dead-anchor coverage and known scope (Skilljacking / repojacking)
 
 `dead_anchors` (motivated by AIR's *Skilljacking* research, plus the *Circus of

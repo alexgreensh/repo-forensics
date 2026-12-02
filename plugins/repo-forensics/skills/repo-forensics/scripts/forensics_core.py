@@ -54,7 +54,7 @@ _GIT_EXEC_CONFIG_OVERRIDES = (
 )
 
 
-def _hardened_git_env():
+def _hardened_git_env(scanned_root=None, safe_path=None):
     """Minimal environment for a hardened git call.
 
     Deliberately does NOT inherit the parent environment wholesale: it drops any
@@ -62,9 +62,10 @@ def _hardened_git_env():
     forces system+global config off, so the only config git sees is the inert
     `-c` override set. PATH/HOME are preserved so git and coreutils resolve.
     """
+    from _safe_exec import safe_child_home, safe_child_path
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "PATH": safe_path if safe_path is not None else safe_child_path(scanned_root=scanned_root),
+        "HOME": safe_child_home(),
         "LANG": "C.UTF-8",
         "GIT_PAGER": "cat",
         "GIT_TERMINAL_PROMPT": "0",
@@ -75,22 +76,21 @@ def _hardened_git_env():
 
 
 def run_git_hardened(repo_path, *git_args, timeout=15, check=False):
-    """Run a read-only git command that a hostile repo cannot turn into RCE.
-
-    Prepends the exec-capable-config overrides, uses the hardened env, and
-    swallows the ways a git call can fail (missing binary, non-zero exit,
-    timeout, OS error) by returning None. Callers pass only read-only
-    subcommands. This is the single choke point for every git subprocess in the
-    scanner; do not build a bare `["git", ...]` command anywhere else.
-    """
-    cmd = ["git"]
+    """Run a read-only git command with exec-capable config overrides and a
+    hardened env. Single choke point for every git subprocess in the scanner."""
+    from _safe_exec import resolve_tool_and_path
+    git_bin, _, safe_path = resolve_tool_and_path("git", scanned_root=repo_path)
+    if not git_bin:
+        return None
+    env = _hardened_git_env(scanned_root=repo_path, safe_path=safe_path)
+    cmd = [git_bin]
     for override in _GIT_EXEC_CONFIG_OVERRIDES:
         cmd += ["-c", override]
     cmd += [str(a) for a in git_args]
     try:
         return subprocess.run(
             cmd, cwd=repo_path, capture_output=True, text=True,
-            timeout=timeout, check=check, env=_hardened_git_env(),
+            timeout=timeout, check=check, env=env,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
             FileNotFoundError, OSError):

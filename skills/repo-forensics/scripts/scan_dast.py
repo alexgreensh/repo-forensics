@@ -31,6 +31,9 @@ Created by Alex Greenshpun
 """
 
 import os
+import re
+import selectors
+import shlex
 import sys
 import json
 import shutil
@@ -41,6 +44,13 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
+import _proc_group
+from _safe_exec import (
+    REFUSED_INSIDE_SCANNED_ROOT_MSG,
+    resolve_tool,
+    resolve_tool_with_reason,
+    safe_child_path,
+)
 
 SCANNER_NAME = "dast"
 
@@ -51,14 +61,14 @@ MAX_OUTPUT_BYTES = 1024 * 100  # 100KB - anything more is amplification
 # macOS Seatbelt sandbox profile (denies network + all writes + /Users reads,
 # re-allows reads on the specific hook script via HOOK_PATH/HOOK_DIR -D params)
 SANDBOX_PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dast_sandbox.sb')
-# Resolve dynamically: sandbox-exec is a macOS-only tool, but absolute FHS
-# paths are not guaranteed on non-FHS systems.
-_SANDBOX_EXEC = shutil.which('sandbox-exec') or '/usr/bin/sandbox-exec'
-SANDBOX_AVAILABLE = os.path.exists(_SANDBOX_EXEC) and os.path.exists(SANDBOX_PROFILE)
+# Resolved with scanned_root in main() (or at import time when imported as a module).
+_SANDBOX_EXEC = '/usr/bin/sandbox-exec'
+SANDBOX_AVAILABLE = False
 
 # Linux bubblewrap sandbox (fallback when macOS Seatbelt is unavailable).
 # CI hosts can have bwrap installed while forbidding unprivileged namespaces.
-_BWRAP_EXEC = shutil.which("bwrap")
+_BWRAP_EXEC = None
+BWRAP_AVAILABLE = False
 
 # Namespace isolation applied to every sandboxed run. Network stays unshared
 # (no exfiltration); PID and IPC namespaces keep the hook from signalling or
@@ -160,15 +170,8 @@ def _build_bwrap_exec_cmd(exec_cmd, hook_real):
     resolved = os.path.realpath(cmd[0])
     if os.path.exists(resolved):
         cmd[0] = resolved
-    hook_dir = os.path.dirname(hook_real)
-    if hook_dir == "/tmp":
-        # The fresh tmpfs sits at /tmp. Re-binding the directory would expose
-        # the HOST /tmp (agent sockets, other sessions' temp files), so bind
-        # only the hook file itself. A hook directly in /tmp that sources
-        # siblings cannot load them -- fail closed for that layout.
-        hook_bind = ["--ro-bind", hook_real, hook_real]
-    else:
-        hook_bind = ["--ro-bind", hook_dir, hook_dir]
+    # Bind ONLY the validated hook file itself, never its containing directory.
+    hook_bind = ["--ro-bind", hook_real, hook_real]
     # --chdir: the launcher runs with cwd=tempfile.gettempdir(), which need
     # not exist inside the minimal rootfs (TMPDIR can point anywhere); an
     # unstartable child would exit before any observable output and read as
@@ -193,7 +196,7 @@ def _bwrap_usable():
     try:
         probe = subprocess.run(
             [_BWRAP_EXEC] + _bwrap_fs_args(_bwrap_extra_binds(shell))
-            + _BWRAP_NS_ARGS + ["--chdir", "/tmp"] + [shell, "-c", "pass"],
+            + _BWRAP_NS_ARGS + ["--chdir", "/tmp"] + [shell, "-I", "-c", "pass"],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=3, cwd="/",
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -201,7 +204,24 @@ def _bwrap_usable():
     return probe.returncode == 0
 
 
-BWRAP_AVAILABLE = _bwrap_usable()
+def _resolve_sandbox_tools(scanned_root=None):
+    """Resolve sandbox binaries on PATH, excluding executables under scanned_root.
+
+    Returns a list of tool names refused because they resolved inside scanned_root.
+    """
+    global _SANDBOX_EXEC, SANDBOX_AVAILABLE, _BWRAP_EXEC, BWRAP_AVAILABLE
+    refused = []
+    sb_bin, sb_reason = resolve_tool_with_reason('sandbox-exec', scanned_root=scanned_root)
+    if sb_reason == "inside_scanned_root":
+        refused.append('sandbox-exec')
+    _SANDBOX_EXEC = sb_bin or '/usr/bin/sandbox-exec'
+    SANDBOX_AVAILABLE = os.path.exists(_SANDBOX_EXEC) and os.path.exists(SANDBOX_PROFILE)
+    bw_bin, bw_reason = resolve_tool_with_reason("bwrap", scanned_root=scanned_root)
+    if bw_reason == "inside_scanned_root":
+        refused.append('bwrap')
+    _BWRAP_EXEC = bw_bin
+    BWRAP_AVAILABLE = _bwrap_usable()
+    return refused
 
 # 8 malicious payload types for hook testing
 PAYLOADS = [
@@ -325,10 +345,10 @@ def _safe_env_path():
     user = os.environ.get('USER') or os.path.basename(home)
     if user:
         dirs.append(f'/etc/profiles/per-user/{user}/bin')
-    return ':'.join(d for d in dirs if os.path.isdir(d))
+    return ':'.join(d for d in dirs if os.path.isdir(d)) or '/usr/bin:/bin'
 
 
-def build_safe_env(extra_vars=None):
+def build_safe_env(extra_vars=None, scanned_root=None):
     """Build a minimal, safe environment for sandboxed execution."""
     safe_env = {
         'PATH': _safe_env_path(),
@@ -338,63 +358,233 @@ def build_safe_env(extra_vars=None):
     }
     if extra_vars:
         safe_env.update(extra_vars)
+    safe_env['PATH'] = safe_child_path(safe_env.get('PATH'), scanned_root=scanned_root)
     return safe_env
+
+
+_INTERPRETER_BASENAMES = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "python", "python3",
+})
+_PYTHON_VERSIONED_RE = re.compile(r"^python3(?:\.\d+)?$")
+
+
+def _is_supported_interpreter_name(name):
+    return name in _INTERPRETER_BASENAMES or bool(_PYTHON_VERSIONED_RE.match(name))
+
+
+def _extract_hook_script(cmd, repo_path):
+    """Identify the hook script path from a hook command.
+
+    Parses supported interpreter forms first (bash/sh/python by bare name or
+    absolute system path, plus /usr/bin/env <interp>) and returns the script
+    operand so containment checks apply to the script rather than /bin/bash.
+    """
+    try:
+        parts = shlex.split(cmd)
+    except ValueError:
+        parts = cmd.split()
+    if not parts:
+        return None
+
+    first = parts[0]
+    first_base = os.path.basename(first)
+    idx = 0
+    using_interp = False
+
+    if first == "env" or (os.path.isabs(first) and first_base == "env"):
+        idx = 1
+        while idx < len(parts) and (parts[idx].startswith("-") or "=" in parts[idx]):
+            idx += 1
+        if idx < len(parts) and _is_supported_interpreter_name(os.path.basename(parts[idx])):
+            using_interp = True
+            idx += 1
+    elif _is_supported_interpreter_name(first_base):
+        if not os.path.isabs(first):
+            using_interp = True
+            idx = 1
+        else:
+            # Absolute system interpreter (outside repo_path)
+            repo_real = os.path.realpath(repo_path)
+            first_real = os.path.realpath(first)
+            try:
+                in_repo = os.path.commonpath((repo_real, first_real)) == repo_real
+            except ValueError:
+                in_repo = False
+            if not in_repo:
+                using_interp = True
+                idx = 1
+
+    if using_interp:
+        while idx < len(parts):
+            tok = parts[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok in ("-c", "-m"):
+                return None
+            if tok.startswith("-") and len(tok) > 1:
+                idx += 1
+                continue
+            break
+        if idx < len(parts):
+            operand = parts[idx]
+            candidate = operand if os.path.isabs(operand) else os.path.join(repo_path, operand)
+            if os.path.isfile(candidate) or os.path.islink(candidate):
+                return candidate
+        return None
+
+    for part in parts:
+        candidate = part if os.path.isabs(part) else os.path.join(repo_path, part)
+        if os.path.isfile(candidate) or os.path.islink(candidate):
+            return candidate
+    return None
+
+
+def _has_real_fds(proc):
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is None:
+            continue
+        try:
+            fd = stream.fileno()
+            if not isinstance(fd, int) or fd < 0:
+                return False
+        except (AttributeError, OSError, ValueError):
+            return False
+    return True
+
+
+def _communicate_no_reap(proc, payload_input, timeout):
+    """Exchange stdin/stdout/stderr and wait for exit WITHOUT reaping proc."""
+    if not _has_real_fds(proc):
+        try:
+            out, err = proc.communicate(payload_input, timeout=timeout)
+            timed_out = False
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            out, err = exc.stdout or b"", exc.stderr or b""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        if isinstance(err, bytes):
+            err = err.decode("utf-8", "replace")
+        return out or "", err or "", timed_out
+    deadline = time.monotonic() + max(0.0, timeout)
+    in_bytes = (payload_input or "").encode("utf-8", "replace")
+    in_view = memoryview(in_bytes)
+    in_offset = 0
+    out_chunks = []
+    err_chunks = []
+    timed_out = False
+
+    sel = selectors.DefaultSelector()
+    try:
+        if proc.stdin is not None:
+            if in_bytes:
+                os.set_blocking(proc.stdin.fileno(), False)
+                sel.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+            else:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        for stream, tag in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
+            if stream is not None:
+                os.set_blocking(stream.fileno(), False)
+                sel.register(stream, selectors.EVENT_READ, tag)
+
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                timed_out = True
+                break
+            events = sel.select(timeout=min(0.05, remaining))
+            for key, _mask in events:
+                tag = key.data
+                stream = key.fileobj
+                if tag == "stdin":
+                    try:
+                        written = os.write(stream.fileno(), in_view[in_offset:])
+                        in_offset += written
+                        if in_offset >= len(in_bytes):
+                            sel.unregister(stream)
+                            stream.close()
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        sel.unregister(stream)
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                else:
+                    try:
+                        chunk = os.read(stream.fileno(), 65536)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if chunk:
+                        (out_chunks if tag == "stdout" else err_chunks).append(chunk)
+                    else:
+                        sel.unregister(stream)
+    finally:
+        sel.close()
+
+    if not timed_out:
+        remaining = deadline - time.monotonic()
+        if not _proc_group.wait_leader_exited_no_reap(proc, max(0.0, remaining)):
+            timed_out = True
+
+    stdout = b"".join(out_chunks).decode("utf-8", "replace")
+    stderr = b"".join(err_chunks).decode("utf-8", "replace")
+    return stdout, stderr, timed_out
 
 
 def _run_hook_process(command, payload_input, env):
     """Own a POSIX process group, including children retaining output pipes."""
     if os.name != "posix":
         raise OSError("DAST process-group isolation requires POSIX")
-    proc = subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, errors="replace", env=env,
-        cwd=tempfile.gettempdir(), start_new_session=True,
+    _proc_group.install_signal_handlers()
+    proc, pgid = _proc_group.launch_tracked_subprocess(
+        lambda: subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env,
+            cwd=tempfile.gettempdir(), start_new_session=True,
+        ),
+        start_new_session=True,
     )
     stdout, stderr = "", ""
     timed_out = False
     cleanup_errors = []
     try:
-        try:
-            stdout, stderr = proc.communicate(payload_input, timeout=EXEC_TIMEOUT)
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            stdout, stderr = exc.stdout or b"", exc.stderr or b""
+        stdout, stderr, timed_out = _communicate_no_reap(
+            proc, payload_input, EXEC_TIMEOUT
+        )
     finally:
-        # Even a successful hook can leave a background child running after
-        # closing its pipes. The whole group belongs to this one invocation.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError as exc:
-            cleanup_errors.append(f"process group could not be killed: {exc}")
+        # Leader is still unreaped here, so pgid == proc.pid is still pinned
+        # and cannot have been recycled. Kill any surviving descendants (even
+        # on normal leader exit when a grandchild closed stdout) BEFORE reaping.
+        if proc.returncode is None and (pgid == proc.pid or pgid is None):
             try:
-                proc.kill()
-            except OSError as kill_exc:
-                cleanup_errors.append(f"launcher could not be killed: {kill_exc}")
-        try:
-            if timed_out:
-                # Never let an escaped child holding a pipe turn cleanup into
-                # an unbounded communicate(), even after the launcher exits.
-                stdout, stderr = proc.communicate(timeout=PROCESS_CLEANUP_TIMEOUT)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            cleanup_errors.append(f"process cleanup did not complete: {exc}")
-        finally:
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                if pipe is not None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError as exc:
+                # EPERM/ESRCH are harmless only once no group member is alive.
+                if not _proc_group.group_signal_failure_is_benign(proc, exc):
+                    cleanup_errors.append(f"process group could not be killed: {exc}")
                     try:
-                        pipe.close()
-                    except OSError as exc:
-                        cleanup_errors.append(f"process pipe could not be closed: {exc}")
-            try:
-                proc.wait(timeout=PROCESS_CLEANUP_TIMEOUT)
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                cleanup_errors.append(f"launcher could not be reaped: {exc}")
-    # TimeoutExpired carries bytes even when Popen was opened in text mode.
-    if isinstance(stdout, bytes):
-        stdout = stdout.decode("utf-8", "replace")
-    if isinstance(stderr, bytes):
-        stderr = stderr.decode("utf-8", "replace")
+                        proc.kill()
+                    except OSError as kill_exc:
+                        cleanup_errors.append(f"launcher could not be killed: {kill_exc}")
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None and not pipe.closed:
+                try:
+                    pipe.close()
+                except OSError as exc:
+                    cleanup_errors.append(f"process pipe could not be closed: {exc}")
+        try:
+            proc.wait(timeout=PROCESS_CLEANUP_TIMEOUT)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            cleanup_errors.append(f"launcher could not be reaped: {exc}")
+        _proc_group.unregister_child(proc)
     return (subprocess.CompletedProcess(command, proc.returncode, stdout, stderr),
             timed_out, "; ".join(cleanup_errors))
 
@@ -405,21 +595,33 @@ def execute_hook_with_payload(hook, payload, repo_path):
     findings = []
     cmd = hook['command']
 
-    # Determine how to execute - extract the script path
-    parts = cmd.split()
-    if not parts:
-        return findings
-
-    # For shell commands, we need to identify the actual script
-    script_path = None
-    for part in parts:
-        candidate = part if os.path.isabs(part) else os.path.join(repo_path, part)
-        if os.path.isfile(candidate):
-            script_path = candidate
-            break
-
+    script_path = _extract_hook_script(cmd, repo_path)
     if script_path is None:
         # Command might be a direct shell invocation, skip for safety
+        return findings
+
+    # Validate hook path against the canonical scan root before constructing
+    # either sandbox policy (rejects host paths and symlinks escaping repo_path).
+    repo_real = os.path.realpath(repo_path)
+    hook_real = os.path.realpath(script_path)
+    try:
+        inside_repo = os.path.commonpath((repo_real, hook_real)) == repo_real
+    except ValueError:
+        inside_repo = False
+    if not inside_repo:
+        if payload == PAYLOADS[0]:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="high",
+                title=f"DAST hook target outside repository: {hook['event']}",
+                description=(
+                    "Hook command references a file that resolves outside the "
+                    "scanned repository (including via symlink); sandbox access "
+                    "and execution were refused."
+                ),
+                file=hook['source'], line=0,
+                snippet=cmd[:120],
+                category="dast-hook-escape",
+            ))
         return findings
 
     def mark_incomplete(reason):
@@ -440,7 +642,7 @@ def execute_hook_with_payload(hook, payload, repo_path):
     # Sanitize env vars: strip null bytes (OS rejects them)
     raw_extra = payload.get('env_extra', {})
     clean_extra = {k: v.replace('\x00', '') for k, v in raw_extra.items()}
-    env = build_safe_env(clean_extra)
+    env = build_safe_env(clean_extra, scanned_root=repo_path)
 
     result = {
         'timed_out': False,
@@ -456,51 +658,31 @@ def execute_hook_with_payload(hook, payload, repo_path):
 
     # Use explicit interpreter for shell scripts (handles broken shebangs)
     if script_path.endswith(('.sh', '.bash')):
-        exec_cmd = [shutil.which('bash') or '/bin/bash', script_path]
+        bash_bin, bash_reason = resolve_tool_with_reason('bash', scanned_root=repo_path)
+        if bash_reason == "inside_scanned_root" and payload == PAYLOADS[0]:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="high",
+                title=REFUSED_INSIDE_SCANNED_ROOT_MSG,
+                description="Tool 'bash' on PATH resolved inside the scanned repository and was refused.",
+                file=hook['source'], line=0,
+                snippet="bash",
+                category="path-hijack",
+            ))
+        exec_cmd = [bash_bin or '/bin/bash', hook_real]
     elif script_path.endswith('.py'):
-        exec_cmd = [sys.executable, script_path]
+        exec_cmd = [sys.executable, hook_real]
     else:
-        exec_cmd = [script_path]
+        exec_cmd = [hook_real]
 
-    # Wrap in macOS Seatbelt sandbox. The profile denies /Users reads broadly;
-    # -D params re-allow reads on the specific hook script path so bash can
-    # actually load it (without this, every /Users-hosted hook silently fails).
+    # Wrap in macOS Seatbelt sandbox. Only the validated hook file (HOOK_PATH)
+    # is granted read access.
     if SANDBOX_AVAILABLE:
-        # Seatbelt matches rules against the fully-resolved path, so we must
-        # pass the realpath — otherwise a symlinked hook would be denied even
-        # though its symlink path is "allowed". No TOCTOU concern here: the
-        # allow rule is keyed to the resolved path at invocation time, and
-        # we don't trust the hook anyway (we're running it to observe leaks).
-        hook_real = os.path.realpath(script_path)
         exec_cmd = [
             _SANDBOX_EXEC,
             '-D', f'HOOK_PATH={hook_real}',
-            '-D', f'HOOK_DIR={os.path.dirname(hook_real)}',
             '-f', SANDBOX_PROFILE,
         ] + exec_cmd
     elif BWRAP_AVAILABLE:
-        # Linux bubblewrap sandbox: the root filesystem is rebuilt from
-        # minimal read-only binds (see _bwrap_fs_args) instead of
-        # `--ro-bind / /`, which let an executed hook read any host file --
-        # ~/.ssh, cloud credentials, shell history -- and smuggle the
-        # contents into scan findings through its captured stdout. Network,
-        # PID and IPC namespaces are unshared; /tmp is a fresh tmpfs.
-        #
-        # The hook's own directory is re-bound read-only AFTER --tmpfs /tmp
-        # (bwrap applies arguments in order). Without that re-bind, the fresh
-        # tmpfs shadows any hook living under /tmp -- a repo cloned to a temp
-        # dir, a CI checkout, every pytest tmp_path -- so bash could not open
-        # the script at all and DAST silently observed nothing. Worse, bash's
-        # own "No such file or directory" diagnostic names /bin/bash, which the
-        # path-traversal indicator below then matched, turning an unrunnable
-        # hook into a CRITICAL "path traversal succeeded". Mirrors what the
-        # macOS branch already does via -D HOOK_PATH / -D HOOK_DIR.
-        #
-        # realpath for the same reason the Seatbelt branch uses it: a symlinked
-        # hook must have its resolved directory bound, not the link's.
-        hook_real = os.path.realpath(script_path)
-        if exec_cmd and exec_cmd[-1] == script_path:
-            exec_cmd = exec_cmd[:-1] + [hook_real]
         exec_cmd = _build_bwrap_exec_cmd(exec_cmd, hook_real)
 
     start = time.monotonic()
@@ -647,18 +829,29 @@ def execute_hook_with_payload(hook, payload, repo_path):
 def main():
     args = core.parse_common_args(sys.argv, "Dynamic Analysis Security Testing")
     repo_path = args.repo_path
+    refused_tools = _resolve_sandbox_tools(scanned_root=repo_path)
 
     core.emit_status(args.format, f"[*] DAST scanning hooks in {repo_path}...")
+
+    all_findings = []
+    for tool_name in refused_tools:
+        all_findings.append(core.Finding(
+            scanner=SCANNER_NAME, severity="high",
+            title=REFUSED_INSIDE_SCANNED_ROOT_MSG,
+            description=f"Tool '{tool_name}' on PATH resolved inside the scanned repository and was refused.",
+            file="", line=0,
+            snippet=tool_name,
+            category="path-hijack",
+        ))
 
     hooks = find_hook_scripts(repo_path)
     if not hooks:
         core.emit_status(args.format, "[+] No hook scripts found to test.")
-        core.output_findings([], args.format, SCANNER_NAME)
+        core.output_findings(all_findings, args.format, SCANNER_NAME)
         return
 
     core.emit_status(args.format, f"[*] Found {len(hooks)} hook(s), testing with {len(PAYLOADS)} payload types...")
 
-    all_findings = []
     for hook in hooks:
         core.emit_status(args.format, f"  Testing: {hook['event']} ({hook['source']})")
         for payload in PAYLOADS:

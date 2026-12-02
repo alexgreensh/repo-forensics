@@ -22,6 +22,53 @@
 #      preserved (the hook receives stdin from the agent hook runner)
 
 set -u
+# --- repo-forensics: python-env-sanitize begin ---
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
+_RF_RELATIVE_HOME=0
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win*)
+        case "${HOME:-}" in
+            ""|/*|[A-Za-z]:[\\/]*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
+    *)
+        case "${HOME:-}" in
+            ""|/*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
+esac
+_rf_clean_path=""
+_rf_had_ifs=0
+if [ "${IFS+x}" = "x" ]; then
+    _rf_had_ifs=1
+    _rf_old_ifs="$IFS"
+fi
+set -f
+IFS=:
+for _rf_p in ${PATH:-}; do
+    case "$_rf_p" in
+        /*) _rf_clean_path="${_rf_clean_path:+$_rf_clean_path:}$_rf_p" ;;
+    esac
+done
+set +f
+if [ "$_rf_had_ifs" = "1" ]; then
+    IFS="$_rf_old_ifs"
+else
+    unset IFS
+fi
+PATH="${_rf_clean_path:-/usr/bin:/bin}"
+export PATH
+unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
+export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
+# --- repo-forensics: python-env-sanitize end ---
+
+if [ "$_RF_RELATIVE_HOME" = "1" ] || [ -z "${HOME:-}" ]; then
+    echo "[repo-forensics] Skipping auto-scan: HOME is unset, empty, or relative; refusing to fall back to account home." >&2
+    exit 0
+fi
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/auto_scan.py"
@@ -41,7 +88,7 @@ fi
 # into 16 concurrent trees and a load average of 175 before this guard existed.
 # A MISSING guard file degrades to the old unbounded behaviour on purpose: for a
 # security tool, silently not scanning is worse than scanning too often.
-GUARD="${CLAUDE_PLUGIN_ROOT}/hooks/scan_guard.sh"
+GUARD="${PLUGIN_ROOT}/hooks/scan_guard.sh"
 if [ -f "$GUARD" ]; then
     # shellcheck source=/dev/null
     . "$GUARD"

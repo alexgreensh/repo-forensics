@@ -1,6 +1,6 @@
 {
   "name": "repo-forensics",
-  "version": "2.14.19",
+  "version": "2.14.20",
   "description": "Audit untrusted repos before they touch your agent. Fully local, zero dependencies, zero telemetry.",
   "author": {
     "name": "Alex Greenshpun",
@@ -24,23 +24,23 @@
     {
       "event": "PreToolUse",
       "matcher": "Bash",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/run_pre_scan.sh\"",
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/run_pre_scan.sh\"",
       "timeout": 10
     },
     {
       "event": "PostToolUse",
       "matcher": "Bash",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/run_auto_scan.sh\"",
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/run_auto_scan.sh\"",
       "timeout": 30
     },
     {
       "event": "SessionStart",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/run_session_scan.sh\"",
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/run_session_scan.sh\"",
       "timeout": 25
     },
     {
       "event": "SessionStart",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/first-run-nudge.sh\""
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/first-run-nudge.sh\""
     }
   ],
   "interface": {

@@ -584,7 +584,7 @@ def build_core_verdict(summary, verdicts, exit_code):
     }
 
 
-def _invoke_adjudication_bridge(all_findings):
+def _invoke_adjudication_bridge(all_findings, scanned_root=None):
     """Run scripts/adjudication_bridge.py out-of-process when adjudication
     commands are configured.  Returns a JSON result dict or None when the
     feature is not enabled (env vars unset).  Failures are swallowed and
@@ -599,13 +599,12 @@ def _invoke_adjudication_bridge(all_findings):
     if not os.path.exists(bridge_path):
         return {"status": "unavailable", "annotations": []}
 
-    payload = json.dumps({"findings": all_findings}, separators=(",", ":"))
-    # Sanitized environment: PATH plus the two opt-in command variables.
-    env = {"PATH": os.environ.get("PATH", "")}
-    if confirm_cmd:
-        env["REPO_FORENSICS_CONFIRM_COMMAND"] = confirm_cmd
-    if refute_cmd:
-        env["REPO_FORENSICS_REFUTE_COMMAND"] = refute_cmd
+    payload_obj = {"findings": all_findings, **({"target": scanned_root} if scanned_root else {})}
+    payload = json.dumps(payload_obj, separators=(",", ":"))
+    from _safe_exec import safe_child_path
+    env = {"PATH": safe_child_path(scanned_root=scanned_root), "PYTHONSAFEPATH": "1"}
+    if confirm_cmd: env["REPO_FORENSICS_CONFIRM_COMMAND"] = confirm_cmd
+    if refute_cmd: env["REPO_FORENSICS_REFUTE_COMMAND"] = refute_cmd
 
     try:
         proc = subprocess.run(
@@ -637,7 +636,7 @@ def _invoke_adjudication_bridge(all_findings):
     }
 
 
-def build_enrichment_status(scanners, all_findings):
+def build_enrichment_status(scanners, all_findings, scanned_root=None):
     """Aggregate scanner-level enrichment-degraded signals into a report key.
 
     enrichment_status is advisory and additive: it may escalate or annotate, but
@@ -720,7 +719,7 @@ def build_enrichment_status(scanners, all_findings):
     advisory_annotations = []
 
     if needs_adjudication:
-        bridge_result = _invoke_adjudication_bridge(all_findings)
+        bridge_result = _invoke_adjudication_bridge(all_findings, scanned_root=scanned_root)
         if bridge_result is not None:
             advisory_annotations = bridge_result.get("annotations", []) or []
             bridge_status = bridge_result.get("status", "unavailable")
@@ -1401,7 +1400,7 @@ def build_report(tmpdir, repo_path, skill_scan):
 
     # Purely additive enrichment verdicts.
     core_verdict = build_core_verdict(summary, verdicts, exit_code)
-    enrichment_status = build_enrichment_status(scanners, all_findings)
+    enrichment_status = build_enrichment_status(scanners, all_findings, scanned_root=repo_path)
 
     return {
         "target": repo_path,

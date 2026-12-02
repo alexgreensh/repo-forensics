@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import pytest
 import scan_dast as scanner
 
+scanner._resolve_sandbox_tools()
+
 
 _NEEDS_POSIX_HOOKS = pytest.mark.skipif(
     os.name == "nt",
@@ -254,10 +256,10 @@ class TestPayloadExecution:
         monkeypatch.setattr(scanner.os, "killpg", denied_group_kill)
         completed, timed_out, error = scanner._run_hook_process(["hook"], "", {})
         assert timed_out and completed.stdout == "partial"
-        assert proc.timeouts == [scanner.EXEC_TIMEOUT, scanner.PROCESS_CLEANUP_TIMEOUT]
+        assert proc.timeouts == [scanner.EXEC_TIMEOUT]
         assert proc.killed and proc.reaped
         assert all(pipe.closed for pipe in (proc.stdin, proc.stdout, proc.stderr))
-        assert "group kill denied" in error and "cleanup did not complete" in error
+        assert "group kill denied" in error
 
     def test_cleanup_failure_stops_further_hook_execution(self, monkeypatch):
         failure = scanner.core.Finding(
@@ -517,11 +519,12 @@ class TestLinuxBwrapSandbox:
             assert flag in cmd
 
     def test_hook_dir_bound_after_tmpfs(self):
-        # A repo cloned under /tmp must stay readable: the hook dir re-bind
-        # has to come after --tmpfs /tmp or the tmpfs shadows it.
+        # A repo cloned under /tmp must stay readable: the validated hook file
+        # re-bind has to come after --tmpfs /tmp or the tmpfs shadows it.
         cmd = scanner._build_bwrap_exec_cmd(["/usr/bin/bash", "/t/r/h.sh"],
                                             "/t/r/h.sh")
-        assert cmd.index("--tmpfs") < cmd.index("/t/r")
+        assert cmd.index("--tmpfs") < cmd.index("/t/r/h.sh")
+        assert "/t/r" not in cmd
 
     @_NEEDS_POSIX_HOOKS
     def test_interpreter_resolved_into_bound_tree(self, tmp_path):

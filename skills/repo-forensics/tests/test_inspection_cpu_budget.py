@@ -14,6 +14,7 @@ words, and repeated command positions that rescan the rest of the statement.
 """
 import fnmatch
 import importlib
+import itertools
 import json
 import random
 import signal
@@ -124,8 +125,17 @@ def nested_assignment_work():
     return '$a=' + '(' * 512 + 'irm ' + URL + '; echo ' + 'x ' * 180000 + ')' * 512 + '; iex $a'
 
 
-def test_nested_assignment_work_is_charged():
-    (verdict, reason), spent = _cpu(pre_scan.decide, nested_assignment_work())
+def test_nested_assignment_work_is_charged(monkeypatch):
+    # Drive process_time by check count so the budget trips inside nested
+    # expression scanning regardless of host CPU speed (~136k checks happen
+    # outside _ps_group_end; ~905k total with it).
+    real_cpu = time.process_time
+    ticks = itertools.count()
+    step = pre_scan._PS_WORK_BUDGET / 200_000
+    monkeypatch.setattr(time, 'process_time', lambda: next(ticks) * step)
+    started = real_cpu()
+    verdict, reason = pre_scan.decide(nested_assignment_work())
+    spent = real_cpu() - started
     assert spent < CEILING, spent
     assert verdict == 'deny' and 'split the command' in reason, reason
 

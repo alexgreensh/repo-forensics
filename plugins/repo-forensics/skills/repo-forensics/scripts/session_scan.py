@@ -1,25 +1,8 @@
 #!/usr/bin/env python3
-"""
-session_scan.py - SessionStart hook handler for repo-forensics v2.
-Runs once when Claude Code starts a session. Three steps:
+"""session_scan.py - SessionStart hook handler for repo-forensics v2.
 
-  1. Check threat database freshness (the hook wrapper schedules refreshes)
-  2. Detect changes in plugins/skills/MCP servers since last session
-  3. Scan changed items against fresh databases
-
-Design constraints:
-  - Step 1 is read-only. Network refresh runs in the background once/day.
-  - Steps 2+3 are local-only (zero network calls).
-  - Total timeout budget: 15s (set in hooks.json).
-  - Silent when nothing changed. User sees output only when relevant.
-  - Graceful degradation everywhere: missing dirs, permission errors,
-    corrupt baselines, missing modules — all handled, never crash.
-
-Exit convention:
-  - Outputs JSON to stdout for SessionStart hook integration.
-  - Exit 0 always (SessionStart hooks should never block session).
-
-Created by Alex Greenshpun
+Checks threat DB freshness, detects changed plugins/skills/MCP servers, and
+scans changed items locally (exit 0 always, JSON on stdout).
 """
 
 import hashlib
@@ -27,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -41,16 +23,42 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
+import _proc_group  # noqa: E402
+import _safe_exec  # noqa: E402
 
-# Baseline location — persisted between sessions
-BASELINE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "repo-forensics")
-BASELINE_FILE = os.path.join(BASELINE_DIR, "session-baseline.json")
+_install_signal_handlers = _proc_group.install_signal_handlers
+
+# Baseline location resolved lazily (never calls expanduser("~") at import time).
 BASELINE_VERSION = 2
 
+
+def _lazy_path(key, default_fn):
+    val = globals().get(key)
+    return val if val is not None else default_fn()
+
+
+def _baseline_dir():
+    return _lazy_path("BASELINE_DIR", lambda: os.path.join(_safe_exec.safe_child_home(), ".cache", "repo-forensics"))
+
+
+def _baseline_file():
+    return _lazy_path("BASELINE_FILE", lambda: os.path.join(_baseline_dir(), "session-baseline.json"))
+
+
+def _last_run_marker():
+    return _lazy_path("LAST_RUN_MARKER", lambda: os.path.join(_baseline_dir(), ".last-refresh-v2"))
+
+
+_LAZY_ATTRS = {"BASELINE_DIR": _baseline_dir, "BASELINE_FILE": _baseline_file, "LAST_RUN_MARKER": _last_run_marker}
+
+
+def __getattr__(name):
+    if name in _LAZY_ATTRS:
+        return _LAZY_ATTRS[name]()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 # Threat DB freshness check (refresh moved to background scheduler/session kick).
-# refresh-state.json and refresh.disabled are resolved live inside
-# check_threat_db_freshness() from BASELINE_DIR — see the note there.
-LAST_RUN_MARKER = os.path.join(BASELINE_DIR, ".last-refresh-v2")
 STALE_WARN_DAYS = 7
 
 # Mtime gate: re-hash files whose mtime is more than this far in the future.
@@ -85,12 +93,12 @@ DEEP_SCAN_TIMEOUT_TOTAL = 30     # hard cap for all deep scans combined
 UNCLEARED_MAX_ATTEMPTS = 3
 
 
-def _bash_executable():
-    """Resolve Git Bash on Windows; bare `bash` selects the WSL launcher there."""
+def _bash_executable(scanned_root=None):
+    from _safe_exec import resolve_tool
     if os.name != "nt":
-        return shutil.which("bash") or "/bin/bash"
+        return resolve_tool("bash", scanned_root=scanned_root) or "/bin/bash"
     candidates = []
-    git = shutil.which("git")
+    git = resolve_tool("git", scanned_root=scanned_root)
     if git:
         candidates.append(os.path.join(os.path.dirname(os.path.dirname(git)),
                                        "bin", "bash.exe"))
@@ -104,33 +112,16 @@ def _bash_executable():
 ENV_KILL_SWITCH = "REPO_FORENSICS_SESSION_SCAN"
 
 
-# ========================================================================
-# Step 1: Read-only threat DB freshness check
-# (Network-based refresh moved to refresh_threat_dbs.py background job to keep
-#  SessionStart latency under 2s.)
-# ========================================================================
-
+# Step 1: Read-only threat DB freshness check (network refresh runs in background).
 def check_threat_db_freshness():
-    """Read-only check; no network calls. Returns a list of ThreatDBWarning
-    records. Uses the marker file's mtime (kernel-managed) instead of reading
-    a timestamp from its contents — robust against userspace clock jumps,
-    NTP step adjustments, and DST shifts.
-
-    Warning kinds:
-      - "stale_marker": daemon ran recently in the past but hasn't refreshed
-        in over STALE_WARN_DAYS days.
-      - "daemon_missing": IOC or KEV cache exists but no refresh marker —
-        the background refresher has not completed successfully.
-    """
+    """Read-only freshness check via marker mtime; returns ThreatDBWarning list."""
     warnings = []
-    # Derive every path from the live BASELINE_DIR so the freshness check has a
-    # single source of truth. Frozen module-level constants would otherwise pin
-    # to the real ~/.cache marker even after BASELINE_DIR is repointed (tests,
-    # relocated caches), leaking host state into the check.
-    ioc_path = os.path.join(BASELINE_DIR, ".forensics-iocs.json")
-    kev_path = os.path.join(BASELINE_DIR, "kev.json")
-    refresh_disabled_file = os.path.join(BASELINE_DIR, "refresh.disabled")
-    refresh_state_file = os.path.join(BASELINE_DIR, "refresh-state.json")
+    # Resolve from live BASELINE_DIR so repointed caches never leak host state.
+    base_dir = _baseline_dir()
+    ioc_path = os.path.join(base_dir, ".forensics-iocs.json")
+    kev_path = os.path.join(base_dir, "kev.json")
+    refresh_disabled_file = os.path.join(base_dir, "refresh.disabled")
+    refresh_state_file = os.path.join(base_dir, "refresh-state.json")
 
     if os.path.isfile(refresh_disabled_file):
         return [ThreatDBWarning(
@@ -149,7 +140,7 @@ def check_threat_db_freshness():
         pass
 
     try:
-        last_ts = os.path.getmtime(LAST_RUN_MARKER)
+        last_ts = os.path.getmtime(_last_run_marker())
         age_days = (time.time() - last_ts) / 86400.0
         failed = [name for name, result in (state.get("feeds") or {}).items()
                   if isinstance(result, dict) and not result.get("ok")]
@@ -345,10 +336,11 @@ def load_baseline():
     """Load the session baseline file. Returns dict or None.
     Auto-migrates v1 baselines (hash-only) to v2 (hash+stat tuple) by stat'ing
     files on disk — preserves coverage without forcing full re-hash."""
-    if not os.path.isfile(BASELINE_FILE):
+    bfile = _baseline_file()
+    if not os.path.isfile(bfile):
         return None
     try:
-        with open(BASELINE_FILE, 'r', encoding='utf-8') as f:
+        with open(bfile, 'r', encoding='utf-8') as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return None
@@ -414,7 +406,7 @@ def save_baseline(items_checksums, uncleared=None):
         payload['uncleared'] = uncleared
     try:
         import forensics_core
-        forensics_core.atomic_write_json(BASELINE_FILE, payload, mode=0o600)
+        forensics_core.atomic_write_json(_baseline_file(), payload, mode=0o600)
     except OSError:
         return  # Non-fatal: keep prior baseline if disk is full / read-only.
 
@@ -801,7 +793,7 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
     if effective_timeout <= 0:
         return []
 
-    bash = _bash_executable()
+    bash = _bash_executable(scanned_root=dirpath)
     if not bash:
         if uncleared_sink is not None:
             uncleared_sink.append(f"{item_type}:{dirpath}")
@@ -811,18 +803,13 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
     pgid = None
     stdout = ""
     try:
-        proc = subprocess.Popen(
+        # Tracked launch: a shutdown between Popen and registration still kills it.
+        proc, pgid = _proc_group.launch_tracked_subprocess(lambda: subprocess.Popen(
             [bash, RUN_FORENSICS_SCRIPT, dirpath, "--format", "json"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=dirpath,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", cwd=SCRIPTS_DIR,
             start_new_session=True,
-        )
-        pgid = _get_process_group_id(proc)
+        ))
         stdout, _ = proc.communicate(timeout=effective_timeout)
     except subprocess.TimeoutExpired:
         _kill_process_group(pgid, proc)
@@ -837,6 +824,7 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
             uncleared_sink.append(f"{item_type}:{dirpath}")
         return ["deep scan unavailable: scanner process could not start"]
     finally:
+        _proc_group.unregister_child(proc)
         if proc is not None and proc.stdout and not proc.stdout.closed:
             proc.stdout.close()
 
@@ -877,48 +865,8 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
     return findings
 
 
-def _get_process_group_id(proc):
-    """Return POSIX process group id for a subprocess, or None on Windows."""
-    getpgid = getattr(os, 'getpgid', None)
-    if proc is None or getpgid is None:
-        return None
-    try:
-        return getpgid(proc.pid)
-    except OSError:
-        return None
-
-
-def _kill_process_group(pgid, proc):
-    """Terminate a POSIX process group, or fall back to the direct process."""
-    killpg = getattr(os, 'killpg', None)
-    sigterm = getattr(signal, 'SIGTERM', None)
-    sigkill = getattr(signal, 'SIGKILL', None)
-    if pgid and killpg is not None:
-        try:
-            if sigterm is not None:
-                killpg(pgid, sigterm)
-        except OSError:
-            pass
-        if proc is not None:
-            try:
-                proc.wait(timeout=1)
-                return
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-        try:
-            if sigkill is not None:
-                killpg(pgid, sigkill)
-        except OSError:
-            pass
-    if proc is not None:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=2)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+_get_process_group_id = _proc_group.get_process_group_id
+_kill_process_group = _proc_group.kill_process_group
 
 
 def _extract_version_info(dirpath):
@@ -1104,18 +1052,16 @@ def _etime_seconds(etime):
 
 
 def _kill_stale_scanners():
-    """Stop orphaned scanners left by a crashed run of THIS install.
-
-    Only processes whose parent is gone (PPID 1), whose command runs a
-    scan_*.py from this script's own directory, and that outlived
-    STALE_SCANNER_KILL_SEC. Scans still owned by another live session keep
-    their parent and are never touched.
-    """
+    """Stop orphaned scanners left by a crashed run of THIS install."""
+    import _safe_exec
+    ps_bin = _safe_exec.resolve_tool("ps")
+    if not ps_bin:
+        return []
     own_prefix = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_")
     killed = []
     try:
         result = subprocess.run(
-            ["ps", "ax", "-o", "pid=,ppid=,etime=,command="],
+            [ps_bin, "ax", "-o", "pid=,ppid=,etime=,command="],
             capture_output=True, text=True, timeout=5,
         )
         for line in result.stdout.splitlines():
@@ -1144,6 +1090,7 @@ def _kill_stale_scanners():
 
 
 def main(argv=None):
+    _install_signal_handlers()
     argv = list(sys.argv[1:]) if argv is None else list(argv)
     adapter, adapter_error = hook_adapter.normalize_adapter(
         hook_adapter.adapter_from_argv(argv))

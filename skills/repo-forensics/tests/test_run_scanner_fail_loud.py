@@ -30,10 +30,18 @@ class _Result:
         self.stderr = ""
 
 
-# subprocess is lazy-imported inside run_scanner, so patch the stdlib name.
+# run_scanner launches children via _proc_group.run_tracked_subprocess.
 def _run_with(monkeypatch, fake):
-    monkeypatch.setattr(subprocess, "run", fake)
-    return auto_scan.run_scanner("scan_secrets.py", "/some/repo")
+    calls = []
+
+    def _wrapped(*args, **kwargs):
+        calls.append((args, kwargs))
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr(auto_scan._proc_group, "run_tracked_subprocess", _wrapped)
+    result = auto_scan.run_scanner("scan_secrets.py", "/some/repo")
+    assert len(calls) == 1
+    return result
 
 
 def _is_loud(findings):

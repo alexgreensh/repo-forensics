@@ -76,13 +76,17 @@ def test_slow_inspection_still_allows_benign_work(adapter, tmp_path):
 
 
 @pytest.mark.parametrize('adapter', ADAPTERS)
-def test_busy_wall_clock_cannot_refuse_benign_work(adapter, hook_bash, tmp_path):
-    clock = tmp_path / 'clock'
-    clock.mkdir()
-    (clock / 'sitecustomize.py').write_bytes(
-        b'import time, itertools\noriginal=time.monotonic\nticks=itertools.count()\n'
-        b'time.monotonic=lambda: original()+next(ticks)*3600\n')
-    rc, out, err = gate(hook_bash, 'ls -la', tmp_path, adapter, env={'PYTHONPATH': str(clock)})
+def test_busy_wall_clock_cannot_refuse_benign_work(adapter, tmp_path):
+    script = copy_scripts(
+        tmp_path,
+        'def decide(command):',
+        'def decide(command):\n'
+        '    import itertools, time\n'
+        '    _orig_mono = time.monotonic\n'
+        '    _ticks = itertools.count()\n'
+        '    time.monotonic = lambda: _orig_mono() + next(_ticks) * 3600\n',
+    )
+    rc, out, err = gate(None, 'ls -la', tmp_path, adapter, script=script)
     assert rc == 0, (out, err)
 
 
@@ -95,9 +99,9 @@ def _child_cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def _gate_cpu(bash, command, tmp_path, adapter):
+def _gate_cpu(bash, command, tmp_path, adapter, script=None, env=None):
     before = _child_cpu()
-    result = gate(bash, command, tmp_path, adapter)
+    result = gate(bash, command, tmp_path, adapter, script=script, env=env)
     after = _child_cpu()
     if before is not None:
         assert after - before < pre_scan._PS_WORK_BUDGET + 0.5, after - before
@@ -111,9 +115,20 @@ def test_heredoc_operator_limit_before_expensive_work(adapter, hook_bash, tmp_pa
 
 
 @pytest.mark.parametrize('adapter', ADAPTERS)
-def test_nested_assignment_work_is_charged_on_wire(adapter, hook_bash, tmp_path):
+def test_nested_assignment_work_is_charged_on_wire(adapter, tmp_path):
+    # Hooks strip PYTHONPATH, so inject the deterministic process_time clock
+    # into a copied pre_scan.py so nested expression charging trips on any host.
+    step = pre_scan._PS_WORK_BUDGET / 200_000
+    script = copy_scripts(
+        tmp_path,
+        'def decide(command):',
+        f'import itertools as _it, time as _t\n'
+        f'_ticks = _it.count()\n'
+        f'_t.process_time = lambda: next(_ticks) * {step!r}\n'
+        f'def decide(command):',
+    )
     command = '$a=' + '(' * 512 + 'irm ' + U + '; echo ' + 'x ' * 180000 + ')' * 512 + '; iex $a'
-    rc, out, err = _gate_cpu(hook_bash, command, tmp_path, adapter)
+    rc, out, err = _gate_cpu(None, command, tmp_path, adapter, script=script)
     assert rc == 2 and 'split the command' in out.lower(), (out, err)
 
 

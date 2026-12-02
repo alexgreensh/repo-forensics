@@ -26,6 +26,7 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
+import _proc_group  # noqa: E402
 
 # --- Install/Clone Pattern Detection ---
 
@@ -2520,15 +2521,15 @@ def extract_clone_target(match):
         return None
     url = match.group(1)
     explicit_dir = match.group(2) if match.lastindex >= 2 else None
-
-    if explicit_dir:
-        resolved = os.path.realpath(explicit_dir)
-    else:
-        # Derive directory from URL
-        repo_name = url.rstrip('/').split('/')[-1]
-        if repo_name.endswith('.git'):
-            repo_name = repo_name[:-4]
-        resolved = os.path.realpath(repo_name)
+    target = explicit_dir or url.rstrip('/').split('/')[-1]
+    if not explicit_dir and target.endswith('.git'):
+        target = target[:-4]
+    if not target or '\x00' in target:
+        return None
+    try:
+        resolved = os.path.realpath(target)
+    except (ValueError, OSError):
+        return None
 
     # Path containment: refuse to scan outside CWD or /tmp
     if not _is_safe_scan_path(resolved):
@@ -2936,11 +2937,9 @@ def run_scanner(scanner_script, repo_path):
         return []
 
     try:
-        result = subprocess.run(
+        result = _proc_group.run_tracked_subprocess(
             [sys.executable, script_path, repo_path, '--format', 'json'],
-            capture_output=True, text=True, timeout=15,
-            cwd=SCRIPTS_DIR
-        )
+            timeout=15, cwd=SCRIPTS_DIR)
     except subprocess.TimeoutExpired:
         return _scan_incomplete_finding(
             scanner_script, "TIMED OUT (exceeded the 15s wall-clock budget)")
@@ -3252,6 +3251,7 @@ def main(argv=None):
         emit_report(adapter, "")
         sys.exit(0)
 
+    _proc_group.install_signal_handlers()
     # Pipe-to-shell: instant CRITICAL, no scan needed
     if pattern_type == 'pipe_to_shell':
         findings = build_pipe_to_shell_warning(command)

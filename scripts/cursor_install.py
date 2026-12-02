@@ -37,6 +37,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+_SCRIPTS = Path(__file__).resolve().parent
+sys.path[:0] = [str(_SCRIPTS), str(_SCRIPTS.parent / "skills" / "repo-forensics" / "scripts")]
+from _cursor_lock import scope_lock
+from _cursor_scope import (
+    HOME_ARG, LEGACY, MANIFEST, SCOPE_ARG, config_dir, find_manifest,
+    installed_old_ids, old_manifest, old_scope_id, release_manifest, remove_old_manifests,
+)
+
 MARKER = "repo-forensics"
 OWNERSHIP_MARKER = "REPO_FORENSICS_MANAGED=1"
 MANAGED_SCRIPTS = ("run_pre_scan.sh", "run_auto_scan.sh", "run_session_scan.sh")
@@ -58,7 +66,7 @@ HOOK_EVENTS = (
 # Files the installed hooks depend on at runtime, relative to the plugin root.
 # This is the R8 tamper oracle: if one of these is gone while the manifest still
 # claims it, the blocking wrapper denies instead of degrading to approve.
-INSTALL_MANIFEST_NAME = "install-manifest.json"
+INSTALL_MANIFEST_NAME = LEGACY
 MANIFEST_FILES = (
     "hooks/cursor/run_pre_scan.sh",
     "hooks/cursor/run_auto_scan.sh",
@@ -70,6 +78,8 @@ MANIFEST_FILES = (
     # hook actually launches, so it belongs in the R8 tamper oracle: deleting it
     # while the manifest claims it must DENY, not silently degrade to approve.
     "skills/repo-forensics/scripts/cursor_pre_scan.py",
+    "skills/repo-forensics/scripts/_cursor_scope.py",
+    "skills/repo-forensics/scripts/cursor_hook.py",
     "skills/repo-forensics/scripts/pre_scan.py",
     "skills/repo-forensics/scripts/auto_scan.py",
     "skills/repo-forensics/scripts/session_scan.py",
@@ -96,62 +106,78 @@ def _dq(value):
 
 
 def _cursor_config_path(scope="user"):
-    if scope == "project":
-        return Path.cwd() / ".cursor" / "hooks.json"
-    home = Path(os.environ.get("CURSOR_HOME", Path.home() / ".cursor"))
-    return home / "hooks.json"
+    return config_dir(scope) / "hooks.json"
 
 
 # The cross-platform Python gate that replaces the bash-only
 # hooks/cursor/run_pre_scan.sh for the blocking event. Plugin-root-relative.
 CURSOR_GATE_REL = "skills/repo-forensics/scripts/cursor_pre_scan.py"
+# The non-blocking events run this Python entrypoint (port of the bash wrappers).
+CURSOR_HOOK_REL = "skills/repo-forensics/scripts/cursor_hook.py"
+CURSOR_HOOK_EVENTS = {"run_auto_scan.sh": "auto", "run_session_scan.sh": "session"}
 
 
 def _gate_interpreter():
     """Absolute path to the interpreter that ran this installer, baked into the
-    installed blocking-gate command.
-
-    The shipped hooks.json template launches the gate via a literal `python3`,
-    which is fine on CI (actions/setup-python provides a `python3` shim) and on
-    POSIX, but the dominant Windows Python -- the python.org installer -- ships
-    only `python.exe` and the `py` launcher, no `python3.exe`. On such a box a
-    failClosed gate launched as `python3` cannot start and would DENY every
-    shell command (the same failure class as the WSL-`bash` bug this port
-    fixes). The user necessarily ran cursor_install.py with a WORKING Python, so
-    sys.executable is guaranteed valid on that machine, Windows included. Baking
-    it makes the residual vanish for every installer-based install; a hand-wired
-    hooks.json keeps the `python3` default, which is the advanced user's choice.
-
-    Baking (not a `python3 || python || py` fallback chain) is deliberate: a
-    legit exit-2 DENY from the gate would trip a `||` chain and double-run the
-    scanner. A single baked, guaranteed-valid interpreter avoids that entirely.
+    installed blocking-gate command so both POSIX and Windows use a working Python.
     """
     return sys.executable
 
 
-def _managed_hooks(root=None):
+def _windows_target():
+    """True when Cursor runs hook commands through PowerShell (native Windows)."""
+    return os.name == "nt"
+
+
+def _quote_arg(value):
+    """Quote one argument for the shell Cursor runs the command in, always.
+
+    POSIX sh: double quotes with \\ " $ ` escaped, so (, ), ;, &, | and spaces are
+    inert. Windows PowerShell: a single-quoted literal, where only ' needs
+    doubling and $ or ` are never expanded.
+    """
+    if _windows_target():
+        return "'" + str(value).replace("'", "''") + "'"
+    return '"' + _dq(value) + '"'
+
+
+def _quote_interpreter(path):
+    """The interpreter, quoted; PowerShell needs the call operator to run a quoted path."""
+    return ("& " if _windows_target() else "") + _quote_arg(path)
+
+
+def _root_arg(root):
+    """The authoritative CLAUDE_PLUGIN_ROOT=<root> argument, quoted for the target shell.
+
+    POSIX keeps the historical NAME="value" spelling (same argv after the shell
+    joins it), which the ownership fallback and older tests recognise.
+    """
+    if _windows_target():
+        return _quote_arg(f"CLAUDE_PLUGIN_ROOT={root}")
+    return f'CLAUDE_PLUGIN_ROOT={_quote_arg(root)}'
+
+
+def _managed_hooks(root=None, scope_id=None):
     """The hook entries this installer owns, with the plugin root baked in.
 
-    The blocking beforeShellExecution gate launches the cross-platform Python
-    entrypoint via the baked absolute interpreter (see _gate_interpreter). The
-    non-blocking events keep their POSIX bash wrappers unchanged.
+    Each entry carries the interpreter, isolated-mode flag, Python entrypoint,
+    ownership marker, scope and plugin root. An absent scope selects the legacy format.
     """
     raw_root = _repo_root() if root is None else Path(root)
-    quoted = _dq(raw_root)
-    interp = _dq(_gate_interpreter())
+    exe = _quote_interpreter(_gate_interpreter())
     hooks = {}
     for event, script, timeout, blocking in HOOK_EVENTS:
         if blocking:
-            command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
-                       f'"{interp}" "{quoted}/{CURSOR_GATE_REL}"')
+            target = _quote_arg(f"{raw_root}/{CURSOR_GATE_REL}")
         else:
-            command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
-                       f'bash "{quoted}/hooks/cursor/{script}"')
+            target = (_quote_arg(f"{raw_root}/{CURSOR_HOOK_REL}") + " "
+                      + CURSOR_HOOK_EVENTS[script])
+        scope = f" {SCOPE_ARG}{scope_id}" if scope_id else ""
+        if scope_id == "user":
+            scope += " " + _quote_arg(f"{HOME_ARG}{os.path.abspath(config_dir('user'))}")
+        command = f'{exe} -I {target} {OWNERSHIP_MARKER}{scope} {_root_arg(raw_root)}'
         entry = {"command": command, "timeout": timeout}
         if blocking:
-            # Declared per R7. A gate that cannot answer must not approve; the
-            # wrapper enforces this itself too, because a config flag is only as
-            # trustworthy as the config file it lives in.
             entry["failClosed"] = True
         hooks[event] = [entry]
     return hooks
@@ -312,30 +338,31 @@ def _atomic_write_config(path, config):
     return backup if had_original else None
 
 
-# --- install manifest (R8) --------------------------------------------------
+# --- install manifest (R8, O7) ---------------------------------------------
 
-def write_install_manifest(root=None):
-    """Record which files the installed hooks expect to find at runtime.
+def scope_manifest_path(root, scope):
+    return config_dir(scope) / MANIFEST
 
-    Only files that actually exist are recorded. A manifest that claims a file
-    the installer never shipped would turn every subsequent command into a
-    tamper denial, which is a self-inflicted outage rather than a security
-    control.
-    """
+
+def write_install_manifest(root=None, scope_id=None):
+    """Record files present at install, beside hooks.json for current scope selectors."""
     plugin_root = Path(root) if root else _repo_root()
     present = [rel for rel in MANIFEST_FILES if (plugin_root / rel).is_file()]
-    payload = {
-        "schema_version": "1.0",
-        "plugin": "repo-forensics",
-        "adapter": "cursor",
-        "files": present,
-    }
-    manifest_path = plugin_root / INSTALL_MANIFEST_NAME
-    fd, tmp = tempfile.mkstemp(prefix=".repo-forensics.", dir=os.fspath(plugin_root))
+    payload = {"schema_version": "1.0", "plugin": "repo-forensics", "adapter": "cursor",
+               "files": present}
+    if scope_id in ("project", "user"):
+        manifest_path = scope_manifest_path(root, scope_id)
+    elif scope_id:
+        manifest_path = old_manifest(plugin_root, scope_id)
+    else:
+        manifest_path = plugin_root / INSTALL_MANIFEST_NAME
+    fd, tmp = tempfile.mkstemp(prefix=".repo-forensics.", dir=os.fspath(manifest_path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
             handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, os.fspath(manifest_path))
     except BaseException:
         try:
@@ -351,28 +378,36 @@ def write_install_manifest(root=None):
 
 def install(scope="user", root=None):
     path = _cursor_config_path(scope)
-    config = _load_config(path)
+    with scope_lock(path.parent):
+        return _install_locked(path, scope, root)
 
+
+def _old_ids(hooks, scope):
+    if not isinstance(hooks, dict):
+        return []
+    return installed_old_ids([e.get("command", "") for v in hooks.values() if isinstance(v, list)
+                              for e in v if _entry_is_ours(e)], scope)
+
+
+def _install_locked(path, scope, root):
+    config = _load_config(path)
+    old_ids = _old_ids(config.get("hooks", {}), scope)
     hooks = _strip_ours(config.get("hooks", {}))
-    for event, entries in _managed_hooks(root).items():
+    for event, entries in _managed_hooks(root, scope).items():
         hooks.setdefault(event, [])
         if not isinstance(hooks[event], list):
             raise ValueError(f"refusing to install: existing hooks.{event} is not a list")
         hooks[event].extend(entries)
 
     config["hooks"] = hooks
-    # Set the schema version only if absent: never silently rewrite a version
-    # the user (or a newer Cursor) put there deliberately.
     config.setdefault("version", HOOKS_SCHEMA_VERSION)
-
     errors = _validate_config(config)
     if errors:
         raise ValueError("refusing to install; the merged config is invalid:\n  - "
                          + "\n  - ".join(errors))
-
+    manifest_path, missing = write_install_manifest(root, scope)
     backup = _atomic_write_config(path, config)
-
-    manifest_path, missing = write_install_manifest(root)
+    remove_old_manifests(root or _repo_root(), scope, old_ids)
 
     print(f"[repo-forensics] Hooks installed to {path}")
     print("[repo-forensics] 3 hooks active: beforeShellExecution (IOC gate, blocking), "
@@ -390,39 +425,50 @@ def install(scope="user", root=None):
     return 0
 
 
+def _uninstall_missing(path, scope, root):
+    release_manifest(root or _repo_root(), scope)
+    print(f"[repo-forensics] No Cursor hooks.json found at {path}")
+    return 0
+
+
 def uninstall(scope="user", root=None):
     path = _cursor_config_path(scope)
     if not path.exists():
-        print(f"[repo-forensics] No Cursor hooks.json found at {path}")
-        return 0
+        return _uninstall_missing(path, scope, root)
+    with scope_lock(path.parent):
+        return _uninstall_locked(path, scope, root)
 
+
+def _uninstall_locked(path, scope, root):
+    if not path.exists():
+        return _uninstall_missing(path, scope, root)
     config = _load_config(path)
+    old_ids = _old_ids(config.get("hooks", {}), scope)
     config["hooks"] = _strip_ours(config.get("hooks", {}))
     config.setdefault("version", HOOKS_SCHEMA_VERSION)
-
     _atomic_write_config(path, config)
-
-    manifest_path = (Path(root) if root else _repo_root()) / INSTALL_MANIFEST_NAME
-    if manifest_path.exists():
-        try:
-            manifest_path.unlink()
-        except OSError as exc:
-            print(f"[repo-forensics] WARNING: could not remove {manifest_path}: {exc}",
-                  file=sys.stderr)
-
+    release_manifest(root or _repo_root(), scope, old_ids)
     remaining = sum(len(v) for v in config["hooks"].values() if isinstance(v, list))
     print(f"[repo-forensics] repo-forensics hooks removed from {path}")
     print(f"[repo-forensics] {remaining} non-repo-forensics hook(s) preserved")
     return 0
 
 
-def _verify_config(config, root=None):
+def _verify_config(config, root=None, scope="user"):
     errors = _validate_config(config)
     hooks = config.get("hooks", {})
     if not isinstance(hooks, dict):
         return errors
 
-    managed = _managed_hooks(root)
+    selector = scope
+    for previous in tuple(_old_ids(hooks, scope)) + (old_scope_id(scope), None):
+        entry = _managed_hooks(root, previous)["beforeShellExecution"][0]
+        actual = hooks.get("beforeShellExecution")
+        if isinstance(actual, list) and any(isinstance(e, dict) and e.get("command") == entry["command"]
+                                            for e in actual):
+            selector = previous
+            break
+    managed = _managed_hooks(root, selector)
     for event, entries in managed.items():
         actual_entries = hooks.get(event)
         if not isinstance(actual_entries, list):
@@ -442,7 +488,7 @@ def _verify_config(config, root=None):
         if not wrapper.is_file():
             errors.append(f"managed hook script missing: {wrapper}")
 
-    manifest_path = plugin_root / INSTALL_MANIFEST_NAME
+    manifest_path = find_manifest(plugin_root, selector)
     if not manifest_path.is_file():
         errors.append(f"install manifest missing: {manifest_path} "
                       f"(the blocking hook cannot tell tampering from absence without it)")
@@ -459,7 +505,7 @@ def verify(scope="user", root=None):
     except ValueError as exc:
         print(f"[repo-forensics] {exc}", file=sys.stderr)
         return 1
-    errors = _verify_config(config, root)
+    errors = _verify_config(config, root, scope)
     if errors:
         print("[repo-forensics] Cursor hook verification failed:", file=sys.stderr)
         for err in errors:
@@ -488,7 +534,7 @@ def main(argv=None):
         if args.uninstall:
             return uninstall(args.scope, args.root)
         return install(args.scope, args.root)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"[repo-forensics] {exc}", file=sys.stderr)
         return 1
 

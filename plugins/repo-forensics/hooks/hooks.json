@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run_pre_scan.sh\"",
+            "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run_pre_scan.sh\"",
             "timeout": 10
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run_auto_scan.sh\"",
+            "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run_auto_scan.sh\"",
             "timeout": 30
           }
         ]
@@ -29,12 +29,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run_session_scan.sh\"",
+            "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run_session_scan.sh\"",
             "timeout": 25
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/first-run-nudge.sh\""
+            "command": "/bin/bash \"${CLAUDE_PLUGIN_ROOT}/hooks/first-run-nudge.sh\""
           }
         ]
       }
