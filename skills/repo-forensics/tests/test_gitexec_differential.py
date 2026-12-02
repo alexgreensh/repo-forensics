@@ -258,7 +258,95 @@ DIFFERENTIAL_CASES = [
     ("p3_good_12", "git config unset core.editor", ALLOW, DENY),
     ("p3_good_13", "echo 'git -c core.fsmonitor=/x/a.sh status' > notes.txt", ALLOW, ALLOW),
     ("p3_good_14", "git log --oneline -5", ALLOW, DENY),
+
+    # --- gitexec5-astra replay: 19 previously omitted literal commands -------
+    ("r5_om_01_esc_git_hook", r"g\it -c hook.audit.command=true status", DENY, DENY),
+    ("r5_om_02_esc_hook_key", r"git -c hook.audit.com\mand=true status", DENY, DENY),
+    ("r5_om_03_esc_c_user_t", r"git -\c user.name=t status", ALLOW, DENY),
+    ("r5_om_04_sendemail_cc_x", "git -c sendemail.ccCmd=true send-email x", DENY, DENY),
+    ("r5_om_05_sendemail_hdr_x", "git -c sendemail.headerCmd=true send-email x", DENY, DENY),
+    ("r5_om_06_seq_ed_sed_1_3d", """GIT_SEQUENCE_EDITOR="sed -i '1,3d'" git rebase -i HEAD~3""", ALLOW, DENY),
+    ("r5_om_07_fetch_exec_std", "git fetch-pack --exec=git-upload-pack h:r", ALLOW, DENY),
+    ("r5_om_08_export_ed_acme", "export EDITOR; EDITOR=/opt/acme/editor", DENY, DENY),
+    ("r5_om_09_git_ed_acme", "GIT_EDITOR=/opt/acme/editor make check", DENY, DENY),
+    ("r5_om_10_pipx_run_black", "pipx run black", ALLOW, DENY),
+    ("r5_om_11_uv_run_ruff", "uv run --with ruff ruff", ALLOW, DENY),
+    ("r5_om_12_bunx_prettier", "bunx prettier", ALLOW, DENY),
+    ("r5_om_13_env_helix", "env GIT_EDITOR=helix make check", ASK, DENY),
+    ("r5_om_14_env_i_helix", "env -i GIT_EDITOR=helix make check", ASK, DENY),
+    ("r5_om_15_printf_ed_lit", "printf '%s' EDITOR=/opt/acme/editor README.md", ALLOW, ALLOW),
+    ("r5_om_16_printf_editor", "printf editor", ALLOW, ALLOW),
+    ("r5_om_17_composer_ver", "composer --version", ALLOW, ALLOW),
+    ("r5_om_18_printf_semi_git", "printf '%s' ';' git", ALLOW, ALLOW),
+    ("r5_om_19_printf_npm_lit", "printf '%s' 'npm install lodash'", ALLOW, ALLOW),
+
+    # --- gitexec6-astra.md: quoted & escaped nested wrappers -----------------
+    ("r6_q_cmd_env_helix_sq", "'command' 'env' GIT_EDITOR=helix make check", ASK, DENY),
+    ("r6_q_cmd_env_helix_dq", '"command" "env" GIT_EDITOR=helix make check', ASK, DENY),
+    ("r6_q_cmd_env_helix_mix", "command 'env' GIT_EDITOR=helix make check", ASK, DENY),
+    ("r6_e_cmd_env_helix", r"\command \env GIT_EDITOR=helix make check", ASK, DENY),
+    ("r6_q_cmd_env_evil", "'command' \"env\" GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_e_cmd_env_evil", r"c\ommand \env GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_q_nice_env_helix", "'nice' -n 5 \"env\" GIT_EDITOR=helix make check", ASK, DENY),
+    ("r6_e_nice_env_helix", r"\nice -n 5 \env GIT_EDITOR=helix make check", ASK, DENY),
+    ("r6_q_nohup_cmd_env_evil", "'nohup' \"command\" 'env' GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_e_nohup_cmd_env_evil", r"\nohup \command \env GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_q_timeout_env_evil", '"timeout" 5 \'env\' GIT_EDITOR=/x/a.sh make check', DENY, DENY),
+    ("r6_e_timeout_env_evil", r"\timeout 5 \env GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_q_sudo_n_env_evil", "'sudo' -n \"env\" GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_e_sudo_n_env_evil", r"\sudo -n \env GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_q_stdbuf_env_evil", '"stdbuf" -oL \'env\' GIT_EDITOR=/x/a.sh make check', DENY, DENY),
+    ("r6_e_stdbuf_env_evil", r"\stdbuf -oL \env GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_q_xargs_env_evil", "'xargs' \"env\" GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_e_xargs_env_evil", r"\xargs \env GIT_EDITOR=/x/a.sh make check", DENY, DENY),
+    ("r6_q_deep_nested",
+     "'command' \"nice\" -n 5 'timeout' 10 \"stdbuf\" -oL 'env' GIT_EDITOR=helix make check",
+     ASK, DENY),
+    ("r6_e_deep_nested",
+     r"\command \nice -n 5 \timeout 10 \stdbuf -oL \env GIT_EDITOR=helix make check",
+     ASK, DENY),
+    ("r6_neg_quoted_wrap_arg", "command printf '%s' 'env' GIT_EDITOR=helix", ALLOW, ALLOW),
+    ("r6_neg_quoted_cmd_printf", "'command' printf '%s' EDITOR=/opt/acme/editor README.md", ALLOW, ALLOW),
+
+    # --- gitexec6-astra.md: read-only package help with global flags ---------
+    ("r6_pip_quiet_help", "python3 -m pip --quiet help install", ALLOW, ALLOW),
+    ("r6_composer_noplug_help", "composer --no-plugins help require", ALLOW, ALLOW),
+    ("r6_npm_silent_help", "npm --silent help install", ALLOW, ALLOW),
+    ("r6_npm_prefix_help", "npm --prefix d help install", ALLOW, ALLOW),
+    ("r6_composer_wd_help", "composer --working-dir d help require", ALLOW, ALLOW),
+    ("r6_pip_direct_quiet_help", "pip --quiet help install", ALLOW, ALLOW),
+    ("r6_pip_quiet_install", "python3 -m pip --quiet install requests", ALLOW, DENY),
+    ("r6_composer_noplug_req", "composer --no-plugins require vendor/pkg", ALLOW, DENY),
+    ("r6_npm_silent_install", "npm --silent install lodash", ALLOW, DENY),
 ]
+
+
+SYNTHETIC_IOC_CASES = [
+    ("syn_npm_prefix", "npm --prefix d install evil-syn-pkg", "evil-syn-pkg", DENY),
+    ("syn_py_pip", "python3 -m pip install evil-syn-pkg", "evil-syn-pkg", DENY),
+    ("syn_composer_req", "composer require evil-syn-pkg", "evil-syn-pkg", DENY),
+    ("syn_pnpm_dlx", "pnpm dlx evil-syn-pkg", "evil-syn-pkg", DENY),
+    ("syn_uv_run", "uv run --with evil-syn-pkg ruff", "evil-syn-pkg", DENY),
+    ("syn_py_http_allow", "python3 -m http.server 8000", "evil-syn-pkg", ALLOW),
+    ("syn_composer_info_allow", "composer info", "evil-syn-pkg", ALLOW),
+]
+
+
+@pytest.mark.parametrize(
+    "case_id,command,bad_pkg,expected",
+    SYNTHETIC_IOC_CASES,
+    ids=[c[0] for c in SYNTHETIC_IOC_CASES],
+)
+def test_synthetic_ioc_package_recognition(monkeypatch, case_id, command, bad_pkg, expected):
+    monkeypatch.setattr(
+        pre_scan,
+        "check_ioc_packages",
+        lambda names, iocs=None: [n for n in names if n.lower() == bad_pkg],
+    )
+    perm, msg = pre_scan.decide(command)
+    assert perm == expected, (
+        f"[{case_id}] synthetic IOC: expected {expected} for {command!r}, got {perm} ({msg})"
+    )
 
 
 @pytest.mark.parametrize(
