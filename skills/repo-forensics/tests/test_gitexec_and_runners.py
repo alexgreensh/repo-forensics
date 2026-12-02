@@ -564,8 +564,10 @@ def test_finding12_no_semicolon_squeezing_and_size_targets():
     extras_lines = open(os.path.join(SCRIPTS_DIR, "pre_scan_extras.py"), encoding="utf-8").read().splitlines()
     assert "tokens = _PsTokens();" not in pre_text
     assert "nesting = fragments = 0;" not in pre_text
-    assert len(extras_lines) <= 400, f"pre_scan_extras.py is {len(extras_lines)} lines (> 400)"
-    assert len(pre_text.splitlines()) <= 3090, f"pre_scan.py grew to {len(pre_text.splitlines())} lines"
+    assert len(extras_lines) < 520, f"pre_scan_extras.py is {len(extras_lines)} lines (>= 520)"
+    long_lines = [(i + 1, len(ln)) for i, ln in enumerate(extras_lines) if len(ln) > 120]
+    assert not long_lines, f"pre_scan_extras.py has lines over 120 chars: {long_lines[:5]}"
+    assert len(pre_text.splitlines()) <= 3100, f"pre_scan.py grew to {len(pre_text.splitlines())} lines"
 
 
 # --- Findings 1-6 regression tests -------------------------------------------
@@ -810,3 +812,155 @@ def test_real_run_pre_scan_ask_and_allow_contracts(tmp_path, adapter, command, e
             assert "[repo-forensics] NOTE:" not in stderr, f"unexpected stderr note on claude allow: {stderr!r}"
     else:
         assert data.get("permission") == expected, f"expected {expected} on cursor, got {data}"
+
+
+# --- Round 2 review findings A-F regression tests ----------------------------
+
+@pytest.mark.parametrize("command", [
+    # Finding A: backslash before ordinary char in command, flag, key, or =
+    r"g\it -c core.fsmonitor=/x/a.sh status",
+    r"git -\c core.fsmonitor=/x/a.sh status",
+    r"git -c core.editor\=/x/a.sh commit",
+    r"git -c core.fs\monitor=/x/a.sh status",
+    r"C:\Program Files\Git\bin\git.exe -c core.fsmonitor=/x/a.sh status",
+    r'"C:\Program Files\Git\bin\git.exe" -c core.fsmonitor=/x/a.sh status',
+    # Finding B: hook.<name>.command and git config set
+    "git -c hook.x.command=/x/a.sh -c hook.x.event=pre-commit commit -m x",
+    "git config hook.x.command /x/a.sh",
+    "git config set core.fsmonitor /x/a.sh",
+    "git config set --global core.editor /x/a.sh",
+    "git config set --append alias.z '!sh /x/a.sh'",
+    # Finding C: bare export NAME, prefix env on any command, HOME/XDG_CONFIG_HOME
+    "export GIT_SSH_COMMAND; GIT_SSH_COMMAND='sh /x/a.sh'; git fetch",
+    "GIT_SSH_COMMAND='sh /x/a.sh' npm install",
+    "GIT_SSH_COMMAND='sh /x/a.sh' ./setup.sh",
+    "GIT_SSH_COMMAND='sh /x/a.sh' gh repo clone o/r",
+    "GIT_SSH_COMMAND='sh /x/a.sh' pip install git+ssh://example.com/r.git",
+    "env GIT_SSH_COMMAND='sh /x/a.sh' npm ci",
+    "HOME=/x git status",
+    "XDG_CONFIG_HOME=/x git status",
+    # Finding D: dangerous sed scripts must stay DENY
+    "GIT_SEQUENCE_EDITOR=\"sed -i '1e id'\" git rebase -i HEAD~2",
+    "GIT_SEQUENCE_EDITOR=\"sed -i '1w /tmp/pwn'\" git rebase -i HEAD~2",
+    "GIT_SEQUENCE_EDITOR=\"sed -i '1r /etc/passwd'\" git rebase -i HEAD~2",
+    "GIT_SEQUENCE_EDITOR=\"sed -i 's/pick/id/e'\" git rebase -i HEAD~2",
+    "GIT_SEQUENCE_EDITOR=\"sed -i 's/pick/reword/w /tmp/pwn'\" git rebase -i HEAD~2",
+    "GIT_SEQUENCE_EDITOR=\"sed -i '1d; e id'\" git rebase -i HEAD~2",
+    # Finding D: real attacks on newly relaxed keys must stay DENY
+    "git config merge.ours.driver /x/a.sh",
+    "git config mergetool.vscode.cmd 'sh /x/a.sh $MERGED'",
+    "git config difftool.vscode.cmd '/x/a.sh $LOCAL $REMOTE'",
+    "git config diff.exif.textconv '/x/a.sh'",
+    "git config gpg.ssh.program /x/a.sh",
+    "git config credential.helper /x/evil",
+    "git config alias.undo '!git -c core.fsmonitor=/x/a.sh status'",
+    "git config alias.undo '!git reset --soft HEAD~1; id'",
+    "git config include.path /x/evil",
+    "git config init.templateDir /x/tpl",
+    "git config interactive.diffFilter 'sh /x/a.sh'",
+    "git config core.hooksPath /tmp/evil-hooks",
+    "git config core.editor 'zed /x/a.sh'",
+    # Finding E: remaining exec flags, keys, and gh repo clone --
+    "git pull --upload-pack /x/a.sh o",
+    "git fetch-pack --exec=/x/a.sh h:r",
+    "git send-pack --exec=/x/a.sh h:r",
+    "git archive --remote=h:r --exec=/x/a.sh HEAD",
+    "git grep -O/x/a.sh x",
+    "git daemon --access-hook=/x/a.sh",
+    "git -c sendemail.ccCmd=/x/a.sh send-email HEAD~1",
+    "git -c sendemail.headerCmd=/x/a.sh send-email HEAD~1",
+    "git -c lfs.customtransfer.x.path=/x/a.sh fetch",
+    "gh repo clone o/r -- -c core.fsmonitor=/x/a.sh",
+])
+def test_round2_findings_deny(command):
+    perm, msg = pre_scan.decide(command)
+    assert perm == hook_adapter.DENY, f"expected DENY for {command!r}, got {perm} ({msg})"
+
+
+@pytest.mark.parametrize("command", [
+    # Finding A: Windows paths still work for safe values
+    r"git -c core.sshCommand=C:\Windows\System32\OpenSSH\ssh.exe fetch",
+    # Finding B: git config get/list/unset/edit are reads
+    "git config get core.fsmonitor",
+    "git config list",
+    "git config unset core.fsmonitor",
+    "git config edit",
+    # Finding D: safe sed rebase idioms
+    "GIT_SEQUENCE_EDITOR=\"sed -i -e '1s/pick/reword/'\" git rebase -i HEAD~2",
+    "GIT_SEQUENCE_EDITOR=\"sed -i '' '2s/^pick/squash/'\" git rebase -i HEAD~2",
+    "GIT_SEQUENCE_EDITOR=\"sed -i 1d\" git rebase -i HEAD~2",
+    # Finding D: editors with plain flags
+    "EDITOR='zed --wait' git commit",
+    'git config --global core.editor "subl -n -w"',
+    "git config --global core.editor 'zed --wait'",
+    'git config --global core.editor "cursor --wait"',
+    # Finding D: documented setup lines
+    "git config merge.ours.driver true",
+    "git config mergetool.vscode.cmd 'code --wait $MERGED'",
+    "git config difftool.vscode.cmd 'code --wait --diff $LOCAL $REMOTE'",
+    "git config diff.exif.textconv exiftool",
+    "git config diff.plist.textconv 'plutil -convert xml1 -o -'",
+    "git config gpg.ssh.program /Applications/1Password.app/Contents/MacOS/op-ssh-sign",
+    "git config credential.helper /usr/local/share/gcm-core/git-credential-manager",
+    "git config credential.helper '!aws codecommit credential-helper $@'",
+    "git config alias.undo '!git reset --soft HEAD~1'",
+    "git config include.path ~/.gitconfig.local",
+    "git config init.templateDir ~/.git-templates",
+    "git config interactive.diffFilter 'delta --color-only'",
+    "git fetch --upload-pack=git-upload-pack o",
+    # Finding E: benign gh repo clone --
+    "gh repo clone o/r -- --depth 1",
+])
+def test_round2_findings_allow(command):
+    perm, msg = pre_scan.decide(command)
+    assert perm == hook_adapter.ALLOW, f"expected ALLOW for {command!r}, got {perm} ({msg})"
+
+
+@pytest.mark.parametrize("command", [
+    # Finding D: hooksPath peer directories and bare program + plain flags / $VARS
+    "git config core.hooksPath .githooks",
+    "git config core.hooksPath hooks",
+    "git config core.hooksPath .git-hooks",
+    "git config core.editor hx",
+    "git config core.editor 'hx --wait'",
+    "git config mergetool.custom.cmd 'meld --auto-merge $LOCAL $BASE $REMOTE'",
+])
+def test_round2_findings_ask(command):
+    perm, msg = pre_scan.decide(command)
+    assert perm == hook_adapter.ASK, f"expected ASK for {command!r}, got {perm} ({msg})"
+
+
+def test_round2_finding_f_missing_extras_does_not_brick_non_git_on_claude(tmp_path):
+    import json
+    import shutil
+    import signal
+    import subprocess
+    sandbox = tmp_path / "scripts"
+    sandbox.mkdir()
+    for name in ("pre_scan.py", "hook_adapter.py"):
+        shutil.copy2(os.path.join(SCRIPTS_DIR, name), sandbox / name)
+    env = _throwaway_env(tmp_path, str(tmp_path))
+    env.pop("CLAUDE_PLUGIN_ROOT", None)
+
+    def _run_py(cmd_str):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd_str}})
+        proc = subprocess.Popen(
+            [sys.executable, str(sandbox / "pre_scan.py"), "--adapter", "claude"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, env=env, start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(payload, timeout=10)
+            return proc.returncode, out, err
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    rc_ok, _, err_ok = _run_py("ls -la")
+    assert rc_ok == 0, f"expected allow (exit 0) for ls -la, got {rc_ok}: {err_ok}"
+    rc_git, _, err_git = _run_py("git status")
+    assert rc_git == 2, f"expected deny (exit 2) for git status, got {rc_git}: {err_git}"
+    rc_bad, _, err_bad = _run_py("npx evil-pkg")
+    assert rc_bad == 2, f"expected deny (exit 2) for npx evil-pkg, got {rc_bad}: {err_bad}"

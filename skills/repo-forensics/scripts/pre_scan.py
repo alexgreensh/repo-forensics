@@ -2449,7 +2449,9 @@ def _detect_install_command(command):
             and not is_inert_quote_carrier(executable)):
         return 'pipe_to_shell', None
     if pre_scan_extras is None:
-        return 'git_exec_config', '[repo-forensics] BLOCKED: pre_scan_extras.py is missing; cannot verify command safely.'
+        if re.search(r'g[\'"\\]*i[\'"\\]*t|\bgh(?:\.exe)?\b|(?<![\w.-])(?:npx|bunx|uvx|pipx|npm|pnpm|yarn|bun|pip|pip3|uv|gem|cargo|brew|composer|openclaw)\b', executable, re.I):
+            return 'git_exec_config', '[repo-forensics] BLOCKED: pre_scan_extras.py is missing; cannot verify command safely.'
+        return None, None
     try:
         if detects_powershell_execution(executable, heredocs_masked=True):
             return 'pipe_to_shell', None
