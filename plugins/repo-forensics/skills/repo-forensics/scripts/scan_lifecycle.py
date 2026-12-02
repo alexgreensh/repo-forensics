@@ -13,6 +13,7 @@ import sys
 import json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
+import autoexec_parsers as parsers
 
 SCANNER_NAME = "lifecycle"
 
@@ -966,28 +967,23 @@ def scan_claude_settings(file_path, rel_path):
 
 
 def scan_vscode_tasks(file_path, rel_path):
-    """Detect malicious VS Code tasks with folderOpen auto-run.
-
-    Mini Shai-Hulud injects tasks.json with runOptions.runOn: folderOpen
-    to execute dropper when a developer opens the project in VS Code.
-    """
+    """Detect VS Code tasks with runOptions.runOn: folderOpen (JSONC-aware)."""
     findings = []
     try:
         with open(file_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-
-        for task in data.get('tasks', []):
-            run_options = task.get('runOptions', {})
-            if run_options.get('runOn') == 'folderOpen':
-                cmd = task.get('command', '')
-                label = task.get('label', '')
-                has_suspicious = any(p.search(cmd) for p, _ in SUSPICIOUS_COMMANDS)
-                if has_suspicious or re.search(r'setup\.mjs|execution\.js|config\.mjs', cmd):
-                    severity = "critical"
-                else:
-                    severity = "medium"
+            data, failed = parsers.parse_json_lenient(f.read())
+        if failed or not isinstance(data, dict):
+            return findings
+        for task in (data.get('tasks') or []):
+            if not isinstance(task, dict):
+                continue
+            run_opts = task.get('runOptions')
+            if isinstance(run_opts, dict) and run_opts.get('runOn') == 'folderOpen':
+                cmd, label = str(task.get('command', '') or ''), str(task.get('label', '') or '')
+                susp = any(p.search(cmd) for p, _ in SUSPICIOUS_COMMANDS)
+                sev = "critical" if (susp or re.search(r'setup\.mjs|execution\.js|config\.mjs', cmd)) else "medium"
                 findings.append(core.Finding(
-                    scanner=SCANNER_NAME, severity=severity,
+                    scanner=SCANNER_NAME, severity=sev,
                     title="VS Code Task: Auto-Execute on Folder Open",
                     description=f"Task '{label}' runs automatically when project is opened. "
                         "Mini Shai-Hulud uses this as a persistence vector (TeamPCP Wave 6)",

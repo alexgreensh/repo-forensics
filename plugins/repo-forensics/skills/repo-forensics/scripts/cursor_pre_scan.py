@@ -383,13 +383,22 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
         ("scripts/ioc_manager.py", os.path.join(skill_dir, "scripts", "ioc_manager.py")),
         ("scripts/forensics_core.py", os.path.join(skill_dir, "scripts", "forensics_core.py")),
         ("scripts/rule_loader.py", os.path.join(skill_dir, "scripts", "rule_loader.py")),
+        ("scripts/safe_cache.py", os.path.join(skill_dir, "scripts", "safe_cache.py")),
+        ("scripts/_ed25519.py", os.path.join(skill_dir, "scripts", "_ed25519.py")),
+        ("scripts/pypi_pins.py", os.path.join(skill_dir, "scripts", "pypi_pins.py")),
+        ("scripts/_cursor_scope.py", os.path.join(skill_dir, "scripts", "_cursor_scope.py")),
+        ("scripts/_safe_exec.py", os.path.join(skill_dir, "scripts", "_safe_exec.py")),
+        ("scripts/pre_scan_extras.py", os.path.join(skill_dir, "scripts", "pre_scan_extras.py")),
+        ("scripts/_fallback_pkg_tables.py", os.path.join(skill_dir, "scripts", "_fallback_pkg_tables.py")),
         ("data/compromised_versions.json", os.path.join(skill_dir, "data", "compromised_versions.json")),
         ("hooks/python-launcher.sh", os.path.join(plugin_root, "hooks", "python-launcher.sh")),
     ]
 
     for key, abspath in trust_base:
         if not os.path.isfile(abspath):
-            continue  # absent -> skipped (not tamper)
+            if key.startswith("scripts/") and key.endswith(".py"):
+                return key  # absent gate module is tamper
+            continue  # absent non-script (e.g. launcher) -> skipped
         want = checks.get(key)
         got = _sha256_file(abspath)
         if not want or not got or got != want:

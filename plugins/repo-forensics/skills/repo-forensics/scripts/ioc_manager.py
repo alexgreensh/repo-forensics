@@ -23,12 +23,7 @@ IOC feed format (hosted JSON):
 Created by Alex Greenshpun
 """
 
-import os
-import re
-import sys
-import json
-import tempfile
-import time
+import json, os, re, stat, sys, tempfile, time
 
 # Ensure sibling modules (forensics_core, etc.) are importable regardless of
 # how this module gets loaded — direct CLI, hook subprocess, or daemon
@@ -37,6 +32,66 @@ import time
 _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+
+_SAFE_CACHE_REQUIRED = ("read_json_cache_file", "read_regular_file_bytes", "read_regular_file_with_mtime",
+                        "exceeds_max_depth", "is_valid_cached_at")
+try:
+    import safe_cache
+    if not all(callable(getattr(safe_cache, _n, None)) for _n in _SAFE_CACHE_REQUIRED):
+        _SAFE_CACHE_ERROR = "incomplete safe_cache module"
+        safe_cache = None
+    else:
+        _SAFE_CACHE_ERROR = None
+except Exception as _safe_cache_err:
+    safe_cache = None
+    _SAFE_CACHE_ERROR = str(_safe_cache_err)
+
+_SAFE_CACHE_WARNED = False
+_ROOT_WRITE_WARNED = set()
+
+
+def _warn_no_safe_cache():
+    """Warn once on stderr when safe_cache is unavailable and local cache is skipped."""
+    global _SAFE_CACHE_WARNED
+    if not _SAFE_CACHE_WARNED:
+        _SAFE_CACHE_WARNED = True
+        detail = f" ({_SAFE_CACHE_ERROR})" if _SAFE_CACHE_ERROR else ""
+        print(f"[repo-forensics] WARNING: safe_cache unavailable{detail}; skipping local IOC cache and using bundled IOC data.", file=sys.stderr)
+
+
+def _read_bundled_json(path, max_bytes):
+    """Read bundled JSON with safe_cache if available, else bounded stdlib fallback."""
+    if safe_cache is not None:
+        return safe_cache.read_json_cache_file(path, max_bytes, follow_symlinks=True)
+    _warn_no_safe_cache()
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                return None
+            f = os.fdopen(fd, "rb")
+            fd = None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        with f:
+            raw = f.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+        # Iterative depth cap (mirrors safe_cache.exceeds_max_depth, limit 32).
+        stack = [(data, 0)]
+        while stack:
+            obj, d = stack.pop()
+            if d > 32:
+                return None
+            if isinstance(obj, (dict, list)):
+                vals = obj.values() if isinstance(obj, dict) else obj
+                stack.extend((v, d + 1) for v in vals if isinstance(v, (dict, list)))
+        return data
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
 
 # Default IOC feed URL (GitHub raw from repo-forensics releases)
 IOC_FEED_URL = "https://raw.githubusercontent.com/alexgreensh/repo-forensics/main/iocs/latest.json"
@@ -59,11 +114,10 @@ CACHE_MAX_AGE_HOURS = 24
 # Pinned Ed25519 public key for the signed IOC feed (KTD-11). SAME keypair that
 # signs the rule-pack bundle (symmetric trust model). The private seed is held
 # OFFLINE; this module only ever VERIFIES.
-IOC_FEED_PUBKEY_HEX = (
-    "a6529e80619abaf38bec2b15154ca8f540f9a830e310f1a0c7a6771e85f1b76c"
-)
+IOC_FEED_PUBKEY_HEX = "a6529e80619abaf38bec2b15154ca8f540f9a830e310f1a0c7a6771e85f1b76c"
 # Detached-signature feed URL (sits beside IOC_FEED_URL).
 _SIG_MAX_BYTES = 256
+_IOC_CACHE_MAX_BYTES = 5_000_000  # 5 MB ceiling for local IOC cache files
 # Configurable TTL for the on-disk IOC cache. Adjusting this constant controls
 # how long a successfully-fetched remote feed is trusted before the scanner
 # considers itself degraded and emits a warning.
@@ -80,9 +134,7 @@ _REFRESH_GRACE_SEC = 60
 # with the tool and is reviewable in git history — it is NOT cached or
 # downloaded at runtime. See --sync-osv (when implemented) for live updates.
 _DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'data')
-COMPROMISED_VERSIONS_FILE = os.path.normpath(
-    os.path.join(_DATA_DIR, 'compromised_versions.json')
-)
+COMPROMISED_VERSIONS_FILE = os.path.normpath(os.path.join(_DATA_DIR, 'compromised_versions.json'))
 COMPROMISED_VERSIONS_SCHEMA_VERSION = '1.0'
 
 # --- Hardcoded IOCs (fallback, always available) ---
@@ -165,24 +217,14 @@ HARDCODED_MALICIOUS_NPM = {
     "axois-utils",      # Shai-Hulud copycat (May 2026)
     "color-style-utils",  # Shai-Hulud copycat (May 2026)
     "@vpmdhaj/elastic-helper",  # vpmdhaj OpenSearch/Elastic typosquat cluster (May 2026)
-    "@vpmdhaj/devops-tools",
-    "@vpmdhaj/opensearch-setup",
-    "@vpmdhaj/search-setup",
-    "opensearch-security-scanner",
-    "opensearch-setup",
-    "opensearch-setup-tool",
-    "opensearch-config-utility",
-    "search-engine-setup",
-    "search-cluster-setup",
-    "elastic-opensearch-helper",
-    "vpmdhaj-opensearch-setup",
-    "env-config-manager",
-    "app-config-utility",
+    "@vpmdhaj/devops-tools", "@vpmdhaj/opensearch-setup", "@vpmdhaj/search-setup",
+    "opensearch-security-scanner", "opensearch-setup", "opensearch-setup-tool",
+    "opensearch-config-utility", "search-engine-setup", "search-cluster-setup",
+    "elastic-opensearch-helper", "vpmdhaj-opensearch-setup",
+    "env-config-manager", "app-config-utility",
 }
 
-HARDCODED_MALICIOUS_PYPI = {
-    "anthopic", "antrhopic", "claudes", "mcp-python-sdk",
-}
+HARDCODED_MALICIOUS_PYPI = {"anthopic", "antrhopic", "claudes", "mcp-python-sdk"}
 
 HARDCODED_MALICIOUS_PTH_FILES = {
     "litellm_init.pth", "litellm-init.pth", "litellm.pth",
@@ -214,11 +256,9 @@ def _load_compromised_versions_file(path=None):
     will fall back to in-module defaults in that case.
     """
     target = path or COMPROMISED_VERSIONS_FILE
-    try:
-        with open(target, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"[!] Could not load {target}: {e}", file=sys.stderr)
+    data = _read_bundled_json(target, _IOC_CACHE_MAX_BYTES)
+    if data is None:
+        print(f"[!] Could not load {target}", file=sys.stderr)
         return {}, set(), None
 
     # Top-level must be a dict (crafted JSON could be a list or scalar)
@@ -234,20 +274,12 @@ def _load_compromised_versions_file(path=None):
     # 2026-04-05.)
     schema_version = data.get('schema_version', '')
     if not isinstance(schema_version, str):
-        print(
-            f"[!] {target} schema_version must be a string, "
-            f"got {type(schema_version).__name__}",
-            file=sys.stderr,
-        )
+        print(f"[!] {target} schema_version must be a string, got {type(schema_version).__name__}", file=sys.stderr)
         return {}, set(), None
     major = schema_version.split('.')[0] if schema_version else ''
     expected_major = COMPROMISED_VERSIONS_SCHEMA_VERSION.split('.')[0]
     if major != expected_major:
-        print(
-            f"[!] {target} schema version {schema_version!r} "
-            f"incompatible with expected {COMPROMISED_VERSIONS_SCHEMA_VERSION!r}",
-            file=sys.stderr,
-        )
+        print(f"[!] {target} schema version {schema_version!r} incompatible with expected {COMPROMISED_VERSIONS_SCHEMA_VERSION!r}", file=sys.stderr)
         return {}, set(), None
 
     version_map = {}
@@ -320,40 +352,24 @@ def _reset_compromised_versions_cache():
     _COMPROMISED_VERSIONS_CACHE = None
 
 
-def _cache_path(cache_dir=None):
-    """Get path for IOC cache file."""
-    if cache_dir:
-        return os.path.join(cache_dir, CACHE_FILENAME)
-    return os.path.join(os.path.expanduser("~"), ".cache", "repo-forensics", CACHE_FILENAME)
-
-
-def _sig_cache_path(cache_dir=None):
-    base = cache_dir if cache_dir else os.path.join(
-        os.path.expanduser("~"), ".cache", "repo-forensics")
-    return os.path.join(base, SIG_CACHE_FILENAME)
-
-
-def _previous_cache_path(cache_dir=None):
-    return os.path.join(os.path.dirname(_cache_path(cache_dir)), PREVIOUS_CACHE_FILENAME)
-
-
-def _previous_sig_cache_path(cache_dir=None):
-    return os.path.join(os.path.dirname(_cache_path(cache_dir)), PREVIOUS_SIG_CACHE_FILENAME)
-
-
-def _signed_seen_path(cache_dir=None):
-    base = cache_dir if cache_dir else os.path.join(
-        os.path.expanduser("~"), ".cache", "repo-forensics")
-    return os.path.join(base, SIGNED_SEEN_FILENAME)
-
-
 REFUSED_MARKER_FILENAME = ".forensics-iocs.refused"
 
 
-def _refused_marker_path(cache_dir=None):
-    base = cache_dir if cache_dir else os.path.join(
-        os.path.expanduser("~"), ".cache", "repo-forensics")
-    return os.path.join(base, REFUSED_MARKER_FILENAME)
+def _cache_file(filename, cache_dir=None):
+    base = cache_dir if cache_dir else os.path.join(os.path.expanduser("~"), ".cache", "repo-forensics")
+    return os.path.join(base, filename)
+
+
+def _cache_path(cache_dir=None):
+    """Get path for IOC cache file."""
+    return _cache_file(CACHE_FILENAME, cache_dir)
+
+
+def _sig_cache_path(cache_dir=None): return _cache_file(SIG_CACHE_FILENAME, cache_dir)
+def _previous_cache_path(cache_dir=None): return _cache_file(PREVIOUS_CACHE_FILENAME, cache_dir)
+def _previous_sig_cache_path(cache_dir=None): return _cache_file(PREVIOUS_SIG_CACHE_FILENAME, cache_dir)
+def _signed_seen_path(cache_dir=None): return _cache_file(SIGNED_SEEN_FILENAME, cache_dir)
+def _refused_marker_path(cache_dir=None): return _cache_file(REFUSED_MARKER_FILENAME, cache_dir)
 
 
 def _mark_refresh_refused(reason, cache_dir=None):
@@ -361,9 +377,7 @@ def _mark_refresh_refused(reason, cache_dir=None):
     until a verified refresh succeeds, so the last-known-good cache reads as
     stale/degraded even while its mtime is still fresh. Best-effort write."""
     try:
-        path = _refused_marker_path(cache_dir)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        _atomic_write_bytes(path, json.dumps(
+        _atomic_write_bytes(_refused_marker_path(cache_dir), json.dumps(
             {"refused_at": time.time(), "reason": reason}).encode(), mode=0o600)
     except OSError:
         pass
@@ -383,9 +397,7 @@ def refresh_refused(cache_dir=None):
 def _mark_signed_seen(cache_dir=None):
     """Record that a valid signed feed was observed here at least once."""
     try:
-        path = _signed_seen_path(cache_dir)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        _atomic_write_bytes(path, b"1", mode=0o600)
+        _atomic_write_bytes(_signed_seen_path(cache_dir), b"1", mode=0o600)
     except OSError:
         pass
 
@@ -396,6 +408,13 @@ def _has_seen_signed(cache_dir=None):
 
 def _atomic_write_bytes(path, data, mode=0o600):
     """Atomic binary write (temp + fsync + rename) for the detached signature."""
+    skip_fn = getattr(safe_cache, "should_skip_root_write", None)
+    if skip_fn(path) if callable(skip_fn) else (hasattr(os, "geteuid") and os.geteuid() == 0):
+        d_abs = os.path.dirname(os.path.abspath(path))
+        if d_abs not in _ROOT_WRITE_WARNED:
+            _ROOT_WRITE_WARNED.add(d_abs)
+            print("[!] Skipping IOC cache write as root in non-root directory", file=sys.stderr)
+        raise PermissionError("skipping cache write as root in non-root directory")
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".sig")
@@ -403,14 +422,11 @@ def _atomic_write_bytes(path, data, mode=0o600):
         f = os.fdopen(fd, "wb")
     except BaseException:
         # fdopen never took ownership of fd: close it ourselves before unlink.
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        for fn, arg in ((os.close, fd), (os.unlink, tmp)):
+            try:
+                fn(arg)
+            except OSError:
+                pass
         raise
     try:
         with f:
@@ -429,14 +445,11 @@ def _atomic_write_bytes(path, data, mode=0o600):
 
 def _pair_signature_state(cache_path, sig_path):
     """Verify one on-disk IOC payload/signature pair."""
-    if not (os.path.isfile(cache_path) and os.path.isfile(sig_path)):
+    if not (os.path.lexists(cache_path) and os.path.lexists(sig_path)):
         return None
-    try:
-        with open(cache_path, "rb") as f:
-            raw = f.read()
-        with open(sig_path, "rb") as f:
-            sig = f.read()
-    except OSError:
+    raw = safe_cache.read_regular_file_bytes(cache_path, _IOC_CACHE_MAX_BYTES)
+    sig = safe_cache.read_regular_file_bytes(sig_path, _SIG_MAX_BYTES)
+    if raw is None or sig is None:
         return False
     return _verify_ioc_bytes(raw, sig)
 
@@ -445,13 +458,11 @@ def _restore_previous_signed_cache(cache_dir=None):
     """Restore the last complete signed generation after an interrupted commit."""
     previous_cache = _previous_cache_path(cache_dir)
     previous_sig = _previous_sig_cache_path(cache_dir)
-    if _pair_signature_state(previous_cache, previous_sig) is not True:
+    raw = safe_cache.read_regular_file_bytes(previous_cache, _IOC_CACHE_MAX_BYTES)
+    sig = safe_cache.read_regular_file_bytes(previous_sig, _SIG_MAX_BYTES)
+    if raw is None or sig is None or _verify_ioc_bytes(raw, sig) is not True:
         return False
     try:
-        with open(previous_cache, "rb") as f:
-            raw = f.read()
-        with open(previous_sig, "rb") as f:
-            sig = f.read()
         # Keep the previous files intact until both authoritative writes finish,
         # so another crash during recovery remains recoverable.
         _atomic_write_bytes(_cache_path(cache_dir), raw, mode=0o600)
@@ -505,62 +516,64 @@ def _load_cache(cache_dir=None, ttl_hours=None):
     which cannot carry a post-hoc `_cached_at` wrapper, so mtime is authoritative
     there.
     """
+    if safe_cache is None:
+        _warn_no_safe_cache()
+        return None
     # A power loss between the two authoritative renames can leave a mismatched
     # pair. Recover the prior complete generation before parsing trusted bytes.
     if _pair_signature_state(_cache_path(cache_dir), _sig_cache_path(cache_dir)) is False:
         _restore_previous_signed_cache(cache_dir)
     path = _cache_path(cache_dir)
-    if not os.path.exists(path):
+    raw, mtime = safe_cache.read_regular_file_with_mtime(path, _IOC_CACHE_MAX_BYTES)
+    if raw is None:
         return None
     try:
-        with open(path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return None
-        # Check freshness. A non-numeric or future-dated _cached_at is treated as
-        # untrustworthy: an attacker with write access could otherwise set it just
-        # behind "now" to make a stale, poisoned cache look perpetually fresh.
-        # Fall back to the kernel-managed mtime in those cases (mirrors vuln_feed).
-        now = time.time()
-        cached_at = data.get('_cached_at')
-        if not isinstance(cached_at, (int, float)) or cached_at > now + 300:
-            try:
-                cached_at = os.path.getmtime(path)
-            except OSError:
-                return None
-        age_hours = (now - cached_at) / 3600
-        max_age = ttl_hours if ttl_hours is not None else _IOC_CACHE_TTL_HOURS
-        if age_hours > max_age:
-            return None
-        return data
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         return None
+    if not isinstance(data, dict) or safe_cache.exceeds_max_depth(data):
+        return None
+    # Check freshness. A non-numeric or future-dated _cached_at is treated as
+    # untrustworthy: an attacker with write access could otherwise set it just
+    # behind "now" to make a stale, poisoned cache look perpetually fresh.
+    # Fall back to the kernel-managed mtime in those cases (mirrors vuln_feed).
+    now = time.time()
+    cached_at = data.get('_cached_at')
+    if not safe_cache.is_valid_cached_at(cached_at, now):
+        cached_at = mtime
+    age_hours = (now - cached_at) / 3600
+    max_age = ttl_hours if ttl_hours is not None else _IOC_CACHE_TTL_HOURS
+    if age_hours > max_age:
+        return None
+    return data
 
 
-def _read_pair_once(cache_path, sig_path):
+def _read_pair_once_with_mtime(cache_path, sig_path):
     """Read the cache bytes ONCE and verify the detached signature over THOSE
-    exact bytes. Returns (raw_bytes | None, sig_state) where sig_state is
-    True (valid) / False (present but invalid or unreadable) / None (no .sig).
-
+    exact bytes. Returns (raw_bytes | None, sig_state, mtime) where sig_state
+    is True (valid) / False (present but invalid or unreadable) / None (no .sig).
     This is the anti-TOCTOU primitive: the caller parses the SAME `raw` bytes it
     got back, so an attacker with write access to the cache dir cannot swap the
     .json between a verify-open and a load-open (there is only one open of the
     cache file)."""
-    if not os.path.exists(cache_path):
-        return None, None
-    try:
-        with open(cache_path, "rb") as f:
-            raw = f.read()
-    except OSError:
-        return None, None
+    if safe_cache is None:
+        _warn_no_safe_cache()
+        return None, None, None
+    raw, mtime = safe_cache.read_regular_file_with_mtime(cache_path, _IOC_CACHE_MAX_BYTES)
+    if raw is None:
+        return None, None, None
     sig_state = None
-    if os.path.isfile(sig_path):
-        try:
-            with open(sig_path, "rb") as f:
-                sig = f.read()
-        except OSError:
-            return raw, False
+    if os.path.lexists(sig_path):
+        sig = safe_cache.read_regular_file_bytes(sig_path, _SIG_MAX_BYTES)
+        if sig is None:
+            return raw, False, mtime
         sig_state = _verify_ioc_bytes(raw, sig)
+    return raw, sig_state, mtime
+
+
+def _read_pair_once(cache_path, sig_path):
+    """Anti-TOCTOU primitive: return (raw_bytes | None, sig_state) from one read."""
+    raw, sig_state, _mtime = _read_pair_once_with_mtime(cache_path, sig_path)
     return raw, sig_state
 
 
@@ -571,7 +584,7 @@ def _load_and_verify_cache(cache_dir=None, ttl_hours=None):
     restore-of-previous-generation are preserved from _load_cache."""
     cache_path = _cache_path(cache_dir)
     sig_path = _sig_cache_path(cache_dir)
-    raw, sig_state = _read_pair_once(cache_path, sig_path)
+    raw, sig_state, mtime = _read_pair_once_with_mtime(cache_path, sig_path)
     if raw is None:
         return None, sig_state
     # A present-but-invalid signature is either an IN-PROGRESS refresh (the writer
@@ -586,32 +599,28 @@ def _load_and_verify_cache(cache_dir=None, ttl_hours=None):
     #     signed generation once, then re-read+re-verify (still single-read trusted).
     # The returned sig_state carries False through so get_iocs reports the invalid
     # signature and REFUSES to merge the cache (its `cached and not
-    # ioc_signature_invalid` guard) — the bytes are parsed for the caller's
+    # ioc_signature_invalid` guard); the bytes are parsed for the caller's
     # degraded-reporting path but never trusted into the IOC set.
     if sig_state is False:
-        try:
-            cache_age = time.time() - os.path.getmtime(cache_path)
-        except OSError:
-            cache_age = _REFRESH_GRACE_SEC + 1  # unknown age -> treat as old/eligible
+        cache_age = (time.time() - mtime) if mtime is not None else (_REFRESH_GRACE_SEC + 1)  # unknown age -> treat as old/eligible
         if cache_age >= _REFRESH_GRACE_SEC and _restore_previous_signed_cache(cache_dir):
-            raw, sig_state = _read_pair_once(cache_path, sig_path)
+            raw, sig_state, mtime = _read_pair_once_with_mtime(cache_path, sig_path)
     if raw is None:
         return None, sig_state
     try:
         data = json.loads(raw.decode("utf-8"))
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or safe_cache.exceeds_max_depth(data):
             return None, sig_state
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
         return None, sig_state
-    # Freshness — identical policy to _load_cache (embedded _cached_at when a
+    # Freshness: identical policy to _load_cache (embedded _cached_at when a
     # trustworthy value is present, else kernel mtime).
     now = time.time()
     cached_at = data.get("_cached_at")
-    if not isinstance(cached_at, (int, float)) or cached_at > now + 300:
-        try:
-            cached_at = os.path.getmtime(cache_path)
-        except OSError:
+    if not safe_cache.is_valid_cached_at(cached_at, now):
+        if mtime is None:
             return None, sig_state
+        cached_at = mtime
     max_age = ttl_hours if ttl_hours is not None else _IOC_CACHE_TTL_HOURS
     if (now - cached_at) / 3600 > max_age:
         return None, sig_state
@@ -632,11 +641,7 @@ def _save_cache(data, cache_dir=None):
 
 # Hardened fetcher: HTTPS only, hostname allowlist, strict size cap.
 # Prevents SSRF / exfiltration via --feed-url on a shared CI runner.
-_IOC_HOST_ALLOWLIST = {
-    "raw.githubusercontent.com",
-    "github.com",
-    "objects.githubusercontent.com",
-}
+_IOC_HOST_ALLOWLIST = {"raw.githubusercontent.com", "github.com", "objects.githubusercontent.com"}
 _IOC_MAX_BYTES = 5_000_000  # 5 MB
 
 
@@ -729,7 +734,7 @@ def fetch_remote_iocs(feed_url=None, _return_raw=False):
         return (None, None) if _return_raw else None
     try:
         data = json.loads(raw.decode('utf-8'))
-    except (json.JSONDecodeError, ValueError) as e:
+    except (json.JSONDecodeError, ValueError, RecursionError) as e:
         print(f"[!] IOC fetch failed: {e}", file=sys.stderr)
         global _last_fetch_rejected
         _last_fetch_rejected = True
@@ -754,13 +759,8 @@ def _save_signed_cache(raw_bytes, sig_bytes, cache_dir=None):
     # file. Read each file ONCE and verify those exact bytes, so the retained
     # recovery generation can never be a TOCTOU-swapped unsigned payload (the
     # old verify-then-reopen left a window to substitute the backup bytes).
-    try:
-        with open(cache_path, "rb") as f:
-            current_raw = f.read()
-        with open(sig_path, "rb") as f:
-            current_sig = f.read()
-    except OSError:
-        current_raw = current_sig = None
+    current_raw = safe_cache.read_regular_file_bytes(cache_path, _IOC_CACHE_MAX_BYTES)
+    current_sig = safe_cache.read_regular_file_bytes(sig_path, _SIG_MAX_BYTES)
     if (current_raw is not None and current_sig is not None
             and _verify_ioc_bytes(current_raw, current_sig) is True):
         _atomic_write_bytes(_previous_cache_path(cache_dir), current_raw, mode=0o600)
@@ -797,52 +797,42 @@ def update_iocs(feed_url=None, cache_dir=None, sig_url=None):
     if data is None:
         if _last_fetch_absent:
             _mark_refresh_refused("feed missing (HTTP 404/410)", cache_dir)
-            return False, ("IOC feed missing (HTTP 404/410): refresh refused, "
-                           "last known-good cache preserved - " + _stale_note(cache_dir))
+            return False, "IOC feed missing (HTTP 404/410): refresh refused, last known-good cache preserved - " + _stale_note(cache_dir)
         if _last_fetch_rejected:
             _mark_refresh_refused("feed oversized, not valid JSON, or redirect rejected", cache_dir)
             return False, ("IOC feed rejected: response was oversized or not valid JSON, or a redirect was rejected "
-                           "(a verdict on the published artifact, not a network failure). "
-                           "Refresh refused, last known-good cache preserved - "
-                           + _stale_note(cache_dir))
+                           "(a verdict on the published artifact, not a network failure). Refresh refused, last known-good cache preserved - " + _stale_note(cache_dir))
         return False, "Failed to fetch IOCs from remote feed (using hardcoded fallback)"
 
     # Fetch the detached signature. When present, persist the EXACT signed bytes
     # AS the .json cache so verify-on-load checks the same bytes it parses.
-    sig = _fetch_url_bytes(sig_url or (feed_url or IOC_FEED_URL) + ".sig",
-                           _SIG_MAX_BYTES)
+    sig = _fetch_url_bytes(sig_url or (feed_url or IOC_FEED_URL) + ".sig", _SIG_MAX_BYTES)
     if sig is None or raw is None:
         # Only a definitive HTTP 404/410 for the .sig is a refusal. A timeout or
         # other transport failure is a network failure and must not mark stale.
         if sig is None and _last_fetch_rejected:
             _mark_refresh_refused("signature oversized or redirect rejected", cache_dir)
             return False, ("IOC signature rejected: response exceeded the signature size cap or a redirect was rejected "
-                           "(a verdict on the published artifact, not a network failure). "
-                           "Refresh refused, last known-good cache preserved - "
-                           + _stale_note(cache_dir))
+                           "(a verdict on the published artifact, not a network failure). Refresh refused, last known-good cache preserved - " + _stale_note(cache_dir))
         if sig is None and _last_fetch_absent:
             _mark_refresh_refused("signature missing", cache_dir)
-        if sig is None and _last_fetch_absent:
-            return False, ("IOC signature missing (HTTP 404/410): refresh refused, "
-                           "last known-good cache preserved - " + _stale_note(cache_dir))
+            return False, "IOC signature missing (HTTP 404/410): refresh refused, last known-good cache preserved - " + _stale_note(cache_dir)
         return False, ("IOC refresh failed: could not download the feed signature "
-                       "(network failure, not a verdict on the feed). Cache state "
-                       "unchanged - " + _stale_note(cache_dir))
+                       "(network failure, not a verdict on the feed). Cache state unchanged - " + _stale_note(cache_dir))
     if not _verify_ioc_bytes(raw, sig):
         _mark_refresh_refused("signature invalid", cache_dir)
-        return False, ("IOC signature invalid - the PUBLISHED feed does not verify "
-                       "against the pinned release key; it was refused, not installed. "
-                       "Last known-good cache preserved - "
-                       + _stale_note(cache_dir) + ". A maintainer must re-sign the feed.")
-    required_lists = ("c2_ips", "malicious_domains", "malicious_npm_packages",
-                      "malicious_pypi_packages")
+        return False, ("IOC signature invalid - the PUBLISHED feed does not verify against the pinned release key; "
+                       "it was refused, not installed. Last known-good cache preserved - " + _stale_note(cache_dir) + ". A maintainer must re-sign the feed.")
+    required_lists = ("c2_ips", "malicious_domains", "malicious_npm_packages", "malicious_pypi_packages")
     if (not isinstance(data, dict) or not isinstance(data.get("version"), str)
             or any(not isinstance(data.get(key), list) for key in required_lists)
             or sum(len(data[key]) for key in required_lists) == 0):
         _mark_refresh_refused("feed structure invalid", cache_dir)
-        return False, ("IOC feed structure invalid: refresh refused, last known-good "
-                       "cache preserved - " + _stale_note(cache_dir))
-    _save_signed_cache(raw, sig, cache_dir)
+        return False, "IOC feed structure invalid: refresh refused, last known-good cache preserved - " + _stale_note(cache_dir)
+    try:
+        _save_signed_cache(raw, sig, cache_dir)
+    except OSError as e:
+        return False, f"IOC cache write failed: {e}"
     _clear_refresh_refused(cache_dir)
     version = data.get('version', 'unknown')
     c2_count = len(data.get('c2_ips', []))
@@ -878,20 +868,20 @@ def verify_published_feed(iocs_dir):
         if not os.path.isfile(sig_path):
             results.append((name, False, "signature file missing"))
             continue
-        try:
-            with open(feed_path, "rb") as f:
-                raw = f.read()
-            with open(sig_path, "rb") as f:
-                sig = f.read(_SIG_MAX_BYTES + 1)
-        except OSError as e:
-            results.append((name, False, f"unreadable: {type(e).__name__}"))
+        raw = safe_cache.read_regular_file_bytes(feed_path, _IOC_MAX_BYTES, follow_symlinks=True)
+        if raw is None:
+            results.append((name, False, "unreadable or oversized feed"))
+            continue
+        sig = safe_cache.read_regular_file_bytes(sig_path, _SIG_MAX_BYTES, follow_symlinks=True)
+        if sig is None:
+            results.append((name, False, "unreadable or oversized signature"))
             continue
         if len(sig) != 64:
             results.append((name, False, f"signature is {len(sig)} bytes, expected 64"))
             continue
         try:
             json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             results.append((name, False, "feed is not valid JSON"))
             continue
         if not _verify_ioc_bytes(raw, sig):
@@ -947,7 +937,10 @@ def cache_status(cache_dir=None):
     untrusted: its own signature is still checked on load."""
     path = _cache_path(cache_dir)
     try:
-        age = (time.time() - os.path.getmtime(path)) / 3600
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        age = (time.time() - st.st_mtime) / 3600
     except OSError:
         return {"present": False, "age_hours": None, "stale": True,
                 "refresh_refused": refresh_refused(cache_dir)}
@@ -1041,10 +1034,16 @@ def get_iocs(cache_dir=None):
     # domain); only hardcoded IOCs are kept. A merely-absent signature (legacy)
     # still merges, preserving old-feed behavior.
     if cached and not ioc_signature_invalid:
-        result['c2_ips'] = list(set(result['c2_ips'] + cached.get('c2_ips', [])))
-        result['malicious_domains'] = list(set(result['malicious_domains'] + cached.get('malicious_domains', [])))
-        result['malicious_npm'].update(cached.get('malicious_npm_packages', []))
-        result['malicious_pypi'].update(cached.get('malicious_pypi_packages', []))
+        def _str_list(key):
+            val = cached.get(key, [])
+            if not isinstance(val, list):
+                return []
+            return [x for x in val if isinstance(x, str)]
+
+        result['c2_ips'] = list(set(result['c2_ips'] + _str_list('c2_ips')))
+        result['malicious_domains'] = list(set(result['malicious_domains'] + _str_list('malicious_domains')))
+        result['malicious_npm'].update(_str_list('malicious_npm_packages'))
+        result['malicious_pypi'].update(_str_list('malicious_pypi_packages'))
 
     # Merge shipped compromised_versions.json
     version_map, entirely_malicious, _raw = _get_compromised_versions()
@@ -1065,43 +1064,41 @@ def main():
     parser.add_argument('--update', action='store_true', help="Fetch latest IOCs from remote feed")
     parser.add_argument('--feed-url', default=None, help="Custom IOC feed URL")
     parser.add_argument('--cache-dir', default=None, help="Cache directory")
-    parser.add_argument('--verify-published', nargs='?', const='iocs', default=None,
-                        metavar='DIR', help="Verify published feed files in DIR "
-                        "(default ./iocs) against the pinned key; exit 1 on any failure")
+    parser.add_argument('--verify-published', nargs='?', const='iocs', default=None, metavar='DIR',
+                        help="Verify published feed files in DIR (default ./iocs) against the pinned key; exit 1 on any failure")
     parser.add_argument('--verify-live', action='store_true',
-                        help="Fetch the LIVE published feeds + signatures and verify them "
-                        "against the pinned key; exit 1 verifiably bad, 3 network failure only")
+                        help="Fetch the LIVE published feeds + signatures and verify them against the pinned key; exit 1 verifiably bad, 3 network failure only")
     parser.add_argument('--show', action='store_true', help="Show current IOC counts")
     args = parser.parse_args()
-
     if args.verify_published is not None:
         ok, results = verify_published_feed(args.verify_published)
         for name, good, reason in results:
             print(f"{'[+]' if good else '[!]'} {name}: {reason}")
         sys.exit(0 if ok else 1)
-
     if args.verify_live:
         code, results = verify_live_feed()
         for name, good, reason in results:
             print(f"{'[+]' if good else '[?]' if good is None else '[!]'} {name}: {reason}")
         sys.exit(code)
-
     if args.update:
         success, msg = update_iocs(args.feed_url, args.cache_dir)
         print(f"{'[+]' if success else '[!]'} {msg}")
         sys.exit(0 if success else 1)
-
     if args.show:
         iocs = get_iocs(args.cache_dir)
-        print(f"C2 IPs: {len(iocs['c2_ips'])}")
-        print(f"Malicious domains: {len(iocs['malicious_domains'])}")
-        print(f"Malicious NPM: {len(iocs['malicious_npm'])}")
-        print(f"Malicious PyPI: {len(iocs['malicious_pypi'])}")
+        for label, key in (("C2 IPs", "c2_ips"), ("Malicious domains", "malicious_domains"),
+                           ("Malicious NPM", "malicious_npm"), ("Malicious PyPI", "malicious_pypi")):
+            print(f"{label}: {len(iocs[key])}")
         print(f"Malicious .pth files: {len(iocs.get('malicious_pth_files', set()))}")
         cached = _load_cache(args.cache_dir)
         if cached:
-            age = (time.time() - cached.get('_cached_at', 0)) / 3600
-            print(f"Cache age: {age:.1f}h (max {CACHE_MAX_AGE_HOURS}h)")
+            st = cache_status(args.cache_dir)
+            age_h = st["age_hours"] if st["age_hours"] is not None else 0.0
+            now = time.time()
+            ts = cached.get('_cached_at')
+            if safe_cache.is_valid_cached_at(ts, now):
+                age_h = (now - ts) / 3600
+            print(f"Cache age: {age_h:.1f}h (max {CACHE_MAX_AGE_HOURS}h)")
         else:
             print("Cache: none (using hardcoded only)")
         sys.exit(0)

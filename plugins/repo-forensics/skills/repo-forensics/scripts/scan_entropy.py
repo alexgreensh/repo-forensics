@@ -29,6 +29,116 @@ BASE64_PATTERN = re.compile(r'[A-Za-z0-9+/]{50,}={0,2}')
 HEX_PATTERN = re.compile(r'(?:0x)?[a-fA-F0-9]{64,}')
 _SHA256SUM_LINE = re.compile(r'[a-fA-F0-9]{64} [ *]\S.*')
 _SHA256SUM_NAMES = {'checksums.sha256', 'sha256sums'}
+_BINARY_LITERAL = re.compile(r'^0[bB][01]+$')
+_BINARY_SAFE_ASSIGN = re.compile(
+    r'(?i)\b[A-Za-z0-9_]*(?:mask|bits|table|flags)\s*(?::[^=]{1,64})?=\s*$'
+)
+_JSON_CHECKSUM_NAMES = re.compile(r'(?i)^(?:checksums?|sha256sums?|hashes?|digests?)\.json$')
+_JSON_CHECKSUM_FILE_EXTS = (
+    r'py|js|ts|jsx|tsx|mjs|cjs|json|ya?ml|toml|md|txt|sh|bash|ps1|'
+    r'html?|css|svg|png|jpe?g|gif|webp|ico|pdf|woff2?|'
+    r'whl|tar|gz|tgz|bz2|xz|zip|exe|dll|so|dylib|bin|wasm|'
+    r'rb|go|rs|java|jar|c|h|cpp|hpp|cfg|ini|lock|deb|rpm|dmg|pkg|msi'
+)
+_JSON_CHECKSUM_PATH_KEY = re.compile(
+    r'"(?:[^"\s]+[/\\][^"\s]+|[^"\s.]+(?:\.(?:' + _JSON_CHECKSUM_FILE_EXTS + r'))+)"\s*:\s*$',
+    re.IGNORECASE,
+)
+
+
+_HASH_COMMENT_EXTS = frozenset({'.py', '.sh', '.bash', '.zsh', '.rb', '.yaml', '.yml', '.toml'})
+_SLASH_COMMENT_EXTS = frozenset({
+    '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.go',
+    '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', '.java', '.rs',
+})
+
+
+def _scan_quotes_step(text, start, limit, quote, triple, in_comment=False,
+                      hash_comment=False, slash_comment=False):
+    """Advance quote state from start to limit in O(limit - start); ignores comments."""
+    if in_comment:
+        return quote, triple, True
+    i = start
+    while i < limit:
+        ch = text[i]
+        if triple is not None:
+            if ch == '\\':
+                i += 2
+                continue
+            if text[i:i + 3] == triple:
+                triple = None
+                i += 3
+                continue
+            i += 1
+            continue
+        if quote is not None:
+            if ch == '\\':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if hash_comment and ch == '#':
+            return None, None, True
+        if slash_comment and ch == '/' and i + 1 < limit and text[i + 1] == '/':
+            return None, None, True
+        if ch in ('"', "'") and text[i:i + 3] == ch * 3:
+            triple = ch * 3
+            i += 3
+            continue
+        if ch in ('"', "'", '`'):
+            quote = ch
+        i += 1
+    return quote, triple, False
+
+
+def _is_benign_binary_literal(stripped, match, in_string=None):
+    """Quiet unquoted 0b literals only when <= 64 bits or <= 256 bits on *mask/*bits/*table/*flags."""
+    if in_string is None:
+        q, t, _ = _scan_quotes_step(stripped, 0, match.start(), None, None)
+        in_string = (q is not None or t is not None)
+    if in_string:
+        return False
+    matched = match.group(0)
+    if not _BINARY_LITERAL.fullmatch(matched):
+        return False
+    start, end = match.start(), match.end()
+    if start > 0 and stripped[start - 1] in ('"', "'", '`'):
+        return False
+    if end < len(stripped) and stripped[end] in ('"', "'", '`'):
+        return False
+    bit_len = len(matched) - 2
+    if bit_len <= 64:
+        return True
+    if bit_len > 256:
+        return False
+    before = stripped[max(0, start - 200):start]
+    return _BINARY_SAFE_ASSIGN.search(before) is not None
+
+
+def _is_repeated_hex_run(text):
+    """All-zero hex runs (e.g. zero padding) are not encoded payloads."""
+    digits = text[2:] if text.lower().startswith('0x') else text
+    return bool(digits) and set(digits) == {'0'}
+
+
+def _is_json_checksum_manifest_hash(rel_path, stripped, match):
+    """64-hex digest in a JSON checksum manifest under a path-like key."""
+    if not _JSON_CHECKSUM_NAMES.search(os.path.basename(rel_path)):
+        return False
+    text = match.group(0)
+    if len(text) != 64:
+        return False
+    start, end = match.start(), match.end()
+    if start == 0 or end >= len(stripped):
+        return False
+    if stripped[start - 1] != '"' or stripped[end] != '"':
+        return False
+    before = stripped[max(0, start - 1 - 260):start - 1]
+    if _JSON_CHECKSUM_PATH_KEY.search(before) is None:
+        return False
+    return _looks_random_digest(text)
 
 
 # A long run of letters and slashes is often a file path, which the base64
@@ -237,9 +347,17 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
         decodes_hex = _HEX_DECODER.search("".join(lines)) is not None
         named_digests = []
         named_shapes = 0
+        ext = core.normalized_ext(rel_path)
+        hash_comment = ext in _HASH_COMMENT_EXTS
+        slash_comment = ext in _SLASH_COMMENT_EXTS
+        open_triple = None
         for i, line in enumerate(lines):
             stripped = line.strip()
             if len(stripped) < 50:
+                _, open_triple, _ = _scan_quotes_step(
+                    stripped, 0, len(stripped), None, open_triple,
+                    hash_comment=hash_comment, slash_comment=slash_comment,
+                )
                 continue
 
             # Visible "Base64 Encoded Block" DISPLAY finding (>=80 chars). The
@@ -273,12 +391,30 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
 
             # Check for long hex strings (display finding; decode routing is the
             # once-per-file detect_encoded_blobs pass above).
+            # Advance quote state incrementally across matches so each line is O(len(line)).
+            q_pos = 0
+            q_quote = None
+            q_triple = open_triple
+            q_comment = False
             for m in HEX_PATTERN.finditer(stripped):
-                if (_is_sha256_manifest_hash(rel_path, stripped, m)
+                matched = m.group(0)
+                if _BINARY_LITERAL.fullmatch(matched):
+                    q_quote, q_triple, q_comment = _scan_quotes_step(
+                        stripped, q_pos, m.start(), q_quote, q_triple,
+                        in_comment=q_comment, hash_comment=hash_comment,
+                        slash_comment=slash_comment,
+                    )
+                    q_pos = m.start()
+                    in_str = (q_quote is not None or q_triple is not None)
+                else:
+                    in_str = False
+                if (_is_benign_binary_literal(stripped, m, in_str)
+                        or _is_repeated_hex_run(matched)
+                        or _is_sha256_manifest_hash(rel_path, stripped, m)
+                        or _is_json_checksum_manifest_hash(rel_path, stripped, m)
                         or _is_pinned_digest(stripped, m)
                         or _is_lockfile_integrity(basename, stripped, m, True)):
                     continue
-                matched = m.group(0)
                 hex_finding = core.Finding(
                     scanner=SCANNER_NAME, severity="high",
                     title="Long Hex String",
@@ -294,6 +430,11 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
                         continue
                 findings.append(hex_finding)
                 break
+            _, open_triple, _ = _scan_quotes_step(
+                stripped, q_pos, len(stripped), q_quote, q_triple,
+                in_comment=q_comment, hash_comment=hash_comment,
+                slash_comment=slash_comment,
+            )
 
             # Shannon entropy check (per-string distribution, threshold 5.8)
             ent = shannon_entropy(stripped)
