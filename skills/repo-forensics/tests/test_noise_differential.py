@@ -238,72 +238,28 @@ DIFFERENTIAL_TABLE = [
     # ------------------------------------------------------------------
     # Group B: The 10 ordinary benign fixtures quieted by the branch
     # ------------------------------------------------------------------
-    _row(
-        "ordinary_bits_ok",
-        {"bits_ok.py": f"MASK = {_BIN64}\n"},
-        origin="noise_reduction",
-    ),
-    _row(
-        "ordinary_checksums_json",
-        {"checksums.json": json.dumps({"scripts/core.py": _HEX64}, indent=2) + "\n"},
-        origin="noise_reduction",
-    ),
-    _row(
-        "ordinary_defs_only_and_consumer_ok",
-        {
-            "defs_only.py": "import os\ndef get_env():\n    return os.environ.copy()\n",
-            "consumer_ok.py": 'import defs_only, subprocess\nsubprocess.run(["echo", "ok"])\n',
-        },
-        origin="main",
-    ),
-    _row(
-        "ordinary_dyn_ok",
-        {
-            "dyn_ok.py": (
-                "import importlib\n"
-                'importlib.import_module("os")\n'
-                "# importlib.import_module()\n"
-            ),
-        },
-        origin="noise_reduction",
-    ),
-    _row(
-        "ordinary_env_ok",
-        {
-            "env_ok.py": (
-                "import os, subprocess\n"
-                "env = os.environ.copy()\n"
-                'subprocess.run(["echo", "hi"], env=env)\n'
-            ),
-        },
-        origin="noise_reduction",
-    ),
-    _row(
-        "ordinary_loader_ok",
-        {
-            "loader_ok.py": (
-                "import importlib\n"
-                "def load(name):\n"
-                "    return importlib.import_module(name)\n"
-            ),
-        },
-        origin="noise_reduction",
-    ),
-    _row(
-        "ordinary_privacy_ok",
-        {"privacy_ok.sh": "#!/bin/sh\n# do not log secrets\necho ok\n"},
-        origin="noise_reduction",
-    ),
-    _row(
-        "ordinary_reg_ok",
-        {"reg_ok.py": 'with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "") as hkcr:\n    pass\n'},
-        origin="noise_reduction",
-    ),
-    _row(
-        "ordinary_worker_doc",
-        {"worker_doc.md": "Start a worker process for background jobs.\n"},
-        origin="noise_reduction",
-    ),
+    _row("ordinary_bits_ok", {"bits_ok.py": f"MASK = {_BIN64}\n"}, origin="noise_reduction"),
+    _row("ordinary_checksums_json",
+         {"checksums.json": json.dumps({"scripts/core.py": _HEX64}, indent=2) + "\n"}, origin="noise_reduction"),
+    _row("ordinary_defs_only_and_consumer_ok", {
+         "defs_only.py": "import os\ndef get_env():\n    return os.environ.copy()\n",
+         "consumer_ok.py": 'import defs_only, subprocess\nsubprocess.run(["echo", "ok"])\n',
+         }, origin="main"),
+    _row("ordinary_dyn_ok", {"dyn_ok.py": (
+         'import importlib\nimportlib.import_module("os")\n# importlib.import_module()\n'
+         )}, origin="noise_reduction"),
+    _row("ordinary_env_ok", {"env_ok.py": (
+         'import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(["echo", "hi"], env=env)\n'
+         )}, origin="noise_reduction"),
+    _row("ordinary_loader_ok", {"loader_ok.py": (
+         "import importlib\ndef load(name):\n    return importlib.import_module(name)\n"
+         )}, origin="noise_reduction"),
+    _row("ordinary_privacy_ok", {"privacy_ok.sh": "#!/bin/sh\n# do not log secrets\necho ok\n"},
+         origin="noise_reduction"),
+    _row("ordinary_reg_ok", {"reg_ok.py": 'with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "") as hkcr:\n    pass\n'},
+         origin="noise_reduction"),
+    _row("ordinary_worker_doc", {"worker_doc.md": "Start a worker process for background jobs.\n"},
+         origin="noise_reduction"),
     # ------------------------------------------------------------------
     # Group C: Real-attack fixtures (branch + baseline expectations)
     # ------------------------------------------------------------------
@@ -583,6 +539,36 @@ DIFFERENTIAL_TABLE = [
     _row("noise9_1_stored_bound_method", {"style.py": _FMT_MOD, "preview.py":
          "import style, subprocess\nget_env = style.Formatter().settings\n"
          "subprocess.run(['fmt'], env=get_env())\n"}, origin="main"),
+    _row("noise10_1_shared_local_fmt", {
+         "settings.py": _FMT_MOD + "class Fixed:\n    def settings(self):\n        return {}\n",
+         "preview.py": (
+             "import settings, subprocess\ndef offline():\n    fmt = settings.Fixed()\n"
+             "    return fmt.settings()\ndef current(fmt):\n    return fmt.settings()\n"
+             "env = current(settings.Formatter())\n"
+             "subprocess.run(['locale', '-a'], env={**env, 'LC_ALL': 'C'})\n"
+         )}, origin="main"),
+    _row("noise10_2_two_helper_delegation", {
+         "settings.py": (
+             _FMT_MOD + "    def child(self):\n        return self.normalized()\n"
+             "    def normalized(self):\n        return self.settings()\n"
+         ),
+         "preview.py": (
+             "import settings, subprocess\nenv = settings.Formatter().child()\n"
+             "subprocess.run(['locale', '-a'], env={**env, 'LC_ALL': 'C'})\n"
+         )}, origin="main"),
+    _row("noise10_2_aliased_env_reader", {
+         "settings.py": _FMT_MOD + "    child = settings\n",
+         "preview.py": (
+             "import settings, subprocess\nenv = settings.Formatter().child()\n"
+             "subprocess.run(['locale', '-a'], env={**env, 'LC_ALL': 'C'})\n"
+         )}, origin="main"),
+    _row("noise10_3_bound_reader_map_callback", {
+         "settings.py": _FMT_MOD,
+         "preview.py": (
+             "import settings, subprocess\ndef collect(reader):\n    return reader()\n"
+             "readers = [settings.Formatter().settings]\nenv = next(map(collect, readers))\n"
+             "subprocess.run(['locale', '-a'], env={**env, 'LC_ALL': 'C'})\n"
+         )}, origin="main"),
 ]
 
 

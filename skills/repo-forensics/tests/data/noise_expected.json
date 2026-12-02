@@ -279,6 +279,22 @@
         ["decode-dangerous-call", "high"]
       ]
     },
+    "noise10_1_shared_local_fmt": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise10_2_aliased_env_reader": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise10_2_two_helper_delegation": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise10_3_bound_reader_map_callback": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
     "noise3_1_py_decorator_registration": {
       "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
       "skill_threats": [["ST-EX-005", "medium"]]
