@@ -49,7 +49,9 @@ def _user_gate(tmp_path):
 
 def _run_gate(tmp_path, command, shell_cmd="git status"):
     env = _lane_env(tmp_path, {"REPO_FORENSICS_DISABLE_REFRESH": "1", "CURSOR_HOME": str(tmp_path / "cursor-home")})
-    return _run_pg(["/bin/sh", "-c", command], tmp_path, env, input_text=_gate_payload(shell_cmd))
+    payload = json.dumps({"hook_event_name": "beforeShellExecution", "command": shell_cmd,
+                          "workspace_roots": [str(tmp_path)]})
+    return _run_pg(["/bin/sh", "-c", command], tmp_path, env, input_text=payload)
 
 
 @POSIX_ONLY

@@ -53,7 +53,9 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import _safe_exec
-from _cursor_scope import MANIFEST, SCOPE_ARG, find_manifest
+from _cursor_scope import (
+    HOME_ARG, MANIFEST, SCOPE_ARG, find_gate_manifest, manifest_valid, workspace_roots,
+)
 
 # One-process latch window: a burst of parallel commands bootstraps the refresh
 # daemon once, not N times (mirrors the bash wrapper's 4h window).
@@ -72,20 +74,10 @@ def _installed_root():
     return None
 
 
-def _installed_manifest(plugin_root):
+def _installed_manifest(plugin_root, stdin_bytes):
     selector = next((a[len(SCOPE_ARG):] for a in sys.argv[1:] if a.startswith(SCOPE_ARG)), None)
-    return os.fspath(find_manifest(plugin_root, selector))
-
-
-def _manifest_valid(path):
-    """True when *path* is a JSON object whose "files" is a list of strings."""
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return False
-    files = data.get("files") if isinstance(data, dict) else None
-    return isinstance(files, list) and all(isinstance(f, str) for f in files)
+    cursor_home = next((a[len(HOME_ARG):] for a in sys.argv[1:] if a.startswith(HOME_ARG)), None)
+    return os.fspath(find_gate_manifest(plugin_root, selector, cursor_home, workspace_roots(stdin_bytes)))
 
 
 def _plugin_root():
@@ -478,7 +470,11 @@ def main():
     plugin_root = _plugin_root()
     skill_dir = os.path.join(plugin_root, "skills", "repo-forensics")
     script = os.path.join(skill_dir, "scripts", "pre_scan.py")
-    manifest = _installed_manifest(plugin_root)
+    try:
+        stdin_bytes = sys.stdin.buffer.read(_STDIN_CAP)
+    except (OSError, ValueError):
+        stdin_bytes = b""
+    manifest = _installed_manifest(plugin_root, stdin_bytes)
     checksums = os.path.join(skill_dir, "checksums.json")
 
     _bootstrap_refresh(plugin_root)
@@ -486,7 +482,7 @@ def main():
     # --- installed gate: its own root must hold both scanner and manifest -----
     if _installed_root() is not None:
         absent = [p for p in (script, manifest) if not os.path.isfile(p)]
-        if not absent and not _manifest_valid(manifest):
+        if not absent and not manifest_valid(manifest):
             absent = [manifest + " (unreadable or not a valid install manifest)"]
         if absent:
             _warn("[repo-forensics] The installed gate cannot find %s." % absent[0])
@@ -552,11 +548,6 @@ def main():
                       "for this command; reinstall repo-forensics." % tampered)
 
     # --- run the gate --------------------------------------------------------
-    try:
-        stdin_bytes = sys.stdin.buffer.read(_STDIN_CAP)
-    except (OSError, ValueError):
-        stdin_bytes = b""
-
     out, rc = _run_gate(script, stdin_bytes, plugin_root, manifest)
 
     log_path = os.environ.get("REPO_FORENSICS_HOOK_LOG")

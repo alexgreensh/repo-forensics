@@ -40,7 +40,10 @@ from pathlib import Path
 _SCRIPTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(_SCRIPTS), str(_SCRIPTS.parent / "skills" / "repo-forensics" / "scripts")]
 from _cursor_lock import scope_lock
-from _cursor_scope import LEGACY, MANIFEST, SCOPE_ARG, config_dir, find_manifest, old_manifest, old_scope_id
+from _cursor_scope import (
+    HOME_ARG, LEGACY, MANIFEST, SCOPE_ARG, config_dir, find_manifest,
+    installed_old_ids, old_manifest, old_scope_id, release_manifest, remove_old_manifests,
+)
 
 MARKER = "repo-forensics"
 OWNERSHIP_MARKER = "REPO_FORENSICS_MANAGED=1"
@@ -170,6 +173,8 @@ def _managed_hooks(root=None, scope_id=None):
             target = (_quote_arg(f"{raw_root}/{CURSOR_HOOK_REL}") + " "
                       + CURSOR_HOOK_EVENTS[script])
         scope = f" {SCOPE_ARG}{scope_id}" if scope_id else ""
+        if scope_id == "user":
+            scope += " " + _quote_arg(f"{HOME_ARG}{os.path.abspath(config_dir('user'))}")
         command = f'{exe} -I {target} {OWNERSHIP_MARKER}{scope} {_root_arg(raw_root)}'
         entry = {"command": command, "timeout": timeout}
         if blocking:
@@ -377,8 +382,16 @@ def install(scope="user", root=None):
         return _install_locked(path, scope, root)
 
 
+def _old_ids(hooks, scope):
+    if not isinstance(hooks, dict):
+        return []
+    return installed_old_ids([e.get("command", "") for v in hooks.values() if isinstance(v, list)
+                              for e in v if _entry_is_ours(e)], scope)
+
+
 def _install_locked(path, scope, root):
     config = _load_config(path)
+    old_ids = _old_ids(config.get("hooks", {}), scope)
     hooks = _strip_ours(config.get("hooks", {}))
     for event, entries in _managed_hooks(root, scope).items():
         hooks.setdefault(event, [])
@@ -387,21 +400,14 @@ def _install_locked(path, scope, root):
         hooks[event].extend(entries)
 
     config["hooks"] = hooks
-    # Set the schema version only if absent: never silently rewrite a version
-    # the user (or a newer Cursor) put there deliberately.
     config.setdefault("version", HOOKS_SCHEMA_VERSION)
-
     errors = _validate_config(config)
     if errors:
         raise ValueError("refusing to install; the merged config is invalid:\n  - "
                          + "\n  - ".join(errors))
-
-    # This scope's manifest lands before the commands that need it, so a gate
-    # never sees its own command without its own manifest.
     manifest_path, missing = write_install_manifest(root, scope)
     backup = _atomic_write_config(path, config)
-    # Retire the former location after switching hooks, while its pre-move id is known.
-    _remove_old_manifest(scope, root)
+    remove_old_manifests(root or _repo_root(), scope, old_ids)
 
     print(f"[repo-forensics] Hooks installed to {path}")
     print("[repo-forensics] 3 hooks active: beforeShellExecution (IOC gate, blocking), "
@@ -419,41 +425,33 @@ def _install_locked(path, scope, root):
     return 0
 
 
+def _uninstall_missing(path, scope, root):
+    release_manifest(root or _repo_root(), scope)
+    print(f"[repo-forensics] No Cursor hooks.json found at {path}")
+    return 0
+
+
 def uninstall(scope="user", root=None):
     path = _cursor_config_path(scope)
+    if not path.exists():
+        return _uninstall_missing(path, scope, root)
     with scope_lock(path.parent):
         return _uninstall_locked(path, scope, root)
 
 
 def _uninstall_locked(path, scope, root):
     if not path.exists():
-        _release_manifest(scope, root)
-        print(f"[repo-forensics] No Cursor hooks.json found at {path}")
-        return 0
-
+        return _uninstall_missing(path, scope, root)
     config = _load_config(path)
+    old_ids = _old_ids(config.get("hooks", {}), scope)
     config["hooks"] = _strip_ours(config.get("hooks", {}))
     config.setdefault("version", HOOKS_SCHEMA_VERSION)
-
     _atomic_write_config(path, config)
-    _release_manifest(scope, root)
-
+    release_manifest(root or _repo_root(), scope, old_ids)
     remaining = sum(len(v) for v in config["hooks"].values() if isinstance(v, list))
     print(f"[repo-forensics] repo-forensics hooks removed from {path}")
     print(f"[repo-forensics] {remaining} non-repo-forensics hook(s) preserved")
     return 0
-
-
-def _remove_old_manifest(scope, root):
-    path = old_manifest(root or _repo_root(), old_scope_id(scope))
-    if os.path.lexists(path):
-        path.unlink(missing_ok=True)
-
-
-def _release_manifest(scope, root=None):
-    """Pre-scope gates can still depend on the shared plugin-root manifest."""
-    scope_manifest_path(root, scope).unlink(missing_ok=True)
-    _remove_old_manifest(scope, root)
 
 
 def _verify_config(config, root=None, scope="user"):
@@ -462,9 +460,8 @@ def _verify_config(config, root=None, scope="user"):
     if not isinstance(hooks, dict):
         return errors
 
-    # Verify the manifest selected by the installed command, including older formats.
     selector = scope
-    for previous in (old_scope_id(scope), None):
+    for previous in tuple(_old_ids(hooks, scope)) + (old_scope_id(scope), None):
         entry = _managed_hooks(root, previous)["beforeShellExecution"][0]
         actual = hooks.get("beforeShellExecution")
         if isinstance(actual, list) and any(isinstance(e, dict) and e.get("command") == entry["command"]
