@@ -8,7 +8,7 @@ YAML and any failed/partial parse run one linear raw-text sweep.
 Python 3.8+ compatible, standard library only.
 """
 
-import codecs, json, re
+import codecs, json, os, re, shlex
 
 try:
     import tomllib as _tomllib
@@ -414,3 +414,229 @@ def raw_sweep_exec_keys(text, exec_keys):
                     hits.append((ln, ik, re.sub(r"^!![A-Za-z0-9_/-]+\s*", "", im.group(2).strip())))
         idx += 1
     return hits, oversized
+
+
+_SHELL_WRAPPERS = {
+    "sudo", "env", "command", "exec", "nohup", "nice", "time",
+    "if", "then", "else", "elif", "do", "while", "until", "!", "{", "(",
+}
+_REDIR_TRUNC_RE = re.compile(r"(?:^|[\s;&|(]|[\s;&|(]1)>(?!>|&)\s*[\"']?([^\s\"'&;|<>]+)[\"']?")
+
+
+def split_unquoted(s, split_pipe=False):
+    """Split shell text on unquoted &&, ||, ;, newline (or single | when split_pipe=True)."""
+    segs, buf, q, i, n = [], [], "", 0, len(s)
+    while i < n:
+        ch = s[i]
+        if q:
+            buf.append(ch)
+            if ch == "\\" and q == '"' and i + 1 < n:
+                buf.append(s[i + 1]); i += 2; continue
+            if ch == q: q = ""
+            i += 1
+        elif ch == "\\" and i + 1 < n:
+            buf.extend((ch, s[i + 1])); i += 2
+        elif ch in ("'", '"'):
+            q = ch; buf.append(ch); i += 1
+        elif not split_pipe and (ch in ";\n" or s[i:i + 2] in ("&&", "||")):
+            segs.append("".join(buf)); buf = []
+            i += 2 if s[i:i + 2] in ("&&", "||") else 1
+        elif split_pipe and ch == "|":
+            if i + 1 < n and s[i + 1] == "|":
+                buf.append("||"); i += 2
+            else:
+                segs.append("".join(buf)); buf = []
+                i += 2 if (i + 1 < n and s[i + 1] == "&") else 1
+        else:
+            buf.append(ch); i += 1
+    if buf: segs.append("".join(buf))
+    return segs
+
+
+def strip_shell_comments(s):
+    """Strip unquoted # comments at start of line or after whitespace."""
+    out, q, i, n = [], "", 0, len(s)
+    while i < n:
+        ch = s[i]
+        if q:
+            out.append(ch)
+            if ch == "\\" and q == '"' and i + 1 < n:
+                out.append(s[i + 1]); i += 2; continue
+            if ch == q: q = ""
+        elif ch == "\\" and i + 1 < n:
+            out.extend((ch, s[i + 1])); i += 2; continue
+        elif ch in ("'", '"'):
+            q = ch; out.append(ch)
+        elif ch == "#" and (i == 0 or s[i - 1].isspace()):
+            break
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def extract_cmd_substs(s):
+    """Extract $(...) and `...` command substitutions outside single quotes."""
+    res, q, i, n = [], "", 0, len(s)
+    while i < n:
+        ch = s[i]
+        if q == "'":
+            if ch == "'": q = ""
+            i += 1
+        elif ch == "\\" and i + 1 < n:
+            i += 2
+        elif ch == "'" and not q:
+            q = "'"; i += 1
+        elif ch == '"':
+            q = "" if q == '"' else '"'; i += 1
+        elif s[i:i + 2] == "$(":
+            depth, j, sq = 1, i + 2, ""
+            while j < n and depth > 0:
+                c = s[j]
+                if sq:
+                    if c == "\\" and sq == '"' and j + 1 < n: j += 2; continue
+                    if c == sq: sq = ""
+                elif c in ("'", '"'): sq = c
+                elif c == "(": depth += 1
+                elif c == ")": depth -= 1
+                j += 1
+            if depth == 0: res.append(s[i + 2:j - 1])
+            i = j
+        elif ch == "`":
+            j = i + 1
+            while j < n and s[j] != "`":
+                j += 2 if s[j] == "\\" and j + 1 < n else 1
+            if j < n: res.append(s[i + 1:j]); i = j + 1
+            else: break
+        else:
+            i += 1
+    return res
+
+
+def shlex_tokens(s):
+    try: return shlex.split(s)
+    except ValueError: return s.split()
+
+
+def strip_wrappers(toks):
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if "=" in t and not t.startswith(("=", "-", "/", ".")):
+            i += 1; continue
+        if t.endswith("()"):
+            i += 1; continue
+        if t.lower() == "function" and i + 1 < len(toks):
+            i += 2; continue
+        if os.path.basename(t.replace("\\", "/")).lower() in _SHELL_WRAPPERS:
+            i += 1
+            while i < len(toks) and toks[i].startswith("-"): i += 1
+            continue
+        break
+    return toks[i:]
+
+
+def stage_base(stage):
+    toks = strip_wrappers(shlex_tokens(stage.strip()))
+    if not toks: return "", []
+    tok0 = re.split(r"[)`]", toks[0], maxsplit=1)[0]
+    return os.path.basename(tok0.replace("\\", "/")).lower(), toks[1:]
+
+
+def invalidate_dl_paths(seg, dl_paths, match_fn):
+    """Clear download taint when a segment definitely replaces or removes a path."""
+    if not dl_paths: return
+    def _drop(target):
+        for p in list(dl_paths):
+            if match_fn(target, p): dl_paths.discard(p)
+    unq = re.sub(r"'[^']*'|\"[^\"]*\"", " ", seg)
+    for m in _REDIR_TRUNC_RE.finditer(unq):
+        _drop(m.group(1))
+    for st in split_unquoted(seg, split_pipe=True):
+        base, rest = stage_base(st)
+        if base in ("cp", "mv", "install"):
+            pos, j = [], 0
+            while j < len(rest):
+                a = rest[j]
+                if a == "--": pos.extend(rest[j + 1:]); break
+                if a in ("-t", "--target-directory", "-m", "-o", "-g", "-S") and j + 1 < len(rest):
+                    j += 2; continue
+                if a.startswith("-"): j += 1; continue
+                pos.append(a); j += 1
+            if len(pos) >= 2: _drop(pos[-1])
+        elif base == "tee":
+            has_a = any(
+                a in ("-a", "--append") or (a.startswith("-") and not a.startswith("--") and "a" in a[1:])
+                for a in rest
+            )
+            if not has_a:
+                for a in rest:
+                    if a != "-" and not a.startswith("-"): _drop(a)
+        elif base == "rm":
+            for a in rest:
+                if not a.startswith("-"): _drop(a)
+
+
+_SHELL_BASES = {
+    "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash",
+    "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
+}
+_INTERP_BASES = {"node", "deno", "bun", "perl", "ruby", "php", "lua", "osascript", "iex", "invoke-expression"}
+_INLINE_CODE_FLAGS = {"-c", "/c", "-command", "-e", "-E", "-r", "--eval"}
+
+
+def interp_kind(base):
+    b = base.lower()
+    if b in _SHELL_BASES or b in ("$shell", "${shell}"): return "shell"
+    if re.match(r"^python[0-9.]*$", b): return "python"
+    return "interp" if b in _INTERP_BASES else None
+
+
+def is_syntax_or_info_flag(kind, base, arg, rest, j):
+    if arg in ("--version", "--help", "-h", "-?", "-V"): return True
+    if kind == "shell":
+        if arg == "--noexec" or (arg.startswith("-") and not arg.startswith("--") and "n" in arg[1:]): return True
+        return arg in ("-o", "+o") and j + 1 < len(rest) and rest[j + 1].lower() == "noexec"
+    if kind == "python": return arg == "-VV"
+    if base == "node": return arg in ("--check", "-c", "-v")
+    if base in ("ruby", "perl"):
+        return arg in ("-c", "-v") or (arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:])
+    if base == "php":
+        return arg in ("-l", "-v") or (arg.startswith("-") and not arg.startswith("--") and "l" in arg[1:])
+    return arg == "-v"
+
+
+def is_inline_opt(kind, arg):
+    al = arg.lower()
+    if kind == "shell":
+        return al in ("-c", "/c", "-command") or (arg.startswith("-") and not arg.startswith("--") and arg[-1] == "c")
+    return al in _INLINE_CODE_FLAGS or (
+        arg.startswith("-") and not arg.startswith("--") and len(arg) >= 2 and arg[-1] in ("c", "e", "E", "r")
+    )
+
+
+def stage_execs_stdin(stage):
+    """True when a pipe target is a shell or interpreter that executes piped stdin as code."""
+    base, rest = stage_base(stage)
+    kind = interp_kind(base)
+    if kind is None: return False
+    if base in ("iex", "invoke-expression"): return True
+    j, read_stdin = 0, False
+    while j < len(rest):
+        arg = rest[j]
+        if arg == "--": j += 1; break
+        if is_syntax_or_info_flag(kind, base, arg, rest, j): return False
+        if kind == "python" and (arg == "-m" or (arg.startswith("-m") and len(arg) > 2)): return False
+        if is_inline_opt(kind, arg): return False
+        if kind == "shell" and arg in ("-o", "+o") and j + 1 < len(rest): j += 2; continue
+        if kind == "shell" and arg.startswith("-") and not arg.startswith("--") and "s" in arg[1:]:
+            read_stdin = True; j += 1; continue
+        if kind == "python" and arg in ("-W", "-X", "-Q") and j + 1 < len(rest): j += 2; continue
+        if arg == "-" or arg.startswith("-"): j += 1; continue
+        return read_stdin
+    return read_stdin or j >= len(rest) or rest[j] == "-"
+
+
+def pipes_to_stdin_exec(seg):
+    stages = split_unquoted(seg, split_pipe=True)
+    return len(stages) > 1 and any(stage_execs_stdin(st) for st in stages[1:])
