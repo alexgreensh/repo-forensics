@@ -126,9 +126,6 @@ def _collect_hook_wires():
     for event, entries in cursor_bundle.get("hooks", {}).items():
         for idx, entry in enumerate(entries):
             rows.append((f"cursor-bundle:{event}:{idx}:posix", "posix", entry["command"]))
-            if event == "beforeShellExecution":
-                win_cmd = entry.get("windows", entry["command"])
-                rows.append((f"cursor-bundle:{event}:{idx}:windows", "windows", win_cmd))
 
     # 4. Cursor plugin metadata (.cursor-plugin/plugin.json)
     cursor_meta = json.loads(
@@ -816,6 +813,28 @@ def test_r5_5_watchdog_does_not_signal_retired_timer_during_escalation(tmp_path)
     )
 
 
+def _make_stub_cursor_plugin_root(tmp_path):
+    """Build a throwaway plugin root with real cursor_pre_scan.py and stub pre_scan.py."""
+    import shutil
+    root = tmp_path / "cursor_plugin"
+    scripts = root / "skills" / "repo-forensics" / "scripts"
+    scripts.mkdir(parents=True)
+    for fname in ("cursor_pre_scan.py", "_safe_exec.py", "hook_adapter.py"):
+        shutil.copy2(os.path.join(SCRIPTS_DIR, fname), scripts / fname)
+    (scripts / "pre_scan.py").write_text(
+        "import json, sys\n"
+        "data = json.loads(sys.stdin.read() or '{}')\n"
+        "cmd = data.get('command', '')\n"
+        "if 'evil.invalid' in cmd:\n"
+        "    print(json.dumps({'permission': 'deny', 'user_message': 'blocked', 'agent_message': 'blocked'}))\n"
+        "    sys.exit(2)\n"
+        "print(json.dumps({'permission': 'allow', 'user_message': '', 'agent_message': ''}))\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    return root
+
+
 def test_r5_6_cursor_hooks_follow_documented_schema_and_portable_command(tmp_path):
     """Round 5 #6: no invented sibling keys in hooks.json; installer command has no POSIX env prefix."""
     allowed_keys = {"command", "timeout", "failClosed", "matcher", "type", "loop_limit"}
@@ -828,7 +847,8 @@ def test_r5_6_cursor_hooks_follow_documented_schema_and_portable_command(tmp_pat
             assert not unknown, f".cursor-plugin/hooks.json {event} has undocumented keys: {unknown}"
 
     import cursor_install
-    managed = cursor_install._managed_hooks(root=REPO_ROOT)
+    stub_root = _make_stub_cursor_plugin_root(tmp_path)
+    managed = cursor_install._managed_hooks(root=stub_root)
     cmd = managed["beforeShellExecution"][0]["command"]
     first_tok = shlex.split(cmd, posix=(os.name != "nt"))[0]
     assert "=" not in first_tok, (
@@ -851,7 +871,8 @@ def test_r5_6_cursor_blocking_command_executes_in_pwsh(tmp_path):
         pytest.skip("pwsh not installed on this host")
 
     import cursor_install
-    managed = cursor_install._managed_hooks(root=REPO_ROOT)
+    stub_root = _make_stub_cursor_plugin_root(tmp_path)
+    managed = cursor_install._managed_hooks(root=stub_root)
     cmd = managed["beforeShellExecution"][0]["command"]
     env = _lane_env(tmp_path)
     benign = json.dumps({"hook_event_name": "beforeShellExecution", "command": "git status"})

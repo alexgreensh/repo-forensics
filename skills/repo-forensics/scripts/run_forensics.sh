@@ -110,81 +110,80 @@ _rf_filter_path_excluding_target() {
 _rf_resolve_file_phys() {
     local _p="$1" _dir="" _base="" _link="" _depth=0 _rl=""
     [ -n "$_p" ] || return 1
-    if [ -x /usr/bin/readlink ]; then
-        _rl=/usr/bin/readlink
-    elif [ -x /bin/readlink ]; then
-        _rl=/bin/readlink
-    else
-        _rl="readlink"
-    fi
+    [ -x /usr/bin/readlink ] && _rl=/usr/bin/readlink || { [ -x /bin/readlink ] && _rl=/bin/readlink; }
     while [ "$_depth" -lt 40 ]; do
         if [ -d "$_p" ] && [ ! -L "$_p" ]; then
-            cd -P -- "$_p" 2>/dev/null && pwd -P && return 0
-            return 1
+            cd -P -- "$_p" 2>/dev/null && pwd -P && return 0; return 1
         fi
-        _dir="${_p%/*}"
-        _base="${_p##*/}"
-        if [ "$_dir" = "$_p" ]; then
-            _dir="."
-        elif [ -z "$_dir" ]; then
-            _dir="/"
-        fi
+        _dir="${_p%/*}"; _base="${_p##*/}"
+        [ "$_dir" = "$_p" ] && _dir="." || { [ -z "$_dir" ] && _dir="/"; }
         _dir=$(cd -P -- "$_dir" 2>/dev/null && pwd -P) || return 1
         _p="${_dir%/}/${_base}"
         if [ -L "$_p" ]; then
+            [ -n "$_rl" ] || return 1
             _link=$("$_rl" "$_p" 2>/dev/null) || return 1
-            case "$_link" in
-                /*) _p="$_link" ;;
-                *) _p="${_dir%/}/${_link}" ;;
-            esac
-            _depth=$((_depth + 1))
-            continue
+            case "$_link" in /*) _p="$_link" ;; *) _p="${_dir%/}/${_link}" ;; esac
+            _depth=$((_depth + 1)); continue
         fi
-        printf '%s\n' "$_p"
-        return 0
+        printf '%s\n' "$_p"; return 0
     done
     return 1
 }
 
 _rf_resolve_safe_cmd() {
     local _name="$1" _dir="" _cand="" _phys="" _had_ifs=0 _old_ifs=""
-    if [ "${IFS+x}" = "x" ]; then
-        _had_ifs=1
-        _old_ifs="$IFS"
-    fi
-    set -f
-    IFS=:
+    [ "${IFS+x}" = "x" ] && { _had_ifs=1; _old_ifs="$IFS"; }
+    set -f; IFS=:
     for _dir in ${PATH:-}; do
-        case "$_dir" in
-            /*) ;;
-            *) continue ;;
-        esac
+        case "$_dir" in /*) ;; *) continue ;; esac
         _cand="${_dir%/}/${_name}"
-        if [ ! -f "$_cand" ] || [ ! -x "$_cand" ]; then
-            continue
-        fi
+        [ -f "$_cand" ] && [ -x "$_cand" ] || continue
+        _phys=$(_rf_resolve_file_phys "$_cand") || continue
+        case "$_phys" in /*) ;; *) continue ;; esac
+        [ -f "$_phys" ] && [ ! -L "$_phys" ] && [ -x "$_phys" ] || continue
         if [ -n "${_RF_TARGET_PHYS:-}" ] && [ "$_RF_TARGET_PHYS" != "/" ]; then
-            _phys=$(_rf_resolve_file_phys "$_cand") || continue
-            case "$_phys" in
-                "$_RF_TARGET_PHYS"|"$_RF_TARGET_PHYS"/*) continue ;;
-            esac
+            case "$_phys" in "$_RF_TARGET_PHYS"|"$_RF_TARGET_PHYS"/*) continue ;; esac
         fi
-        set +f
-        if [ "$_had_ifs" = "1" ]; then
-            IFS="$_old_ifs"
-        else
-            unset IFS
-        fi
-        printf '%s\n' "$_cand"
-        return 0
+        set +f; [ "$_had_ifs" = "1" ] && IFS="$_old_ifs" || unset IFS
+        printf '%s\n' "$_cand"; return 0
     done
-    set +f
-    if [ "$_had_ifs" = "1" ]; then
-        IFS="$_old_ifs"
-    else
-        unset IFS
-    fi
+    set +f; [ "$_had_ifs" = "1" ] && IFS="$_old_ifs" || unset IFS
     return 1
+}
+
+_rf_resolve_utilities() {
+    local _spec _u _var _fb _res
+    for _spec in date:_RF_DATE_CMD:/bin/date mktemp:_RF_MKTEMP_CMD:/usr/bin/mktemp \
+        mkdir:_RF_MKDIR_CMD:/bin/mkdir rm:_RF_RM_CMD:/bin/rm sleep:_RF_SLEEP_CMD:/bin/sleep \
+        ps:_RF_PS_CMD:/bin/ps awk:_RF_AWK_CMD:/usr/bin/awk cat:_RF_CAT_CMD:/bin/cat \
+        mkfifo:_RF_MKFIFO_CMD:/usr/bin/mkfifo true:_RF_TRUE_CMD:/usr/bin/true \
+        realpath:_RF_REALPATH_CMD: sysctl:_RF_SYSCTL_CMD: nproc:_RF_NPROC_CMD: git:_RF_GIT_CMD:; do
+        _u="${_spec%%:*}"; _res="${_spec#*:}"; _var="${_res%%:*}"; _fb="${_res#*:}"
+        _res=$(_rf_resolve_safe_cmd "$_u" 2>/dev/null || printf '%s' "$_fb")
+        eval "$_var=\"\$_res\""
+    done
+}
+
+_rf_pid_meta() {
+    local _raw="" _rest=""
+    _RF_META_PGID=""; _RF_META_LSTART=""
+    [ -n "${1:-}" ] || return 1
+    _raw=$("${_RF_PS_CMD:-/bin/ps}" -o pgid=,lstart= -p "$1" 2>/dev/null) || return 1
+    _raw="${_raw#"${_raw%%[![:space:]]*}"}"
+    [ -n "$_raw" ] || return 1
+    _RF_META_PGID="${_raw%%[[:space:]]*}"
+    _rest="${_raw#"$_RF_META_PGID"}"
+    _rest="${_rest#"${_rest%%[![:space:]]*}"}"
+    _RF_META_LSTART="${_rest%"${_rest##*[![:space:]]}"}"
+    [ -n "$_RF_META_PGID" ] && [ -n "$_RF_META_LSTART" ]
+}
+
+_rf_pid_still_owned() {
+    local _p="$1" _g="${2:-}" _l="${3:-}"
+    [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null || return 1
+    [ -z "$_g" ] && [ -z "$_l" ] && return 0
+    _rf_pid_meta "$_p" || return 1
+    [ "$_RF_META_PGID" = "$_g" ] && [ "$_RF_META_LSTART" = "$_l" ]
 }
 
 _RF_TARGET_RAW=""
@@ -212,19 +211,22 @@ _RF_TARGET_PHYS=""
 if [ -n "$_RF_TARGET_RAW" ]; then
     _RF_TARGET_PHYS=$(_rf_resolve_phys "$_RF_TARGET_RAW" || true)
     _rf_filter_path_excluding_target "$_RF_TARGET_PHYS"
-_RF_DATE_CMD=$(_rf_resolve_safe_cmd date 2>/dev/null || printf '/bin/date')
 fi
 
 # Append trusted system roots as a floor for stripped/non-FHS environments.
 PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
+_rf_filter_path_excluding_target "$_RF_TARGET_PHYS"
+_rf_resolve_utilities
 _RF_PRIVATE_HOME=""
 if [ "$_RF_RELATIVE_HOME" = "1" ]; then
     echo "[repo-forensics] Relative HOME ignored; using private temp folder for cache." >&2
-    _RF_PRIVATE_HOME="$(mktemp -d 2>/dev/null)" && [ -n "$_RF_PRIVATE_HOME" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
-    mkdir -p "$_RF_PRIVATE_HOME/cache"
+    _RF_PRIVATE_HOME="$("$_RF_MKTEMP_CMD" -d 2>/dev/null)" && [ -n "$_RF_PRIVATE_HOME" ] || {
+        echo "[repo-forensics] cannot create temp folder" >&2; exit 99
+    }
+    "$_RF_MKDIR_CMD" -p "$_RF_PRIVATE_HOME/cache"
     export HOME="$_RF_PRIVATE_HOME"
     export XDG_CACHE_HOME="$_RF_PRIVATE_HOME/cache"
-    trap 'rm -rf "$_RF_PRIVATE_HOME"' EXIT
+    trap '"$_RF_RM_CMD" -rf "$_RF_PRIVATE_HOME"' EXIT
 fi
 if [ -n "${HOME:-}" ]; then
     PATH="$PATH:$HOME/.nix-profile/bin"
@@ -240,66 +242,30 @@ unset _rf_profile_user
 PATH="${PATH#:}"
 export PATH
 _rf_filter_path_excluding_target "$_RF_TARGET_PHYS"
-_RF_DATE_CMD=$(_rf_resolve_safe_cmd date 2>/dev/null || printf '/bin/date')
+_rf_resolve_utilities
 
-# Focused (--skill-scan) scanner set, as "name:script" pairs. The printed
-# scanner counts in usage and in the run banner are generated from this list,
-# so the number can never drift from what actually launches.
+# Focused (--skill-scan) and full-audit scanner lists ("name:script" pairs).
 FOCUSED_SCANNERS=(
-    "skill_threats:scan_skill_threats.py"
-    "secrets:scan_secrets.py"
-    "dataflow:scan_dataflow.py"
-    "sast:scan_sast.py"
-    "lifecycle:scan_lifecycle.py"
-    "mcp_security:scan_mcp_security.py"
-    "runtime_dynamism:scan_runtime_dynamism.py"
-    "manifest_drift:scan_manifest_drift.py"
-    "agent_skills:scan_agent_skills.py"
-    "devcontainer:scan_devcontainer.py"
-    "oversize:scan_oversize.py"
-    "bytecode:scan_bytecode.py"
-    "archive:scan_archive.py"
-    "splitstream:scan_splitstream.py"
-    "git_forensics:scan_git_forensics.py"
-    "provenance:scan_provenance.py"
-    "dead_anchors:scan_dead_anchors.py"
-    "yara:scan_yara.py"
-    "git_config:scan_git_config.py"
+    "skill_threats:scan_skill_threats.py" "secrets:scan_secrets.py" "dataflow:scan_dataflow.py"
+    "sast:scan_sast.py" "lifecycle:scan_lifecycle.py" "mcp_security:scan_mcp_security.py"
+    "runtime_dynamism:scan_runtime_dynamism.py" "manifest_drift:scan_manifest_drift.py"
+    "agent_skills:scan_agent_skills.py" "devcontainer:scan_devcontainer.py" "oversize:scan_oversize.py"
+    "bytecode:scan_bytecode.py" "archive:scan_archive.py" "splitstream:scan_splitstream.py"
+    "git_forensics:scan_git_forensics.py" "provenance:scan_provenance.py"
+    "dead_anchors:scan_dead_anchors.py" "yara:scan_yara.py" "git_config:scan_git_config.py"
 )
-
-# Full-audit (default mode) scanner set, same "name:script" shape and the
-# same reason: the printed count is generated from what actually launches.
-# integrity gets --watch appended when --watch is set.
 FULL_SCANNERS=(
-    "entropy:scan_entropy.py"
-    "binary:scan_binary.py"
-    "yara:scan_yara.py"
-    "git_forensics:scan_git_forensics.py"
-    "dependencies:scan_dependencies.py"
-    "runtime_floors:scan_runtime_floors.py"
-    "secrets:scan_secrets.py"
-    "sast:scan_sast.py"
-    "infra:scan_infra.py"
-    "lifecycle:scan_lifecycle.py"
-    "skill_threats:scan_skill_threats.py"
-    "dataflow:scan_dataflow.py"
-    "mcp_security:scan_mcp_security.py"
-    "ast_analysis:scan_ast.py"
-    "runtime_dynamism:scan_runtime_dynamism.py"
-    "manifest_drift:scan_manifest_drift.py"
-    "agent_skills:scan_agent_skills.py"
-    "integrity:scan_integrity.py"
-    "dast:scan_dast.py"
-    "post_incident:scan_post_incident.py"
-    "devcontainer:scan_devcontainer.py"
-    "entrypoint:scan_entrypoint.py"
-    "oversize:scan_oversize.py"
-    "bytecode:scan_bytecode.py"
-    "archive:scan_archive.py"
-    "splitstream:scan_splitstream.py"
-    "provenance:scan_provenance.py"
-    "dead_anchors:scan_dead_anchors.py"
-    "git_config:scan_git_config.py"
+    "entropy:scan_entropy.py" "binary:scan_binary.py" "yara:scan_yara.py"
+    "git_forensics:scan_git_forensics.py" "dependencies:scan_dependencies.py"
+    "runtime_floors:scan_runtime_floors.py" "secrets:scan_secrets.py" "sast:scan_sast.py"
+    "infra:scan_infra.py" "lifecycle:scan_lifecycle.py" "skill_threats:scan_skill_threats.py"
+    "dataflow:scan_dataflow.py" "mcp_security:scan_mcp_security.py" "ast_analysis:scan_ast.py"
+    "runtime_dynamism:scan_runtime_dynamism.py" "manifest_drift:scan_manifest_drift.py"
+    "agent_skills:scan_agent_skills.py" "integrity:scan_integrity.py" "dast:scan_dast.py"
+    "post_incident:scan_post_incident.py" "devcontainer:scan_devcontainer.py"
+    "entrypoint:scan_entrypoint.py" "oversize:scan_oversize.py" "bytecode:scan_bytecode.py"
+    "archive:scan_archive.py" "splitstream:scan_splitstream.py" "provenance:scan_provenance.py"
+    "dead_anchors:scan_dead_anchors.py" "git_config:scan_git_config.py"
 )
 
 if [ -z "${1:-}" ]; then
@@ -328,50 +294,17 @@ if [ -z "${1:-}" ]; then
     exit 1
 fi
 
-# Resolve one working Python 3 interpreter for the whole run. Executing each
-# candidate is intentional: Windows can expose zero-byte/App Execution Alias
-# stubs named python or python3 that exist on PATH but are not interpreters.
-#
-# The probe requires the candidate to emit a unique sentinel ("PY3OK") via
-# actual Python 3.8+ code. Exit status alone is insufficient: a zero-byte stub
-# is treated by bash as an empty shell script (exit 0), and a non-Python binary
-# can exit 0 without ever evaluating the -c argument. Only a real Python 3.8+
-# interpreter can print the sentinel, so impostors are rejected.
-#
-# A 5-second timeout prevents a hanging candidate from blocking the CLI
-# indefinitely. The timeout wrapper is selected in priority order:
-#   1. timeout   (Linux, coreutils)
-#   2. gtimeout  (macOS with Homebrew coreutils)
-#   3. a Perl process-group supervisor (macOS ships /usr/bin/perl; the full Git
-#      for Windows installer bundles perl, though minimal distributions such as
-#      MinGit deliberately omit it)
-# Only if NONE of these are available does the probe run unbounded — a residual
-# risk on minimal environments (e.g. MinGit, which ships neither perl nor
-# coreutils), where a hanging Store-alias stub could block the probe. Adding a
-# bash-only timeout tier is tracked as follow-up.
-#
-# This resolver intentionally differs from hooks/python-launcher.sh, which runs
-# in a stripped/untrusted GUI hook PATH (Codex, GUI-launched agent apps) and so
-# uses a safe-prefix allowlist, size checks, WindowsApps timeouts, and
-# direct-path fallbacks. This resolver instead relies on a bounded sentinel
-# probe. Note run_forensics.sh is ALSO reachable from that hook PATH — session
-# hook deep scans (session_scan.py) spawn it via subprocess without a sanitized
-# env. The probe searches the caller's PATH plus the trusted system-root floor
-# added at the top of this script (appended, so caller priority wins); the
-# bounded sentinel + timeout remains the safety boundary here. Do not collapse
-# the two resolvers without accounting for that environment.
+# Resolve Python 3.8+ via bounded sentinel probe (timeout/gtimeout/perl/bash).
 _rf_perl_timeout() {
-    # Perl process-group supervisor: fork child into its own process group,
-    # alarm on timeout and forward TERM/INT/HUP -> brief grace -> KILL to -$p.
-    # Uses exec so backgrounded callers get perl's PID directly.
     local _secs="$1"
     shift
-    exec "${_RF_PERL_CMD:-perl}" -e '
+    exec "${_RF_PERL_CMD:-/usr/bin/perl}" -e '
 use POSIX qw(setpgid);
 my $s=shift; my $p=fork;
 if(!defined $p){die"fork:$!"}
 if($p==0){setpgid(0,0)||die"setpgid:$!";exec @ARGV or die"exec:$!"}
-my $stop=sub{my $rc=shift; $SIG{TERM}=$SIG{INT}=$SIG{HUP}="IGNORE"; kill 15,-$p; select undef,undef,undef,0.3; kill 9,-$p; waitpid($p,0); exit $rc};
+my $stop=sub{my $rc=shift; $SIG{TERM}=$SIG{INT}=$SIG{HUP}="IGNORE";
+  kill 15,-$p; select undef,undef,undef,0.3; kill 9,-$p; waitpid($p,0); exit $rc};
 $SIG{ALRM}=sub{$stop->(124)};
 $SIG{TERM}=sub{$stop->(143)};
 $SIG{INT}=sub{$stop->(130)};
@@ -386,8 +319,10 @@ _rf_bash_timeout() {
     local _secs="$1"
     shift
     local _cmd_pid="" _killer_pid="" _rc=0 _timed_out=0 _flag=""
-    _flag=$(mktemp "${TMPDIR:-/tmp}/rf-to.XXXXXX" 2>/dev/null || true)
-    [ -n "$_flag" ] && rm -f "$_flag" 2>/dev/null || true
+    local _mk="${_RF_MKTEMP_CMD:-/usr/bin/mktemp}" _rm="${_RF_RM_CMD:-/bin/rm}"
+    local _slp="${_RF_SLEEP_CMD:-/bin/sleep}"
+    _flag=$("$_mk" "${TMPDIR:-/tmp}/rf-to.XXXXXX" 2>/dev/null || true)
+    [ -n "$_flag" ] && "$_rm" -f "$_flag" 2>/dev/null || true
     _rf_bt_abort() {
         trap - TERM INT HUP
         if [ -n "$_killer_pid" ]; then
@@ -396,33 +331,42 @@ _rf_bash_timeout() {
         fi
         if [ -n "$_cmd_pid" ] && kill -0 "$_cmd_pid" 2>/dev/null; then
             kill -TERM "$_cmd_pid" 2>/dev/null || true
-            sleep 0.2 2>/dev/null || true
+            "$_slp" 0.2 2>/dev/null || true
             if kill -0 "$_cmd_pid" 2>/dev/null; then
                 kill -KILL "$_cmd_pid" 2>/dev/null || true
             fi
         fi
-        [ -n "$_flag" ] && rm -f "$_flag" 2>/dev/null || true
+        [ -n "$_flag" ] && "$_rm" -f "$_flag" 2>/dev/null || true
         exit 143
     }
     trap _rf_bt_abort TERM INT HUP
     "$@" &
     _cmd_pid=$!
-    if command -v sleep >/dev/null 2>&1; then
+    if [ -x "$_slp" ]; then
         (
-            _spid=""
+            _spid="" _timer_active=0
             _wd_stop() {
-                [ -n "${_spid:-$!}" ] && kill -KILL "${_spid:-$!}" 2>/dev/null || true
-                wait 2>/dev/null || true
+                trap - TERM
+                if [ "$_timer_active" -eq 1 ]; then
+                    local _tpid="${_spid:-$!}"
+                    [ -n "$_tpid" ] && kill -KILL "$_tpid" 2>/dev/null || true
+                    wait "$_tpid" 2>/dev/null || true
+                fi
                 exit 0
             }
             trap _wd_stop TERM
-            sleep "$_secs" 2>/dev/null &
+            _timer_active=1
+            "$_slp" "$_secs" 2>/dev/null &
             _spid=$!
-            wait "$_spid" 2>/dev/null || exit 0
+            _tdone=0
+            wait "$_spid" 2>/dev/null && _tdone=1 || true
+            _timer_active=0
+            _spid=""
+            [ "$_tdone" -eq 1 ] || exit 0
             if kill -0 "$_cmd_pid" 2>/dev/null; then
                 [ -n "$_flag" ] && : > "$_flag" 2>/dev/null || true
                 kill -TERM "$_cmd_pid" 2>/dev/null || true
-                sleep 1 2>/dev/null || true
+                "$_slp" 1 2>/dev/null || true
                 if kill -0 "$_cmd_pid" 2>/dev/null; then
                     kill -KILL "$_cmd_pid" 2>/dev/null || true
                 fi
@@ -438,7 +382,7 @@ _rf_bash_timeout() {
     fi
     if [ -n "$_flag" ] && [ -f "$_flag" ]; then
         _timed_out=1
-        rm -f "$_flag" 2>/dev/null || true
+        "$_rm" -f "$_flag" 2>/dev/null || true
     fi
     if [ "$_timed_out" -eq 1 ] && { [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; }; then
         return 124
@@ -464,7 +408,7 @@ elif _rf_t=$(_rf_resolve_safe_cmd gtimeout); then
     _RF_TIMEOUT_CMD="$_rf_t"
 fi
 unset _rf_t
-if [ -n "$_RF_TIMEOUT_CMD" ] && "$_RF_TIMEOUT_CMD" -k 1 1 true >/dev/null 2>&1; then
+if [ -n "$_RF_TIMEOUT_CMD" ] && "$_RF_TIMEOUT_CMD" -k 1 1 "$_RF_TRUE_CMD" >/dev/null 2>&1; then
     _RF_TIMEOUT_KILL="-k"
 fi
 _RF_USE_PERL=""
@@ -493,9 +437,11 @@ done
 unset _rf_py
 if [ ${#PYTHON[@]} -eq 0 ]; then
     if _rf_py=$(_rf_resolve_safe_cmd py); then
-        if _rf_bounded "$_rf_py" -3 -I -c "$_PY_PROBE" 2>/dev/null | grep -q '^PY3OK$'; then
+        _py_out=$(_rf_bounded "$_rf_py" -3 -I -c "$_PY_PROBE" 2>/dev/null || true)
+        if [ "$_py_out" = "PY3OK" ]; then
             PYTHON=("$_rf_py" -3)
         fi
+        unset _py_out
     fi
     unset _rf_py
 fi
@@ -516,7 +462,10 @@ if [ "$1" = "--inventory" ]; then
             *) echo "Unknown inventory arg: $1"; exit 1 ;;
         esac
     done
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    _rf_inv_self="${BASH_SOURCE[0]}"
+    _rf_inv_dir="${_rf_inv_self%/*}"
+    [ "$_rf_inv_dir" = "$_rf_inv_self" ] && _rf_inv_dir="."
+    SCRIPT_DIR="$(cd -P -- "$_rf_inv_dir" && pwd -P)"
     FORENSIFY_DIR="$(cd "$SCRIPT_DIR/../../forensify/scripts" 2>/dev/null && pwd)" || {
         echo "Error: forensify scripts not found at $SCRIPT_DIR/../../forensify/scripts" >&2
         exit 1
@@ -546,7 +495,7 @@ for _rf_env_var in TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME; do
 done
 unset _rf_env_var _rf_env_val _rf_env_abs
 
-REPO_PATH="${_RF_TARGET_PHYS:-$(realpath "$1")}"
+REPO_PATH="${_RF_TARGET_PHYS:-$([ -n "$_RF_REALPATH_CMD" ] && "$_RF_REALPATH_CMD" "$1" || _rf_resolve_phys "$1")}"
 cd /
 shift
 
@@ -610,7 +559,7 @@ fi
 # SCANNER_TIMEOUT. A scan running in another session still has a live parent
 # and is left alone. Thanks to @ryanduguid for reporting the broad sweep.
 # shellcheck disable=SC2009  # pgrep can't provide etime; we need ps output for age filtering
-_stale_pids=$(ps ax -o pid=,ppid=,etime=,command= 2>/dev/null | awk -v dir="$SKILL_DIR/scan_" '
+_stale_pids=$("$_RF_PS_CMD" ax -o pid=,ppid=,etime=,command= 2>/dev/null | "$_RF_AWK_CMD" -v dir="$SKILL_DIR/scan_" '
     $2 == 1 && index($0, dir) > 0 && $0 ~ /\.py/ {
         split($3, t, "[-:]"); n = length(t)
         secs = t[n]+0 + (t[n-1]+0)*60
@@ -619,8 +568,11 @@ _stale_pids=$(ps ax -o pid=,ppid=,etime=,command= 2>/dev/null | awk -v dir="$SKI
         if (secs > 150) print $1
     }' || true)
 if [ -n "$_stale_pids" ]; then
-    echo "[repo-forensics] Stopping orphaned scanner processes from a previous run: $(echo $_stale_pids)" >&2
-    echo "$_stale_pids" | xargs kill 2>/dev/null || true
+    echo "[repo-forensics] Stopping orphaned scanner processes from a previous run: $_stale_pids" >&2
+    for _sp in $_stale_pids; do
+        kill "$_sp" 2>/dev/null || true
+    done
+    unset _sp
 fi
 
 # Handle --verify-install (standalone, exits after)
@@ -640,82 +592,94 @@ if $UPDATE_VULNS && ! $OFFLINE; then
     echo "[*] Updating CISA KEV catalog..."
     "${PYTHON[@]}" "$SKILL_DIR/vuln_feed.py" --update || true
 fi
-TMPDIR=$(mktemp -d 2>/dev/null) && [ -n "$TMPDIR" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
+TMPDIR=$("$_RF_MKTEMP_CMD" -d 2>/dev/null) && [ -n "$TMPDIR" ] || {
+    echo "[repo-forensics] cannot create temp folder" >&2; exit 99
+}
 _RF_JOB_PIDS=()
+_RF_JOB_PGIDS=()
+_RF_JOB_LSTARTS=()
 _RF_CLEANUP_SIGNAL=""
 _rf_prune_finished_jobs() {
-    local -a _still=()
-    local _p
-    for _p in ${_RF_JOB_PIDS[@]+"${_RF_JOB_PIDS[@]}"}; do
-        if kill -0 "$_p" 2>/dev/null; then
-            _still+=("$_p")
+    local -a _still_p=() _still_g=() _still_l=()
+    local _idx=0 _cnt=${#_RF_JOB_PIDS[@]} _p _g _l
+    while [ "$_idx" -lt "$_cnt" ]; do
+        _p="${_RF_JOB_PIDS[$_idx]}"
+        _g="${_RF_JOB_PGIDS[$_idx]:-}"
+        _l="${_RF_JOB_LSTARTS[$_idx]:-}"
+        if _rf_pid_still_owned "$_p" "$_g" "$_l"; then
+            _still_p+=("$_p"); _still_g+=("$_g"); _still_l+=("$_l")
         else
             wait "$_p" 2>/dev/null || true
         fi
+        _idx=$((_idx + 1))
     done
-    _RF_JOB_PIDS=(${_still[@]+"${_still[@]}"})
+    _RF_JOB_PIDS=(${_still_p[@]+"${_still_p[@]}"})
+    _RF_JOB_PGIDS=(${_still_g[@]+"${_still_g[@]}"})
+    _RF_JOB_LSTARTS=(${_still_l[@]+"${_still_l[@]}"})
 }
 # shellcheck disable=SC2329  # invoked indirectly via trap
 cleanup() {
     local _saved=$?
     trap - EXIT INT TERM HUP
     set +e
-    local _p _i=0 _stopped=0 _errf _sname
-    local -a _live_pids=() _still_live=()
-    _rf_prune_finished_jobs
-    if [ ${#_RF_JOB_PIDS[@]} -gt 0 ]; then
-        # Only signal workers that are still unreaped and alive (still ours).
-        for _p in "${_RF_JOB_PIDS[@]}"; do
-            if kill -0 "$_p" 2>/dev/null; then
-                _live_pids+=("$_p")
+    local _idx=0 _cnt _p _g _l _i=0 _stopped=0 _errf _sname _has_own=0
+    local _slp="${_RF_SLEEP_CMD:-/bin/sleep}" _rm="${_RF_RM_CMD:-/bin/rm}" _cat="${_RF_CAT_CMD:-/bin/cat}"
+    local -a _live_pids=() _live_pgids=() _live_lstarts=() _still_live=()
+    declare -F _rf_pid_still_owned >/dev/null 2>&1 && _has_own=1
+    declare -F _rf_prune_finished_jobs >/dev/null 2>&1 && _rf_prune_finished_jobs
+    _cnt=${#_RF_JOB_PIDS[@]}
+    if [ "$_cnt" -gt 0 ]; then
+        while [ "$_idx" -lt "$_cnt" ]; do
+            _p="${_RF_JOB_PIDS[$_idx]}"; _g="${_RF_JOB_PGIDS[$_idx]:-}"; _l="${_RF_JOB_LSTARTS[$_idx]:-}"
+            if { [ "$_has_own" -eq 1 ] && _rf_pid_still_owned "$_p" "$_g" "$_l"; } || \
+               { [ "$_has_own" -eq 0 ] && kill -0 "$_p" 2>/dev/null; }; then
+                _live_pids+=("$_p"); _live_pgids+=("$_g"); _live_lstarts+=("$_l")
             fi
+            _idx=$((_idx + 1))
         done
         _stopped=${#_live_pids[@]}
         if [ "$_stopped" -gt 0 ]; then
             kill -TERM "${_live_pids[@]}" 2>/dev/null
             while [ "$_i" -lt 16 ]; do
-                _still_live=()
-                for _p in "${_live_pids[@]}"; do
-                    if kill -0 "$_p" 2>/dev/null; then
+                _still_live=(); _idx=0
+                while [ "$_idx" -lt "${#_live_pids[@]}" ]; do
+                    _p="${_live_pids[$_idx]}"
+                    if { [ "$_has_own" -eq 1 ] && _rf_pid_still_owned "$_p" "${_live_pgids[$_idx]}" \
+                        "${_live_lstarts[$_idx]}"; } || { [ "$_has_own" -eq 0 ] && kill -0 "$_p" 2>/dev/null; }; then
                         _still_live+=("$_p")
                     fi
+                    _idx=$((_idx + 1))
                 done
                 [ ${#_still_live[@]} -eq 0 ] && break
-                sleep 0.05 2>/dev/null || sleep 1
+                "$_slp" 0.05 2>/dev/null || "$_slp" 1
                 _i=$((_i + 1))
             done
-            _still_live=()
-            for _p in "${_live_pids[@]}"; do
-                if kill -0 "$_p" 2>/dev/null; then
+            _still_live=(); _idx=0
+            while [ "$_idx" -lt "${#_live_pids[@]}" ]; do
+                _p="${_live_pids[$_idx]}"
+                if { [ "$_has_own" -eq 1 ] && _rf_pid_still_owned "$_p" "${_live_pgids[$_idx]}" \
+                    "${_live_lstarts[$_idx]}"; } || { [ "$_has_own" -eq 0 ] && kill -0 "$_p" 2>/dev/null; }; then
                     _still_live+=("$_p")
                 fi
+                _idx=$((_idx + 1))
             done
-            if [ ${#_still_live[@]} -gt 0 ]; then
-                kill -KILL "${_still_live[@]}" 2>/dev/null
-            fi
+            [ ${#_still_live[@]} -gt 0 ] && kill -KILL "${_still_live[@]}" 2>/dev/null
         fi
-        for _p in "${_RF_JOB_PIDS[@]}"; do
-            wait "$_p" 2>/dev/null
-        done
-        _RF_JOB_PIDS=()
+        for _p in "${_RF_JOB_PIDS[@]}"; do wait "$_p" 2>/dev/null; done
+        _RF_JOB_PIDS=(); _RF_JOB_PGIDS=(); _RF_JOB_LSTARTS=()
     fi
     if [ -n "$_RF_CLEANUP_SIGNAL" ]; then
         echo "[repo-forensics] Scan interrupted by SIG${_RF_CLEANUP_SIGNAL}; stopped ${_stopped} active scanner(s)." >&2
         for _errf in "$TMPDIR"/*.err; do
             [ -s "$_errf" ] || continue
-            _sname="${_errf##*/}"
-            _sname="${_sname%.err}"
+            _sname="${_errf##*/}"; _sname="${_sname%.err}"
             echo "[repo-forensics] Error log for ${_sname}:" >&2
-            cat "$_errf" >&2
+            "$_cat" "$_errf" >&2
         done
     fi
     exec 3>&- 2>/dev/null
-    rm -rf "$TMPDIR" ${_RF_PRIVATE_HOME:+"$_RF_PRIVATE_HOME"}
-    case "$_RF_CLEANUP_SIGNAL" in
-        HUP) exit 129 ;;
-        INT) exit 130 ;;
-        TERM) exit 143 ;;
-    esac
+    "$_rm" -rf "$TMPDIR" ${_RF_PRIVATE_HOME:+"$_RF_PRIVATE_HOME"}
+    case "$_RF_CLEANUP_SIGNAL" in HUP) exit 129 ;; INT) exit 130 ;; TERM) exit 143 ;; esac
     exit "$_saved"
 }
 # shellcheck disable=SC2329  # invoked indirectly via trap
@@ -748,28 +712,37 @@ if [ -n "$MAX_JOBS" ] && ! [[ "$MAX_JOBS" =~ ^[0-9]+$ ]]; then
     exit 1
 fi
 if [ "$MAX_JOBS" -le 0 ] 2>/dev/null; then
-    MAX_JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+    MAX_JOBS=$(
+        ([ -n "$_RF_SYSCTL_CMD" ] && "$_RF_SYSCTL_CMD" -n hw.ncpu 2>/dev/null) ||
+        ([ -n "$_RF_NPROC_CMD" ] && "$_RF_NPROC_CMD" 2>/dev/null) || echo 4
+    )
     [ "$MAX_JOBS" -gt 8 ] && MAX_JOBS=8
     [ "$MAX_JOBS" -lt 4 ] && MAX_JOBS=4
 fi
 [ "$MAX_JOBS" -gt 20 ] && MAX_JOBS=20
 
-# FIFO semaphore: N tokens pre-fill the pipe. The parent acquires a token
-# BEFORE forking each worker so queued scanners never exist as pre-forked
-# subshells that could launch work after the runner dies (even with delayed reaping).
 SEMAPHORE_FIFO="$TMPDIR/.job_semaphore"
-mkfifo -m 600 "$SEMAPHORE_FIFO"
+"$_RF_MKFIFO_CMD" -m 600 "$SEMAPHORE_FIFO"
 exec 3<>"$SEMAPHORE_FIFO"
 for ((i=0; i<MAX_JOBS; i++)); do echo >&3; done
 
 _rf_launch_scanner() {
+    local _jpid=""
     read -r -u 3
     _rf_prune_finished_jobs
     (
         trap 'echo >&3 2>/dev/null || true' EXIT
         run_scanner "$@"
     ) &
-    _RF_JOB_PIDS+=($!)
+    _jpid=$!
+    _RF_JOB_PIDS+=("$_jpid")
+    if _rf_pid_meta "$_jpid"; then
+        _RF_JOB_PGIDS+=("$_RF_META_PGID")
+        _RF_JOB_LSTARTS+=("$_RF_META_LSTART")
+    else
+        _RF_JOB_PGIDS+=("")
+        _RF_JOB_LSTARTS+=("")
+    fi
 }
 
 _rf_wait_all_jobs() {
@@ -778,6 +751,8 @@ _rf_wait_all_jobs() {
         _p="${_RF_JOB_PIDS[0]}"
         wait "$_p" 2>/dev/null || true
         _RF_JOB_PIDS=("${_RF_JOB_PIDS[@]:1}")
+        _RF_JOB_PGIDS=("${_RF_JOB_PGIDS[@]:1}")
+        _RF_JOB_LSTARTS=("${_RF_JOB_LSTARTS[@]:1}")
     done
 }
 
@@ -793,8 +768,9 @@ fi
 
 # Staleness detection for Path B (git-clone) users
 STALENESS_DAYS=30
-if [ -d "$SKILL_DIR/.git" ] || [ -f "$SKILL_DIR/../../.git" ] || [ -f "$SKILL_DIR/../../../.git" ]; then
-    LAST_COMMIT_DATE=$(git -C "$SKILL_DIR" log -1 --format=%ct 2>/dev/null || echo "0")
+if [ -n "$_RF_GIT_CMD" ] && { [ -d "$SKILL_DIR/.git" ] || [ -f "$SKILL_DIR/../../.git" ] || \
+    [ -f "$SKILL_DIR/../../../.git" ]; }; then
+    LAST_COMMIT_DATE=$("$_RF_GIT_CMD" -C "$SKILL_DIR" log -1 --format=%ct 2>/dev/null || echo "0")
     NOW=$("$_RF_DATE_CMD" +%s)
     if [ "$LAST_COMMIT_DATE" -gt 0 ]; then
         AGE_DAYS=$(( (NOW - LAST_COMMIT_DATE) / 86400 ))
@@ -842,20 +818,24 @@ run_scanner() {
         scanner_args+=("--full-audit")
     fi
 
-    local _child_pid=""
+    local _child_pid="" _child_pgid="" _child_lstart=""
+    local _slp="${_RF_SLEEP_CMD:-/bin/sleep}"
     _rf_stop_scanner_child() {
         trap - TERM INT HUP
         echo "[repo-forensics] Scanner '$name' interrupted; stopping child process." >&2
-        if [ -n "$_child_pid" ] && kill -0 "$_child_pid" 2>/dev/null; then
-            kill -TERM -"$_child_pid" 2>/dev/null || true
+        if [ -n "$_child_pid" ] && _rf_pid_still_owned "$_child_pid" "$_child_pgid" "$_child_lstart"; then
+            { [ -z "$_child_pgid" ] || [ "$_child_pgid" = "$_child_pid" ]; } && \
+                kill -TERM -"$_child_pid" 2>/dev/null || true
             kill -TERM "$_child_pid" 2>/dev/null || true
             local _w=0
-            while [ "$_w" -lt 10 ] && kill -0 "$_child_pid" 2>/dev/null; do
-                sleep 0.05 2>/dev/null || sleep 1
+            while [ "$_w" -lt 10 ] && _rf_pid_still_owned "$_child_pid" "$_child_pgid" "$_child_lstart"; do
+                "$_slp" 0.05 2>/dev/null || "$_slp" 1
                 _w=$((_w + 1))
             done
-            if kill -0 "$_child_pid" 2>/dev/null; then
-                kill -KILL -"$_child_pid" 2>/dev/null || true
+            if kill -0 "$_child_pid" 2>/dev/null && \
+                _rf_pid_still_owned "$_child_pid" "$_child_pgid" "$_child_lstart"; then
+                { [ -z "$_child_pgid" ] || [ "$_child_pgid" = "$_child_pid" ]; } && \
+                    kill -KILL -"$_child_pid" 2>/dev/null || true
                 kill -KILL "$_child_pid" 2>/dev/null || true
             fi
             wait "$_child_pid" 2>/dev/null || true
@@ -865,18 +845,26 @@ run_scanner() {
     trap _rf_stop_scanner_child TERM INT HUP
 
     if [ -n "$TIMEOUT_CMD" ]; then
-        "$TIMEOUT_CMD" ${TIMEOUT_KILL_OPT:+-k 2} "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
+        "$TIMEOUT_CMD" ${TIMEOUT_KILL_OPT:+-k 2} "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" \
+            "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} \
+            3>&- > "$output_file" 2>> "$error_file" &
     elif [ -n "$_RF_USE_PERL" ]; then
-        _rf_perl_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
+        _rf_perl_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" \
+            --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} \
+            3>&- > "$output_file" 2>> "$error_file" &
     else
         _rf_bash_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" \
             --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} \
             3>&- > "$output_file" 2>> "$error_file" &
     fi
     _child_pid=$!
+    if _rf_pid_meta "$_child_pid"; then
+        _child_pgid="$_RF_META_PGID"
+        _child_lstart="$_RF_META_LSTART"
+    fi
     local exit_code=0
     wait "$_child_pid" || exit_code=$?
-    _child_pid=""
+    _child_pid="" _child_pgid="" _child_lstart=""
     trap - TERM INT HUP
     echo "$exit_code" > "$exit_file"
 
@@ -956,7 +944,7 @@ else
     fi
 fi
 
-_rc=$(cat "$EXIT_CODE_FILE" 2>/dev/null || echo "99")
+_rc=$("$_RF_CAT_CMD" "$EXIT_CODE_FILE" 2>/dev/null || echo "99")
 case "$_rc" in
     0|1|2) exit "$_rc" ;;
     *) exit 99 ;;

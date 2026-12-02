@@ -64,15 +64,14 @@ _STDIN_CAP = 1_048_576  # 1 MB, same bound pre_scan.py uses.
 # Plugin-root resolution
 # --------------------------------------------------------------------------- #
 def _plugin_root():
-    """CLAUDE_PLUGIN_ROOT if set (cursor_install.py bakes an absolute path into
-    the installed command), else derive it from this file's location.
-    This file lives at <plugin_root>/skills/repo-forensics/scripts/cursor_pre_scan.py.
-    """
+    """Resolve plugin root from env, CLI arg (CLAUDE_PLUGIN_ROOT=...), or __file__."""
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     if env_root:
         return env_root
+    for arg in sys.argv[1:]:
+        if arg.startswith("CLAUDE_PLUGIN_ROOT=") and len(arg) > len("CLAUDE_PLUGIN_ROOT="):
+            return arg.split("=", 1)[1]
     here = os.path.dirname(os.path.abspath(__file__))
-    # scripts -> repo-forensics -> skills -> <plugin_root>
     return os.path.abspath(os.path.join(here, "..", "..", ".."))
 
 

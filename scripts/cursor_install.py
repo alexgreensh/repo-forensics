@@ -109,49 +109,30 @@ CURSOR_GATE_REL = "skills/repo-forensics/scripts/cursor_pre_scan.py"
 
 def _gate_interpreter():
     """Absolute path to the interpreter that ran this installer, baked into the
-    installed blocking-gate command.
-
-    The shipped hooks.json template launches the gate via a literal `python3`,
-    which is fine on CI (actions/setup-python provides a `python3` shim) and on
-    POSIX, but the dominant Windows Python -- the python.org installer -- ships
-    only `python.exe` and the `py` launcher, no `python3.exe`. On such a box a
-    failClosed gate launched as `python3` cannot start and would DENY every
-    shell command (the same failure class as the WSL-`bash` bug this port
-    fixes). The user necessarily ran cursor_install.py with a WORKING Python, so
-    sys.executable is guaranteed valid on that machine, Windows included. Baking
-    it makes the residual vanish for every installer-based install; a hand-wired
-    hooks.json keeps the `python3` default, which is the advanced user's choice.
-
-    Baking (not a `python3 || python || py` fallback chain) is deliberate: a
-    legit exit-2 DENY from the gate would trip a `||` chain and double-run the
-    scanner. A single baked, guaranteed-valid interpreter avoids that entirely.
+    installed blocking-gate command so both POSIX and Windows use a working Python.
     """
     return sys.executable
 
 
 def _managed_hooks(root=None):
-    """The hook entries this installer owns, with the plugin root baked in.
-
-    The blocking beforeShellExecution gate launches the cross-platform Python
-    entrypoint via the baked absolute interpreter (see _gate_interpreter). The
-    non-blocking events keep their POSIX bash wrappers unchanged.
-    """
+    """The hook entries this installer owns, with the plugin root baked in."""
     raw_root = _repo_root() if root is None else Path(root)
     quoted = _dq(raw_root)
     interp = _dq(_gate_interpreter())
     hooks = {}
     for event, script, timeout, blocking in HOOK_EVENTS:
         if blocking:
-            command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
-                       f'"{interp}" -I "{quoted}/{CURSOR_GATE_REL}"')
+            if " " in interp:
+                exe = f'& "{interp}"' if os.name == "nt" else f'"{interp}"'
+            else:
+                exe = interp
+            command = (f'{exe} -I "{quoted}/{CURSOR_GATE_REL}" '
+                       f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}"')
         else:
             command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
                        f'/bin/bash "{quoted}/hooks/cursor/{script}"')
         entry = {"command": command, "timeout": timeout}
         if blocking:
-            # Declared per R7. A gate that cannot answer must not approve; the
-            # wrapper enforces this itself too, because a config flag is only as
-            # trustworthy as the config file it lives in.
             entry["failClosed"] = True
         hooks[event] = [entry]
     return hooks

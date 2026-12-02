@@ -4,7 +4,6 @@
     "beforeShellExecution": [
       {
         "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_pre_scan.py\"",
-        "windows": "C:/Windows/py.exe -3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_pre_scan.py\"",
         "timeout": 10,
         "failClosed": true
       }

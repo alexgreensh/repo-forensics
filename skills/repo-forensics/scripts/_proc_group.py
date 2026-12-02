@@ -1,20 +1,22 @@
 """Shared process-group lifecycle and signal cleanup helpers.
 
-Used by session_scan.py and auto_scan.py so child scanners and process groups
-do not survive parent timeouts, SIGTERM, or SIGINT. Python 3.8+, stdlib only,
-and safe on Windows (where os.getpgid/os.killpg do not exist).
+Used by session_scan.py, auto_scan.py, and scan_dast.py so child scanners and
+process groups do not survive parent timeouts, SIGTERM, or SIGINT. Python 3.8+,
+stdlib only, and safe on Windows (where os.getpgid/os.killpg do not exist).
 """
+import errno
 import os
 import signal
+import struct
 import subprocess
+import sys
 import threading
 import time
 
-# Maps proc.pid -> (pgid_or_None, proc). Accessed without a lock so a signal
-# arriving while the main thread updates _ACTIVE can never deadlock.
+# Maps proc.pid -> (pgid_or_None, proc, identity). Guarded by _LOCK.
 _ACTIVE = {}
-# Maps opaque token -> thread_ident while a thread is between Popen and register.
-_LAUNCH_TOKENS = {}
+# Maps proc.pid -> (start_time_or_None, pgid_or_None) recorded at registration.
+_IDENTITIES = {}
 # Optional test hook invoked between Popen and register_child.
 _ON_BEFORE_REGISTER_HOOK = None
 _HANDLERS_INSTALLED = False
@@ -23,7 +25,95 @@ _IN_SIGNAL_HANDLER = False
 _DEFERRED_EXIT_SIGNUM = None
 _LATE_STOPPED = 0
 
+# Lock and condition coordinating worker spawns/registration and shutdown.
+# _LOCK_OWNER tracks the holder so a signal interrupting the main thread while
+# it holds _LOCK defers termination instead of self-deadlocking.
+_LOCK = threading.Lock()
+_LAUNCH_COND = threading.Condition(_LOCK)
+_SIGNAL_LOCK = threading.Lock()
+_LOCK_OWNER = None
+_IN_FLIGHT_WORKERS = 0
+_MAIN_LAUNCHING = 0
+
 _TERM_SIGNAL_NAMES = ("SIGTERM", "SIGINT", "SIGHUP")
+_PS_BIN = "/bin/ps" if os.path.isfile("/bin/ps") else (
+    "/usr/bin/ps" if os.path.isfile("/usr/bin/ps") else "ps"
+)
+_LIBSYSTEM = None
+_LIBSYSTEM_INIT = False
+_PROC_PIDTBSDINFO = 3
+_PROC_BSDINFO_SIZE = 136
+_SZOMB = 5
+
+
+def _get_libsystem():
+    """Lazy-load macOS libSystem.B.dylib so module import stays zero-I/O."""
+    global _LIBSYSTEM, _LIBSYSTEM_INIT
+    if not _LIBSYSTEM_INIT:
+        _LIBSYSTEM_INIT = True
+        if sys.platform == "darwin":
+            try:
+                import ctypes
+                _LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            except (ImportError, OSError):
+                _LIBSYSTEM = None
+    return _LIBSYSTEM
+
+
+def _darwin_bsdinfo(pid):
+    """Return (status, pgid, start_key) via libproc, or None if zombie/gone/unavailable."""
+    lib = _get_libsystem()
+    if lib is None or not isinstance(pid, int) or pid <= 0:
+        return None
+    import ctypes
+    buf = (ctypes.c_ubyte * _PROC_BSDINFO_SIZE)()
+    try:
+        n = lib.proc_pidinfo(
+            ctypes.c_int(pid), _PROC_PIDTBSDINFO, ctypes.c_uint64(0),
+            buf, _PROC_BSDINFO_SIZE,
+        )
+    except (AttributeError, OSError):
+        return None
+    if n < _PROC_BSDINFO_SIZE:
+        return None
+    status = struct.unpack_from("<I", buf, 4)[0]
+    pgid = struct.unpack_from("<I", buf, 100)[0]
+    tvsec, tvusec = struct.unpack_from("<QQ", buf, 120)
+    return status, pgid, f"{tvsec}.{tvusec:06d}"
+
+
+def _darwin_group_has_live(pgid):
+    """Return True if macOS libproc reports any live (non-zombie) member in *pgid*."""
+    lib = _get_libsystem()
+    if lib is None or not isinstance(pgid, int) or pgid <= 0:
+        return None
+    import ctypes
+    pids_buf = (ctypes.c_int32 * 256)()
+    try:
+        nb = lib.proc_listpgrppids(
+            ctypes.c_uint32(pgid), pids_buf, ctypes.sizeof(pids_buf)
+        )
+    except (AttributeError, OSError):
+        return None
+    if nb <= 0:
+        return False
+    for i in range(nb // 4):
+        info = _darwin_bsdinfo(int(pids_buf[i]))
+        if info is not None and info[0] != _SZOMB:
+            return True
+    return False
+
+
+def _acquire_lock():
+    global _LOCK_OWNER
+    _LOCK.acquire()
+    _LOCK_OWNER = threading.get_ident()
+
+
+def _release_lock():
+    global _LOCK_OWNER
+    _LOCK_OWNER = None
+    _LOCK.release()
 
 
 def get_process_group_id(proc):
@@ -35,6 +125,185 @@ def get_process_group_id(proc):
         return getpgid(proc.pid)
     except OSError:
         return None
+
+
+def _read_proc_stat(pid):
+    """Return (state, pgrp, starttime) from Linux /proc/<pid>/stat, or None."""
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="ascii", errors="replace") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    rparen = raw.rfind(")")
+    if rparen < 0:
+        return None
+    fields = raw[rparen + 2:].split()
+    if len(fields) < 20:
+        return None
+    try:
+        return fields[0], int(fields[2]), fields[19]
+    except ValueError:
+        return None
+
+
+def _run_ps(args):
+    """Run ps with a short timeout and minimal env; return stdout or None."""
+    if os.name != "posix":
+        return None
+    try:
+        res = subprocess.run(
+            [_PS_BIN] + list(args),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    return res.stdout
+
+
+def get_process_identity(pid):
+    """Return (start_time_or_None, pgid_or_None) for *pid* on POSIX."""
+    if os.name != "posix" or not isinstance(pid, int) or pid <= 0:
+        return (None, None)
+    getpgid = getattr(os, "getpgid", None)
+    pgid = None
+    if getpgid is not None:
+        try:
+            pgid = getpgid(pid)
+        except OSError:
+            pgid = None
+    stat_info = _read_proc_stat(pid)
+    if stat_info is not None:
+        _state, proc_pgid, starttime = stat_info
+        return (starttime, pgid if pgid is not None else proc_pgid)
+    if _get_libsystem() is not None:
+        d_info = _darwin_bsdinfo(pid)
+        if d_info is not None:
+            _status, d_pgid, start_key = d_info
+            return (start_key, pgid if pgid is not None else d_pgid)
+        return (None, pgid)
+    out = _run_ps(["-o", "lstart=", "-p", str(pid)])
+    lstart = out.strip() if out else ""
+    return (lstart or None, pgid)
+
+
+def pid_is_zombie(pid):
+    """Return True if *pid* is an exited unreaped zombie on POSIX."""
+    if os.name != "posix" or not isinstance(pid, int) or pid <= 0:
+        return False
+    stat_info = _read_proc_stat(pid)
+    if stat_info is not None:
+        return stat_info[0] == "Z"
+    if _get_libsystem() is not None:
+        d_info = _darwin_bsdinfo(pid)
+        if d_info is not None:
+            return d_info[0] == _SZOMB
+        # proc_pidinfo returns 0 for zombies while kill(pid, 0) still succeeds.
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+    out = _run_ps(["-o", "state=", "-p", str(pid)])
+    return bool(out and out.strip().startswith("Z"))
+
+
+def group_has_live_members(pgid):
+    """Return True if *pgid* has any non-zombie member process on POSIX."""
+    if os.name != "posix" or not isinstance(pgid, int) or pgid <= 0:
+        return False
+    if os.path.isdir("/proc"):
+        try:
+            for name in os.listdir("/proc"):
+                if not name.isdigit():
+                    continue
+                info = _read_proc_stat(int(name))
+                if info is not None and info[1] == pgid and info[0] != "Z":
+                    return True
+            return False
+        except OSError:
+            pass
+    d_live = _darwin_group_has_live(pgid)
+    if d_live is not None:
+        return d_live
+    out = _run_ps(["-o", "pgid=,state=", "-ax"])
+    if out is None:
+        return True
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            row_pgid = int(parts[0])
+        except ValueError:
+            continue
+        if row_pgid == pgid and not parts[1].startswith("Z"):
+            return True
+    return False
+
+
+def _has_waitid_nowait():
+    return all(
+        getattr(os, attr, None) is not None
+        for attr in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+    )
+
+
+def leader_exited_no_reap(proc):
+    """Return True if *proc* has exited without reaping it."""
+    if proc is None:
+        return False
+    if getattr(proc, "returncode", None) is not None:
+        return True
+    pid = getattr(proc, "pid", None)
+    if not isinstance(pid, int):
+        return False
+    if _has_waitid_nowait():
+        try:
+            return os.waitid(
+                os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
+            ) is not None
+        except OSError:
+            return False
+    return pid_is_zombie(pid)
+
+
+def wait_leader_exited_no_reap(proc, timeout):
+    """Wait up to *timeout* seconds for *proc* to exit without reaping it.
+
+    Returns True if the leader exited before the deadline, False otherwise.
+    """
+    if leader_exited_no_reap(proc):
+        return True
+    if timeout <= 0.0:
+        return False
+    deadline = time.monotonic() + timeout
+    while True:
+        if leader_exited_no_reap(proc):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return leader_exited_no_reap(proc)
+        time.sleep(min(0.02, remaining))
+
+
+def is_benign_zombie_eperm(proc, exc):
+    """True only for macOS/BSD EPERM when *proc*'s group has only the zombie leader."""
+    if getattr(exc, "errno", None) != errno.EPERM:
+        return False
+    if not leader_exited_no_reap(proc):
+        return False
+    return not group_has_live_members(getattr(proc, "pid", None))
 
 
 def _is_own_group(pgid, proc, my_pgrp, killpg):
@@ -49,44 +318,31 @@ def _is_own_group(pgid, proc, my_pgrp, killpg):
     )
 
 
-def _wait_without_reap(proc, timeout):
-    """Wait up to *timeout* seconds for *proc* to exit without reaping it.
+def _verify_pid_ownership(proc, expected_identity):
+    """Re-verify *proc* is unreaped and its recorded start time and pgid still match."""
+    if proc is None or getattr(proc, "returncode", None) is not None:
+        return False
+    if expected_identity is None:
+        return True
+    exp_start, exp_pgid = expected_identity
+    if exp_start is None and exp_pgid is None:
+        return True
+    cur_start, cur_pgid = get_process_identity(proc.pid)
+    if exp_start is not None and cur_start != exp_start:
+        return False
+    if exp_pgid is not None and cur_pgid != exp_pgid:
+        return False
+    return True
 
-    Keeping the leader unreaped guarantees the OS cannot recycle proc.pid
-    (and therefore pgid == proc.pid) to an unrelated process before we send
-    SIGKILL to the process group.
-    """
+
+def _wait_without_reap(proc, timeout):
+    """Wait up to *timeout* seconds for *proc* to exit without reaping it."""
     if timeout <= 0.0:
         return
-    waitid = getattr(os, "waitid", None)
-    p_pid = getattr(os, "P_PID", None)
-    wexited = getattr(os, "WEXITED", None)
-    wnohang = getattr(os, "WNOHANG", None)
-    wnowait = getattr(os, "WNOWAIT", None)
-    can_peek = (
-        waitid is not None
-        and p_pid is not None
-        and wexited is not None
-        and wnohang is not None
-        and wnowait is not None
-        and isinstance(getattr(proc, "pid", None), int)
-    )
-    if not can_peek:
-        # Without waitid/WNOWAIT we cannot peek without reaping; sleep the
-        # grace window in one call instead of busy-polling every 20 ms.
-        time.sleep(timeout)
+    if _has_waitid_nowait() and isinstance(getattr(proc, "pid", None), int):
+        wait_leader_exited_no_reap(proc, timeout)
         return
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            if waitid(p_pid, proc.pid, wexited | wnohang | wnowait) is not None:
-                return
-        except OSError:
-            return
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.0:
-            return
-        time.sleep(min(0.02, remaining))
+    time.sleep(timeout)
 
 
 def _reap_with_deadline(proc, deadline):
@@ -99,10 +355,19 @@ def _reap_with_deadline(proc, deadline):
         pass
 
 
+def _normalize_entry(item):
+    if len(item) == 3:
+        return item
+    pgid, proc = item
+    pid = getattr(proc, "pid", None)
+    return (pgid, proc, _IDENTITIES.get(pid))
+
+
 def _teardown_entries(entries, grace, reap_budget):
     """Shared two-phase teardown (SIGTERM -> grace -> SIGKILL -> bounded reap).
 
-    Returns the number of children actually signalled (not merely attempted).
+    One owner (_SIGNAL_LOCK) verifies PID ownership (start time + pgid + unreaped)
+    and sends each signal. Returns the number of children actually signalled.
     """
     if not entries:
         return 0
@@ -115,61 +380,67 @@ def _teardown_entries(entries, grace, reap_budget):
     own_groups = []
     direct_procs = []
     signalled = set()
-    for pgid, proc in entries:
+    for raw_item in entries:
+        pgid, proc, identity = _normalize_entry(raw_item)
         if proc is None:
             continue
-        if _is_own_group(pgid, proc, my_pgrp, killpg):
-            own_groups.append((pgid, proc))
-            if sigterm is not None:
+        with _SIGNAL_LOCK:
+            if not _verify_pid_ownership(proc, identity):
+                continue
+            if _is_own_group(pgid, proc, my_pgrp, killpg):
+                own_groups.append((pgid, proc, identity))
+                if sigterm is not None:
+                    try:
+                        killpg(pgid, sigterm)
+                        signalled.add(id(proc))
+                    except OSError:
+                        pass
+            else:
+                direct_procs.append((proc, identity))
                 try:
-                    killpg(pgid, sigterm)
+                    proc.terminate()
                     signalled.add(id(proc))
                 except OSError:
                     pass
-        else:
-            if getattr(proc, "returncode", None) is not None:
-                continue
-            direct_procs.append(proc)
-            try:
-                proc.terminate()
-                signalled.add(id(proc))
-            except OSError:
-                pass
 
     grace_deadline = time.monotonic() + max(0.0, grace)
-    for pgid, proc in own_groups:
+    for pgid, proc, identity in own_groups:
         _wait_without_reap(proc, max(0.0, grace_deadline - time.monotonic()))
-        # Re-check leader ownership immediately before SIGKILL so a leader
-        # already reaped by another waiter is never signalled.
-        if sigkill is not None and _is_own_group(pgid, proc, my_pgrp, killpg):
-            try:
-                killpg(pgid, sigkill)
-                signalled.add(id(proc))
-            except OSError:
-                pass
+        with _SIGNAL_LOCK:
+            if (
+                sigkill is not None
+                and _is_own_group(pgid, proc, my_pgrp, killpg)
+                and _verify_pid_ownership(proc, identity)
+            ):
+                try:
+                    killpg(pgid, sigkill)
+                    signalled.add(id(proc))
+                except OSError:
+                    pass
 
     unexited_direct = []
-    for proc in direct_procs:
+    for proc, identity in direct_procs:
         if getattr(proc, "returncode", None) is not None:
             continue
         try:
             proc.wait(timeout=max(0.0, grace_deadline - time.monotonic()))
         except (subprocess.TimeoutExpired, OSError):
             if getattr(proc, "returncode", None) is None:
-                unexited_direct.append(proc)
-    for proc in unexited_direct:
-        if getattr(proc, "returncode", None) is not None:
-            continue
-        try:
-            proc.kill()
-            signalled.add(id(proc))
-        except OSError:
-            pass
+                unexited_direct.append((proc, identity))
+    for proc, identity in unexited_direct:
+        with _SIGNAL_LOCK:
+            if not _verify_pid_ownership(proc, identity):
+                continue
+            try:
+                proc.kill()
+                signalled.add(id(proc))
+            except OSError:
+                pass
 
     reap_deadline = time.monotonic() + max(0.0, reap_budget)
-    for _, proc in own_groups:
+    for _, proc, _ in own_groups:
         _reap_with_deadline(proc, reap_deadline)
-    for proc in unexited_direct:
+    for proc, _ in unexited_direct:
         _reap_with_deadline(proc, reap_deadline)
 
     return len(signalled)
@@ -179,52 +450,66 @@ def kill_process_group(pgid, proc, grace=1.0):
     """Terminate a POSIX process group (escalating to SIGKILL), or fall back to proc."""
     if proc is None:
         return
+    identity = _IDENTITIES.get(getattr(proc, "pid", None))
     killpg = getattr(os, "killpg", None)
     getpgrp = getattr(os, "getpgrp", None)
     my_pgrp = getpgrp() if getpgrp is not None else None
     if _is_own_group(pgid, proc, my_pgrp, killpg):
-        _teardown_entries([(pgid, proc)], grace=grace, reap_budget=1.0)
+        _teardown_entries([(pgid, proc, identity)], grace=grace, reap_budget=1.0)
         return
-    if getattr(proc, "returncode", None) is None:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+    with _SIGNAL_LOCK:
+        if _verify_pid_ownership(proc, identity):
+            try:
+                proc.kill()
+            except OSError:
+                pass
     _reap_with_deadline(proc, time.monotonic() + 2.0)
 
 
 def register_child(pgid, proc):
-    """Track an active child process (and optional distinct pgid) for signal cleanup."""
+    """Track an active child process with its start-time/pgid identity under _LOCK."""
     global _LATE_STOPPED
     if proc is None:
         return
-    if _SHUTTING_DOWN:
-        if _DEFERRED_EXIT_SIGNUM is not None:
-            _ACTIVE[proc.pid] = (pgid, proc)
+    identity = get_process_identity(getattr(proc, "pid", None))
+    _acquire_lock()
+    try:
+        _IDENTITIES[proc.pid] = identity
+        if _SHUTTING_DOWN:
+            if _DEFERRED_EXIT_SIGNUM is not None or _IN_SIGNAL_HANDLER:
+                _ACTIVE[proc.pid] = (pgid, proc, identity)
+                _LAUNCH_COND.notify_all()
+                return
+            late_entry = (pgid, proc, identity)
+        else:
+            _ACTIVE[proc.pid] = (pgid, proc, identity)
+            _LAUNCH_COND.notify_all()
             return
-        _LATE_STOPPED += _teardown_entries([(pgid, proc)], grace=0.0, reap_budget=1.0)
-        return
-    _ACTIVE[proc.pid] = (pgid, proc)
-    if _SHUTTING_DOWN and _DEFERRED_EXIT_SIGNUM is None:
-        _ACTIVE.pop(proc.pid, None)
-        _LATE_STOPPED += _teardown_entries([(pgid, proc)], grace=0.0, reap_budget=1.0)
+    finally:
+        _release_lock()
+    _LATE_STOPPED += _teardown_entries([late_entry], grace=0.0, reap_budget=1.0)
 
 
 def unregister_child(proc):
     """Stop tracking a finished child process."""
-    if proc is not None:
+    if proc is None:
+        return
+    _acquire_lock()
+    try:
         _ACTIVE.pop(proc.pid, None)
+        _IDENTITIES.pop(proc.pid, None)
+    finally:
+        _release_lock()
 
 
 def kill_registered_children(grace=0.5, reap_budget=0.5):
-    """Terminate all active tracked children/groups before parent exit.
-
-    Never signals our own process group so siblings and pipe consumers survive.
-    Copies _ACTIVE without a lock so signals during registration cannot deadlock.
-    Returns the number of child entries stopped.
-    """
-    items = list(_ACTIVE.copy().values())
-    _ACTIVE.clear()
+    """Terminate all active tracked children/groups before parent exit."""
+    _acquire_lock()
+    try:
+        items = list(_ACTIVE.values())
+        _ACTIVE.clear()
+    finally:
+        _release_lock()
     return _teardown_entries(items, grace=grace, reap_budget=reap_budget)
 
 
@@ -244,26 +529,30 @@ def _term_signals():
     return sigs
 
 
-def _other_threads_launching():
-    my_tid = threading.get_ident()
-    return any(tid != my_tid for tid in list(_LAUNCH_TOKENS.values()))
-
-
 def _finalize_termination(signum):
-    global _IN_SIGNAL_HANDLER, _DEFERRED_EXIT_SIGNUM, _LATE_STOPPED
+    global _IN_SIGNAL_HANDLER, _DEFERRED_EXIT_SIGNUM, _LATE_STOPPED, _LOCK_OWNER
     _IN_SIGNAL_HANDLER = True
     _DEFERRED_EXIT_SIGNUM = None
     stopped = kill_registered_children(grace=0.5)
-    # Wait briefly for any worker thread mid-launch (between Popen and register)
-    # so it registers or kills its child before we call os._exit().
-    wait_deadline = time.monotonic() + 1.0
-    while _ACTIVE or (_other_threads_launching() and time.monotonic() < wait_deadline):
-        if _ACTIVE:
-            stopped += kill_registered_children(grace=0.0)
-        else:
-            time.sleep(0.005)
-    if _ACTIVE:
-        stopped += kill_registered_children(grace=0.0)
+    # Wait for any in-flight worker spawns to finish registering (bounded by
+    # their own spawn/registration, not an arbitrary timer).
+    _acquire_lock()
+    try:
+        while _ACTIVE or _IN_FLIGHT_WORKERS > 0:
+            if _ACTIVE:
+                batch = list(_ACTIVE.values())
+                _ACTIVE.clear()
+                _release_lock()
+                try:
+                    stopped += _teardown_entries(batch, grace=0.0, reap_budget=0.5)
+                finally:
+                    _acquire_lock()
+            else:
+                _LOCK_OWNER = None
+                _LAUNCH_COND.wait()
+                _LOCK_OWNER = threading.get_ident()
+    finally:
+        _release_lock()
     stopped += _LATE_STOPPED
     _LATE_STOPPED = 0
     try:
@@ -278,7 +567,7 @@ def _finalize_termination(signum):
 
 
 def _handle_termination_signal(signum, _frame):
-    global _SHUTTING_DOWN, _IN_SIGNAL_HANDLER, _DEFERRED_EXIT_SIGNUM
+    global _SHUTTING_DOWN, _DEFERRED_EXIT_SIGNUM
     if _IN_SIGNAL_HANDLER:
         return
     _SHUTTING_DOWN = True
@@ -287,10 +576,8 @@ def _handle_termination_signal(signum, _frame):
             signal.signal(sig, signal.SIG_IGN)
         except (OSError, ValueError):
             pass
-    # If the main thread is mid-launch (between Popen and register_child), defer
-    # os._exit() until launch_tracked_subprocess registers the child and exits
-    # its finally block. Avoids masking signals across fork/exec too.
-    if threading.get_ident() in list(_LAUNCH_TOKENS.values()):
+    my_tid = threading.get_ident()
+    if _MAIN_LAUNCHING > 0 or _LOCK_OWNER == my_tid:
         _DEFERRED_EXIT_SIGNUM = signum
         return
     _finalize_termination(signum)
@@ -312,24 +599,29 @@ def install_signal_handlers():
 
 
 def launch_tracked_subprocess(popen_fn, start_new_session=True):
-    """Atomically launch via *popen_fn* and register the child against signals.
+    """Launch via *popen_fn* and register the child under _LOCK against signals.
 
-    Tracks an in-flight launch token for both main and worker threads so a
-    termination signal arriving between Popen and register_child never calls
-    os._exit() before the child is registered and cleaned up. Signals stay
-    unmasked across Popen so children start with an empty termination mask.
-    Returns (proc, pgid).
+    Tracks in-flight launches for both main and worker threads so a termination
+    signal arriving between Popen and register_child waits for registration to
+    complete before exiting. Signals stay unmasked across Popen.
     """
-    token = object()
-    my_tid = threading.get_ident()
-    _LAUNCH_TOKENS[token] = my_tid
+    global _IN_FLIGHT_WORKERS, _MAIN_LAUNCHING
     on_main = threading.current_thread() is threading.main_thread()
+    _acquire_lock()
+    try:
+        if _SHUTTING_DOWN:
+            raise OSError("process group shutting down")
+        if on_main:
+            _MAIN_LAUNCHING += 1
+        else:
+            _IN_FLIGHT_WORKERS += 1
+    finally:
+        _release_lock()
+
     proc = None
     pgid = None
     registered = False
     try:
-        if _SHUTTING_DOWN:
-            raise OSError("process group shutting down")
         proc = popen_fn()
         pgid = get_process_group_id(proc) if start_new_session else None
         hook = _ON_BEFORE_REGISTER_HOOK
@@ -338,7 +630,7 @@ def launch_tracked_subprocess(popen_fn, start_new_session=True):
         register_child(pgid, proc)
         registered = True
         if _SHUTTING_DOWN:
-            if _DEFERRED_EXIT_SIGNUM is None:
+            if _DEFERRED_EXIT_SIGNUM is None and not _IN_SIGNAL_HANDLER:
                 unregister_child(proc)
                 kill_process_group(pgid, proc, grace=0.0)
             raise OSError("process group shutting down")
@@ -346,8 +638,16 @@ def launch_tracked_subprocess(popen_fn, start_new_session=True):
     finally:
         if proc is not None and not registered:
             register_child(pgid, proc)
-        _LAUNCH_TOKENS.pop(token, None)
-        if on_main and _DEFERRED_EXIT_SIGNUM is not None and my_tid not in list(_LAUNCH_TOKENS.values()):
+        _acquire_lock()
+        try:
+            if on_main:
+                _MAIN_LAUNCHING = max(0, _MAIN_LAUNCHING - 1)
+            else:
+                _IN_FLIGHT_WORKERS = max(0, _IN_FLIGHT_WORKERS - 1)
+            _LAUNCH_COND.notify_all()
+        finally:
+            _release_lock()
+        if on_main and _DEFERRED_EXIT_SIGNUM is not None and _MAIN_LAUNCHING == 0:
             _finalize_termination(_DEFERRED_EXIT_SIGNUM)
 
 

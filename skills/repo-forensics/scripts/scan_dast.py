@@ -440,25 +440,6 @@ def _extract_hook_script(cmd, repo_path):
     return None
 
 
-def _has_waitid_nowait():
-    return all(
-        getattr(os, attr, None) is not None
-        for attr in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
-    )
-
-
-def _leader_exited_no_reap(proc):
-    """Return True if *proc* has exited, without reaping it (waitid WNOWAIT)."""
-    if not _has_waitid_nowait():
-        return proc.returncode is not None
-    try:
-        return os.waitid(
-            os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
-        ) is not None
-    except OSError:
-        return False
-
-
 def _has_real_fds(proc):
     for stream in (proc.stdin, proc.stdout, proc.stderr):
         if stream is None:
@@ -549,21 +530,9 @@ def _communicate_no_reap(proc, payload_input, timeout):
         sel.close()
 
     if not timed_out:
-        if _has_waitid_nowait():
-            remaining = deadline - time.monotonic()
-            if remaining > 0.0:
-                _proc_group._wait_without_reap(proc, remaining)
-            if not _leader_exited_no_reap(proc) and time.monotonic() >= deadline:
-                timed_out = True
-        else:
-            # Python builds without os.waitid (e.g. Apple 3.9): poll the leader
-            # in a short loop so an exited leader returns cleanly immediately.
-            while proc.poll() is None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    timed_out = True
-                    break
-                time.sleep(min(0.01, remaining))
+        remaining = deadline - time.monotonic()
+        if not _proc_group.wait_leader_exited_no_reap(proc, max(0.0, remaining)):
+            timed_out = True
 
     stdout = b"".join(out_chunks).decode("utf-8", "replace")
     stderr = b"".join(err_chunks).decode("utf-8", "replace")
@@ -600,9 +569,7 @@ def _run_hook_process(command, payload_input, env):
             except ProcessLookupError:
                 pass
             except PermissionError as exc:
-                # On macOS/BSD, killpg on a group whose only remaining member
-                # is the exited zombie leader raises EPERM.
-                if not _leader_exited_no_reap(proc):
+                if not _proc_group.is_benign_zombie_eperm(proc, exc):
                     cleanup_errors.append(f"process group could not be killed: {exc}")
                     try:
                         proc.kill()
