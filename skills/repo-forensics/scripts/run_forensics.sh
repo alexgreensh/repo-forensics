@@ -340,35 +340,35 @@ _rf_bash_timeout() {
         _rf_bt_signal KILL
     }
     _rf_bt_end() {
+        local _k=0  # a TERM landing before the timer's trap is live is dropped by bash: resend while it runs
         trap - TERM INT HUP URG
-        if [ -n "$_killer_pid" ]; then kill -TERM "$_killer_pid" 2>/dev/null || true; wait "$_killer_pid" || true; fi
+        while [ -n "$_killer_pid" ] && [ "$_k" -lt 40 ] && _rf_bt_running "$_killer_pid"; do
+            [ "$_k" -eq 0 ] || "$_slp" 0.05 || true; kill -TERM "$_killer_pid" 2>/dev/null || true; _k=$((_k + 1)); done
+        [ -z "$_killer_pid" ] || wait "$_killer_pid" || true
         [ -n "$_flag" ] && "$_rm" -f "$_flag" 2>/dev/null || true
     }
     _rf_bt_abort() { _rf_bt_end; _rf_bt_stop_cmd 2 || true; exit 143; }
-    trap _rf_bt_abort TERM INT HUP
-    trap '{ [ -z "$_flag" ] || [ -f "$_flag" ]; } && _due=1 || true' URG
+    trap _rf_bt_abort TERM INT HUP; trap '{ [ -z "$_flag" ] || [ -f "$_flag" ]; } && _due=1 || true' URG
     "$@" & _cmd_pid=$!
     if _rf_pid_meta "$_cmd_pid" || _rf_pid_meta "$_cmd_pid"; then _cg="$_RF_META_PGID"; _cl="$_RF_META_LSTART"; fi
     if [ -x "$_slp" ] && [ -n "$_self" ]; then
         (
-            _spid="" _timer_active=0 _tdone=0 _n=0
+            _spid="" _tdone=0 _n=0
             _wd_stop() {
-                trap - TERM
-                # Only our own still-running sleep: a reaped timer is gone from the job table.
-                if [ "$_timer_active" -eq 1 ] && _rf_bt_running "$_spid"; then
-                    kill -KILL "$_spid" 2>/dev/null || true
-                    wait "$_spid" 2>/dev/null || true
-                fi
+                trap '' TERM  # repeated stop requests must not cut this cleanup short
+                # Every running job here is this subshell's own unreaped sleep (even one whose $! is not
+                # recorded yet); a reaped timer has left the job table, so a reused PID is never hit.
+                local _j; for _j in $(jobs -pr); do kill -KILL "$_j" 2>/dev/null || true; done
+                wait 2>/dev/null || true
                 exit 0
             }
-            trap _wd_stop TERM
-            "$_slp" "$_secs" 2>/dev/null & _spid=$!; _timer_active=1
-            wait "$_spid" 2>/dev/null && _tdone=1; _timer_active=0
+            trap _wd_stop TERM; "$_slp" "$_secs" 2>/dev/null & _spid=$!
+            wait "$_spid" 2>/dev/null && _tdone=1
             [ "$_tdone" -eq 1 ] || exit 0
             [ -n "$_flag" ] && : > "$_flag" 2>/dev/null || true
             # Re-poke until the launching shell stops us, in case a poke lands before its wait.
             while [ "$_n" -lt 60 ] && kill -URG "$_self" 2>/dev/null; do
-                "$_slp" 0.5 & _spid=$!; _timer_active=1; wait "$_spid" || true; _timer_active=0; _n=$((_n + 1))
+                "$_slp" 0.5 & _spid=$!; wait "$_spid" || true; _n=$((_n + 1))
             done
         ) </dev/null >/dev/null 2>&1 & _killer_pid=$!
     fi
