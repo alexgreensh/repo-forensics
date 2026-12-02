@@ -20,7 +20,7 @@ def _cats(findings):
 
 
 def test_sha256_manifest_digests_are_not_long_hex_warnings(tmp_path):
-    digest = "a1b2c3d4" * 8
+    digest = "a" * 64
     manifest = tmp_path / "CHECKSUMS.sha256"
     manifest.write_text(f"{digest}  source.py\n")
     assert not [f for f in scanner.scan_file(str(manifest), manifest.name)

@@ -54,7 +54,7 @@ class TestNewPattern6ImportlibVariable:
         findings = scanner.scan_file(str(f), "evil.py")
         hits = [f for f in findings if "importlib.import_module" in f.title]
         assert len(hits) == 1
-        assert hits[0].severity == "high"
+        assert hits[0].severity == "critical" and hits[0].confidence == 0.95
 
     def test_importlib_import_module_literal_no_flag(self, tmp_path):
         f = tmp_path / "safe.py"
