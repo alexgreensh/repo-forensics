@@ -542,6 +542,19 @@ DIFFERENTIAL_TABLE = [
              "readers = [settings.Formatter().settings]\nenv = next(map(collect, readers))\n"
              "subprocess.run(['locale', '-a'], env={**env, 'LC_ALL': 'C'})\n"
          )}, origin="main"),
+    _row("noise11_1_dict_merge_env_copy", {"preview.py":
+         "import os, subprocess\nchild_env = os.environ.copy() | {'LC_ALL': 'C'}\n"
+         "subprocess.run(['fmt'], env=child_env)\n"}, origin="main"),
+    _row("noise11_2_closure_mutates_env_copy", {"preview.py":
+         "import os, subprocess\nchild_env = os.environ.copy()\ndef apply_locale():\n"
+         "    child_env['LC_ALL'] = 'C'\napply_locale()\nsubprocess.run(['fmt'], env=child_env)\n"},
+         origin="main"),
+    _row("noise11_3_globals_registry_formatter", {
+         "settings.py": _FMT_MOD, "preferences.py": "FORMATTER_NAME = 'Formatter'\n",
+         "preview.py": "import subprocess\nfrom preferences import FORMATTER_NAME\n"
+         "from settings import Formatter\nregistry = dict(globals())\n"
+         "env = registry[FORMATTER_NAME]().settings()\nenv['LC_ALL'] = 'C'\n"
+         "subprocess.run(['fmt'], env=env)\n"}, origin="main"),
 ]
 
 

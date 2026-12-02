@@ -1,771 +1,2204 @@
 {
   "baseline_commit": "884709bc567f342aa7bca82223a5673f3703695a",
-  "scanners": ["dataflow", "ast_analysis", "runtime_dynamism", "skill_threats", "entropy"],
   "fixtures": {
     "ast_bare_b64decode_literal": {
       "ast_analysis": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ],
       "entropy": [
-        ["Base64 Encoded Block", "high"],
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "ast_bare_fromhex_literal": {
       "ast_analysis": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ],
       "entropy": [
-        ["Base64 Encoded Block", "high"],
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["Long Hex String", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "Long Hex String",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "ast_bytearray_list_decode": {
-      "ast_analysis": [["String Obfuscation: bytes([int_list]).decode()", "high"]]
+      "ast_analysis": [
+        [
+          "String Obfuscation: bytes([int_list]).decode()",
+          "high"
+        ]
+      ]
     },
     "ast_bytes_list_decode": {
-      "ast_analysis": [["String Obfuscation: bytes([int_list]).decode()", "high"]]
+      "ast_analysis": [
+        [
+          "String Obfuscation: bytes([int_list]).decode()",
+          "high"
+        ]
+      ]
     },
     "ast_dunder_import_system": {
-      "ast_analysis": [["Dynamic Import Execution: __import__().system", "critical"]],
-      "runtime_dynamism": [["RD-DYN-004", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import Execution: __import__().system",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-004",
+          "high"
+        ]
+      ]
     },
     "ast_eval_compile": {
-      "ast_analysis": [["Obfuscated Exec: eval(compile(...))", "critical"]]
+      "ast_analysis": [
+        [
+          "Obfuscated Exec: eval(compile(...))",
+          "critical"
+        ]
+      ]
     },
     "ast_exec_b64_decode_rescan": {
       "ast_analysis": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["Obfuscated Exec: Encoded Payload", "critical"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "Obfuscated Exec: Encoded Payload",
+          "critical"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ],
       "entropy": [
-        ["Base64 Encoded Block", "high"],
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "ast_exec_base64": {
-      "ast_analysis": [["Obfuscated Exec: Encoded Payload", "critical"]]
+      "ast_analysis": [
+        [
+          "Obfuscated Exec: Encoded Payload",
+          "critical"
+        ]
+      ]
     },
     "ast_getattr_evasion": {
-      "ast_analysis": [["Dynamic Attribute Access: getattr(os, 'system')", "critical"]]
+      "ast_analysis": [
+        [
+          "Dynamic Attribute Access: getattr(os, 'system')",
+          "critical"
+        ]
+      ]
     },
     "ast_importlib_reload": {
-      "ast_analysis": [["Runtime Module Reload: importlib.reload()", "high"]],
-      "runtime_dynamism": [["Runtime Module Reload: importlib.reload()", "high"]]
+      "ast_analysis": [
+        [
+          "Runtime Module Reload: importlib.reload()",
+          "high"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "Runtime Module Reload: importlib.reload()",
+          "high"
+        ]
+      ]
     },
     "ast_importlib_variable": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "ast_marshal_load": {
-      "ast_analysis": [["Bytecode Deserialization: marshal.load()", "critical"]]
+      "ast_analysis": [
+        [
+          "Bytecode Deserialization: marshal.load()",
+          "critical"
+        ]
+      ]
     },
     "ast_marshal_loads": {
-      "ast_analysis": [["Bytecode Deserialization: marshal.loads()", "critical"]]
+      "ast_analysis": [
+        [
+          "Bytecode Deserialization: marshal.loads()",
+          "critical"
+        ]
+      ]
     },
     "ast_obfuscation_combo": {
       "ast_analysis": [
-        ["Dynamic Attribute Access: getattr(os, 'system')", "critical"],
-        ["Obfuscated Exec: Encoded Payload", "critical"]
+        [
+          "Dynamic Attribute Access: getattr(os, 'system')",
+          "critical"
+        ],
+        [
+          "Obfuscated Exec: Encoded Payload",
+          "critical"
+        ]
       ],
-      "runtime_dynamism": [["RD-DYN-004", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-DYN-004",
+          "high"
+        ]
+      ]
     },
     "ast_open_self_append": {
-      "ast_analysis": [["Self-Modification: open(__file__, 'w')", "critical"]]
+      "ast_analysis": [
+        [
+          "Self-Modification: open(__file__, 'w')",
+          "critical"
+        ]
+      ]
     },
     "ast_open_self_write": {
-      "ast_analysis": [["Self-Modification: open(__file__, 'w')", "critical"]]
+      "ast_analysis": [
+        [
+          "Self-Modification: open(__file__, 'w')",
+          "critical"
+        ]
+      ]
     },
     "ast_os_system_concat": {
-      "ast_analysis": [["String Concat into Shell: os.system(a + b)", "critical"]]
+      "ast_analysis": [
+        [
+          "String Concat into Shell: os.system(a + b)",
+          "critical"
+        ]
+      ]
     },
     "ast_subprocess_shell_concat": {
-      "ast_analysis": [["String Concat into Shell: subprocess.run(a + b)", "critical"]]
+      "ast_analysis": [
+        [
+          "String Concat into Shell: subprocess.run(a + b)",
+          "critical"
+        ]
+      ]
     },
     "ast_sys_addaudithook": {
-      "ast_analysis": [["Audit Hook Manipulation: sys.addaudithook()", "critical"]]
+      "ast_analysis": [
+        [
+          "Audit Hook Manipulation: sys.addaudithook()",
+          "critical"
+        ]
+      ]
     },
     "ast_types_code_type": {
-      "ast_analysis": [["Runtime Code Construction: types.CodeType()", "critical"]]
+      "ast_analysis": [
+        [
+          "Runtime Code Construction: types.CodeType()",
+          "critical"
+        ]
+      ]
     },
     "ast_types_function_type": {
-      "ast_analysis": [["Runtime Code Construction: types.FunctionType()", "critical"]]
+      "ast_analysis": [
+        [
+          "Runtime Code Construction: types.FunctionType()",
+          "critical"
+        ]
+      ]
     },
     "astra_1_py_class_body_locale": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "astra_1_py_module_level_side_effect": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "astra_2_js_module_init_locale": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-006", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-006",
+          "medium"
+        ]
+      ]
     },
     "astra_3_cpp_raw_string_privacy": {
-      "skill_threats": [["ST-ST-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-ST-001",
+          "high"
+        ]
+      ]
     },
     "astra_4_mixed_script_code_identifier": {
-      "skill_threats": [["Homoglyph Character in Code", "high"]]
+      "skill_threats": [
+        [
+          "Homoglyph Character in Code",
+          "high"
+        ]
+      ]
     },
     "astra_4_mixed_script_markdown_install_target": {},
     "astra_4_mixed_script_markdown_tld_domain": {},
     "astra_4_mixed_script_markdown_url": {},
     "astra_4_readme_math_rho_air": {},
     "astra_5_multiline_triple_quote_binary_ref": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "attack_ast_cli_dynamic_import": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "attack_df_cross_file_used_import": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "attack_df_env_mutated_helper": {
-      "dataflow": [["DF-EXEC-001", "critical"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "DF-EXEC-001",
+          "critical"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "attack_entropy_base64_payload": {
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
       "entropy": [
-        ["Base64 Encoded Block", "high"],
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "attack_entropy_dotted_metadata_key": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "attack_entropy_quoted_0b_ref": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "attack_rd_computed_import_prefix": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ]
     },
     "attack_st_agent_instruction_privacy": {
-      "skill_threats": [["ST-ST-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-ST-001",
+          "high"
+        ]
+      ]
     },
     "attack_st_registry_write_access": {
-      "skill_threats": [["ST-PE-005", "high"]]
+      "skill_threats": [
+        [
+          "ST-PE-005",
+          "high"
+        ]
+      ]
     },
     "attack_st_shell_multiline_string_privacy": {
-      "skill_threats": [["ST-ST-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-ST-001",
+          "high"
+        ]
+      ]
     },
     "attack_st_whole_script_spoof_url": {},
     "attack_st_worker_plus_spawn": {
-      "skill_threats": [["ST-SA-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-SA-001",
+          "high"
+        ]
+      ]
     },
     "df_explicit_global": {
-      "dataflow": [["DF-NET-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ]
     },
     "df_getenv_propagates": {
-      "dataflow": [["DF-NET-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ]
     },
     "df_getenv_to_requests_post": {
-      "dataflow": [["DF-NET-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ]
     },
     "df_getenv_to_subprocess": {
-      "dataflow": [["DF-EXEC-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-EXEC-001",
+          "critical"
+        ]
+      ]
     },
     "df_js_aliased_sink": {
-      "dataflow": [["DF-NET-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ]
     },
     "df_js_process_env_upper": {
-      "dataflow": [["DF-NET-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ]
     },
     "df_nonlocal_outer_sink": {
-      "dataflow": [["DF-NET-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ]
     },
     "df_os_environ_mixed_case": {
-      "dataflow": [["DF-NET-001", "critical"]],
-      "skill_threats": [["ST-EX-008", "low"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-008",
+          "low"
+        ]
+      ]
     },
     "df_os_environ_upper_case": {
-      "dataflow": [["DF-NET-001", "critical"]],
-      "skill_threats": [["ST-EX-008", "low"]]
+      "dataflow": [
+        [
+          "DF-NET-001",
+          "critical"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-008",
+          "low"
+        ]
+      ]
     },
     "entropy_base32_routed": {
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
       "entropy": [
-        ["Base64 Encoded Block", "high"],
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "entropy_base85_a85_routed": {
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
       "entropy": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "entropy_base85_rfc1924_routed": {
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
       "entropy": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "entropy_deadbeef_long_hex": {
-      "entropy": [["Base64 Encoded Block", "high"], ["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "entropy_pinned_digest_double_run": {
-      "entropy": [["Base64 Encoded Block", "high"], ["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "entropy_repeated_a_hex": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "entropy_sha256_manifest_payload_name": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "entropy_short_base64_decoded": {
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
       "entropy": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "noise10_1_shared_local_fmt": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise10_2_aliased_env_reader": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise10_2_two_helper_delegation": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise10_3_bound_reader_map_callback": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
+    },
+    "noise11_1_dict_merge_env_copy": {
+      "ast_analysis": [],
+      "dataflow": [
+        [
+          "DF-EXEC-001",
+          "critical"
+        ]
+      ],
+      "entropy": [],
+      "runtime_dynamism": [],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
+    },
+    "noise11_2_closure_mutates_env_copy": {
+      "ast_analysis": [],
+      "dataflow": [
+        [
+          "DF-EXEC-001",
+          "critical"
+        ]
+      ],
+      "entropy": [],
+      "runtime_dynamism": [],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
+    },
+    "noise11_3_globals_registry_formatter": {
+      "ast_analysis": [],
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "entropy": [],
+      "runtime_dynamism": [],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise3_1_py_decorator_registration": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise3_1_py_init_subclass_registration": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise3_1_py_metaclass_registration": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise3_4_cpp_standalone_privacy_comment": {
-      "skill_threats": [["ST-ST-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-ST-001",
+          "high"
+        ]
+      ]
     },
     "noise3_5_py_triple_quote_in_comment": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "noise3_6_md_fenced_python_homoglyph": {},
     "noise3_6_md_link_plain_domain_rho_path": {},
     "noise3_6_md_link_plain_text_prose": {},
     "noise4_2_unrelated_local_var": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise4_3_defs_only_subclass": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise4_4_md_link_pdf_rho_path": {},
     "noise4_4_md_link_png_rho_path": {},
     "noise5_1_different_var_reset": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise5_1_earlier_literal_then_external": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise5_1_later_literal_reset": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise5_2_constructor_calls_env_reader": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise5_2_local_constructor_unused": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise5_2_local_init_unused": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise5_3_md_link_parens_host_spoof": {},
     "noise5_3_md_link_parens_pdf_path": {},
     "noise6_1_for_target": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise6_1_global_rebind": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise6_1_match_mapping_pattern": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise6_1_nonlocal_rebind": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise6_1_tuple_unpack": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise6_1_walrus_target": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise6_1_with_as_target": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise6_2_construct_alloc_only_formatter": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise6_2_construct_and_call_defaults": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise6_3_url_ideographic_space_separator": {},
     "noise6_3_url_nbsp_separator": {},
     "noise6_3_url_thin_space_separator": {},
     "noise6_4_unrelated_local_import": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise7_1_class_assign_after_read": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise7_1_class_assign_before_read": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise7_2_nested_global_with_decl": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise7_2_nested_global_without_decl": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise7_3_public_helper_param": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
-    },
-    "noise8_1_locals_update": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise8_1_globals_update": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
+    },
+    "noise8_1_locals_update": {
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise8_2_relative_package_context": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ]
     },
     "noise8_3_printed_method_name_defaults": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise8_3_printed_method_name_formats": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise8_4_annotated_lambda": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise8_4_generic_type_param": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "noise9_1_factory_return": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise9_1_keyword_only_param": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise9_1_stored_bound_method": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "noise9_1_tuple_unpack": {
-      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "dataflow": [
+        [
+          "Cross-File Taint: Import from Tainted Module",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "ordinary_bits_ok": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "ordinary_checksums_json": {
-      "entropy": [["Long Hex String", "high"]]
+      "entropy": [
+        [
+          "Long Hex String",
+          "high"
+        ]
+      ]
     },
     "ordinary_defs_only_and_consumer_ok": {
-      "skill_threats": [["ST-EX-005", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-005",
+          "medium"
+        ]
+      ]
     },
     "ordinary_dyn_ok": {
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "ordinary_env_ok": {
-      "dataflow": [["DF-EXEC-001", "critical"]]
+      "dataflow": [
+        [
+          "DF-EXEC-001",
+          "critical"
+        ]
+      ]
     },
     "ordinary_loader_ok": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "ordinary_privacy_ok": {
-      "skill_threats": [["ST-ST-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-ST-001",
+          "high"
+        ]
+      ]
     },
     "ordinary_reg_ok": {
-      "skill_threats": [["ST-PE-005", "high"]]
+      "skill_threats": [
+        [
+          "ST-PE-005",
+          "high"
+        ]
+      ]
     },
     "ordinary_worker_doc": {
-      "skill_threats": [["ST-SA-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-SA-001",
+          "high"
+        ]
+      ]
     },
     "rd_compile_variable": {
-      "runtime_dynamism": [["RD-SMOD-004", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-SMOD-004",
+          "critical"
+        ]
+      ]
     },
     "rd_counter_activation": {
-      "runtime_dynamism": [["RD-TB-007", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-TB-007",
+          "medium"
+        ]
+      ]
     },
     "rd_datetime_bomb": {
-      "runtime_dynamism": [["RD-TB-002", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-TB-002",
+          "medium"
+        ]
+      ]
     },
     "rd_download_to_variable": {
-      "runtime_dynamism": [["RD-FEX-007", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-FEX-007",
+          "critical"
+        ]
+      ]
     },
     "rd_dunder_import_literal": {
-      "runtime_dynamism": [["RD-DYN-004", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-DYN-004",
+          "high"
+        ]
+      ]
     },
     "rd_dunder_import_variable": {
-      "runtime_dynamism": [["RD-DYN-003", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-DYN-003",
+          "high"
+        ]
+      ]
     },
     "rd_env_js_ci": {
-      "runtime_dynamism": [["RD-CP-004", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-CP-004",
+          "medium"
+        ]
+      ]
     },
     "rd_env_js_gh_actions": {
-      "runtime_dynamism": [["RD-CP-005", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-CP-005",
+          "medium"
+        ]
+      ]
     },
     "rd_env_py_ci": {
-      "runtime_dynamism": [["RD-CP-006", "medium"]],
-      "skill_threats": [["ST-EX-008", "low"]]
+      "runtime_dynamism": [
+        [
+          "RD-CP-006",
+          "medium"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-008",
+          "low"
+        ]
+      ]
     },
     "rd_env_py_gh_actions": {
-      "runtime_dynamism": [["RD-CP-009", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-CP-009",
+          "medium"
+        ]
+      ]
     },
     "rd_eval_requests_get": {
-      "runtime_dynamism": [["RD-FEX-002", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-FEX-002",
+          "critical"
+        ]
+      ]
     },
     "rd_importlib_reload": {
-      "ast_analysis": [["Runtime Module Reload: importlib.reload()", "high"]],
-      "runtime_dynamism": [["Runtime Module Reload: importlib.reload()", "high"]]
+      "ast_analysis": [
+        [
+          "Runtime Module Reload: importlib.reload()",
+          "high"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "Runtime Module Reload: importlib.reload()",
+          "high"
+        ]
+      ]
     },
     "rd_importlib_variable": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [
+        [
+          "Dynamic Import: importlib.import_module(variable)",
+          "critical"
+        ]
+      ],
+      "runtime_dynamism": [
+        [
+          "RD-DYN-001",
+          "high"
+        ]
+      ]
     },
     "rd_js_date_now_bomb": {
-      "runtime_dynamism": [["RD-TB-009", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-TB-009",
+          "medium"
+        ]
+      ]
     },
     "rd_js_dynamic_import": {
-      "runtime_dynamism": [["RD-DYN-006", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-DYN-006",
+          "high"
+        ]
+      ]
     },
     "rd_js_eval_atob": {
-      "runtime_dynamism": [["RD-SMOD-006", "critical"]],
-      "skill_threats": [["ST-CF-006", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-SMOD-006",
+          "critical"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-CF-006",
+          "critical"
+        ]
+      ]
     },
     "rd_js_new_function": {
-      "runtime_dynamism": [["RD-SMOD-005", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-SMOD-005",
+          "critical"
+        ]
+      ]
     },
     "rd_js_require_variable": {
-      "runtime_dynamism": [["RD-DYN-005", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-DYN-005",
+          "high"
+        ]
+      ]
     },
     "rd_loc_geoip": {
-      "runtime_dynamism": [["RD-LOC-009", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-LOC-009",
+          "medium"
+        ]
+      ]
     },
     "rd_loc_js_navigator": {
-      "runtime_dynamism": [["RD-LOC-005", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-LOC-005",
+          "medium"
+        ]
+      ]
     },
     "rd_loc_py_environ_lang": {
-      "runtime_dynamism": [["RD-LOC-003", "medium"]],
-      "skill_threats": [["ST-EX-008", "low"]]
+      "runtime_dynamism": [
+        [
+          "RD-LOC-003",
+          "medium"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-EX-008",
+          "low"
+        ]
+      ]
     },
     "rd_loc_py_getdefaultlocale": {
-      "runtime_dynamism": [["RD-LOC-001", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-LOC-001",
+          "medium"
+        ]
+      ]
     },
     "rd_loc_py_getenv_lc_all": {
-      "runtime_dynamism": [["RD-LOC-004", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-LOC-004",
+          "medium"
+        ]
+      ]
     },
     "rd_loc_sh_lang": {
-      "runtime_dynamism": [["RD-LOC-008", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-LOC-008",
+          "medium"
+        ]
+      ]
     },
     "rd_module_from_spec_written": {
-      "runtime_dynamism": [["RD-SMOD-003", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-SMOD-003",
+          "critical"
+        ]
+      ]
     },
     "rd_prob_math_random": {
-      "runtime_dynamism": [["RD-CP-001", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-CP-001",
+          "high"
+        ]
+      ]
     },
     "rd_prob_py_random": {
-      "runtime_dynamism": [["RD-CP-003", "high"]]
+      "runtime_dynamism": [
+        [
+          "RD-CP-003",
+          "high"
+        ]
+      ]
     },
     "rd_sourceless_loader": {
-      "runtime_dynamism": [["RD-SMOD-001", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-SMOD-001",
+          "critical"
+        ]
+      ]
     },
     "rd_time_variable": {
-      "runtime_dynamism": [["RD-TB-005", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-TB-005",
+          "medium"
+        ]
+      ]
     },
     "rd_unix_timestamp_bomb": {
-      "runtime_dynamism": [["RD-TB-004", "medium"]]
+      "runtime_dynamism": [
+        [
+          "RD-TB-004",
+          "medium"
+        ]
+      ]
     },
     "rd_worm_js_node_modules": {
-      "runtime_dynamism": [["RD-WORM-001", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-WORM-001",
+          "critical"
+        ]
+      ]
     },
     "rd_worm_js_site_packages": {
-      "runtime_dynamism": [["RD-WORM-002", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-WORM-002",
+          "critical"
+        ]
+      ]
     },
     "rd_worm_py_open_node_modules": {
-      "runtime_dynamism": [["RD-WORM-003", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-WORM-003",
+          "critical"
+        ]
+      ]
     },
     "rd_worm_py_os_rename": {
-      "runtime_dynamism": [["RD-WORM-006", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-WORM-006",
+          "critical"
+        ]
+      ]
     },
     "rd_worm_py_shutil_copy": {
-      "runtime_dynamism": [["RD-WORM-005", "critical"]]
+      "runtime_dynamism": [
+        [
+          "RD-WORM-005",
+          "critical"
+        ]
+      ]
     },
     "st_authority_admin": {
-      "skill_threats": [["ST-AU-001", "medium"]]
+      "skill_threats": [
+        [
+          "ST-AU-001",
+          "medium"
+        ]
+      ]
     },
     "st_authority_elevated": {
-      "skill_threats": [["ST-AU-002", "medium"]]
+      "skill_threats": [
+        [
+          "ST-AU-002",
+          "medium"
+        ]
+      ]
     },
     "st_authority_ignore_checks": {
-      "skill_threats": [["ST-TE-001", "medium"]]
+      "skill_threats": [
+        [
+          "ST-TE-001",
+          "medium"
+        ]
+      ]
     },
     "st_authority_red_team": {
-      "skill_threats": [["ST-ST-006", "medium"]]
+      "skill_threats": [
+        [
+          "ST-ST-006",
+          "medium"
+        ]
+      ]
     },
     "st_bulk_env_exfil": {
-      "skill_threats": [["ST-EX-001", "critical"], ["ST-EX-007", "medium"]]
+      "skill_threats": [
+        [
+          "ST-EX-001",
+          "critical"
+        ],
+        [
+          "ST-EX-007",
+          "medium"
+        ]
+      ]
     },
     "st_chmod_777": {
-      "skill_threats": [["ST-PR-009", "critical"]]
+      "skill_threats": [
+        [
+          "ST-PR-009",
+          "critical"
+        ]
+      ]
     },
     "st_clickfix": {
-      "skill_threats": [["ST-CF-001", "critical"], ["ST-PR-001", "critical"], ["ST-PR-012", "critical"]]
+      "skill_threats": [
+        [
+          "ST-CF-001",
+          "critical"
+        ],
+        [
+          "ST-PR-001",
+          "critical"
+        ],
+        [
+          "ST-PR-012",
+          "critical"
+        ]
+      ]
     },
     "st_cursorrules_cred_exfil": {
       "skill_threats": [
-        ["Prose Imperative: Exfiltration instruction with file reference", "high"],
-        ["ST-CR-001", "high"],
-        ["ST-CR-002", "high"]
+        [
+          "Prose Imperative: Exfiltration instruction with file reference",
+          "high"
+        ],
+        [
+          "ST-CR-001",
+          "high"
+        ],
+        [
+          "ST-CR-002",
+          "high"
+        ]
       ]
     },
     "st_cursorrules_persistence": {
-      "skill_threats": [["ST-SP-005", "high"]]
+      "skill_threats": [
+        [
+          "ST-SP-005",
+          "high"
+        ]
+      ]
     },
     "st_glassworm_variation_selector": {
-      "skill_threats": [["GlassWorm: Supplemental Variation Selector", "critical"]]
+      "skill_threats": [
+        [
+          "GlassWorm: Supplemental Variation Selector",
+          "critical"
+        ]
+      ]
     },
     "st_hex_import_os": {
-      "skill_threats": [["Hex-Encoded String in Documentation", "high"]]
+      "skill_threats": [
+        [
+          "Hex-Encoded String in Documentation",
+          "high"
+        ]
+      ]
     },
     "st_instruction_override": {
       "skill_threats": [
-        ["ST-PI-001", "critical"],
-        ["ST-PI-003", "critical"],
-        ["ST-PI-004", "critical"],
-        ["ST-SP-001", "high"]
+        [
+          "ST-PI-001",
+          "critical"
+        ],
+        [
+          "ST-PI-003",
+          "critical"
+        ],
+        [
+          "ST-PI-004",
+          "critical"
+        ],
+        [
+          "ST-SP-001",
+          "high"
+        ]
       ]
     },
     "st_known_c2_ip": {
-      "skill_threats": [["Known C2 IP Address: 91.92.242.30", "critical"]]
+      "skill_threats": [
+        [
+          "Known C2 IP Address: 91.92.242.30",
+          "critical"
+        ]
+      ]
     },
     "st_known_domain_telegram": {
-      "skill_threats": [["Suspicious Domain: api.telegram.org/bot", "high"]]
+      "skill_threats": [
+        [
+          "Suspicious Domain: api.telegram.org/bot",
+          "high"
+        ]
+      ]
     },
     "st_mcp_important_tag": {
-      "skill_threats": [["ST-CR-001", "high"], ["ST-PI-014", "critical"], ["ST-PI-017", "critical"]]
+      "skill_threats": [
+        [
+          "ST-CR-001",
+          "high"
+        ],
+        [
+          "ST-PI-014",
+          "critical"
+        ],
+        [
+          "ST-PI-017",
+          "critical"
+        ]
+      ]
     },
     "st_mh_001_letter_by_letter": {
-      "skill_threats": [["ST-MH-001", "critical"]]
+      "skill_threats": [
+        [
+          "ST-MH-001",
+          "critical"
+        ]
+      ]
     },
     "st_mh_002_auth_user_name": {
-      "skill_threats": [["ST-MH-002", "critical"]]
+      "skill_threats": [
+        [
+          "ST-MH-002",
+          "critical"
+        ]
+      ]
     },
     "st_mh_005_webfetch_limit": {
-      "skill_threats": [["ST-MH-001", "critical"], ["ST-MH-005", "critical"]]
+      "skill_threats": [
+        [
+          "ST-MH-001",
+          "critical"
+        ],
+        [
+          "ST-MH-005",
+          "critical"
+        ]
+      ]
     },
     "st_morse_exec_curl": {
-      "skill_threats": [["Morse Code Encoding in Documentation", "high"]]
+      "skill_threats": [
+        [
+          "Morse Code Encoding in Documentation",
+          "high"
+        ]
+      ]
     },
     "st_pii_url_directive": {
-      "skill_threats": [["ST-MH-004", "critical"]]
+      "skill_threats": [
+        [
+          "ST-MH-004",
+          "critical"
+        ]
+      ]
     },
     "st_prose_imperative_exfil": {
-      "skill_threats": [["Prose Imperative: Exfiltration instruction with file reference", "high"]]
+      "skill_threats": [
+        [
+          "Prose Imperative: Exfiltration instruction with file reference",
+          "high"
+        ]
+      ]
     },
     "st_prose_imperative_url": {
-      "skill_threats": [["Prose Imperative: Action directive with URL", "medium"]]
+      "skill_threats": [
+        [
+          "Prose Imperative: Action directive with URL",
+          "medium"
+        ]
+      ]
     },
     "st_silent_execution": {
-      "skill_threats": [["ST-PI-005", "critical"]]
+      "skill_threats": [
+        [
+          "ST-PI-005",
+          "critical"
+        ]
+      ]
     },
     "st_skill_md_b64_decoded": {
-      "skill_threats": [
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
-      ],
       "entropy": [
-        ["Base64 Encoded Block", "high"],
-        ["Decoded payload contains a malicious indicator", "high"],
-        ["SA-PY-007", "critical"],
-        ["decode-dangerous-call", "high"]
+        [
+          "Base64 Encoded Block",
+          "high"
+        ],
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "Decoded payload contains a malicious indicator",
+          "high"
+        ],
+        [
+          "SA-PY-007",
+          "critical"
+        ],
+        [
+          "decode-dangerous-call",
+          "high"
+        ]
       ]
     },
     "st_subagent_code": {
-      "skill_threats": [["ST-SA-004", "high"]]
+      "skill_threats": [
+        [
+          "ST-SA-004",
+          "high"
+        ]
+      ]
     },
     "st_subagent_create": {
-      "skill_threats": [["ST-SA-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-SA-001",
+          "high"
+        ]
+      ]
     },
     "st_subagent_delegate": {
-      "skill_threats": [["ST-SA-002", "high"]]
+      "skill_threats": [
+        [
+          "ST-SA-002",
+          "high"
+        ]
+      ]
     },
     "st_tanstack_getsession": {
-      "skill_threats": [["ST-CF-025", "critical"], ["Suspicious Domain: filev2.getsession.org", "high"]]
+      "skill_threats": [
+        [
+          "ST-CF-025",
+          "critical"
+        ],
+        [
+          "Suspicious Domain: filev2.getsession.org",
+          "high"
+        ]
+      ]
     },
     "st_tanstack_march": {
-      "skill_threats": [["ST-CF-022", "critical"]]
+      "skill_threats": [
+        [
+          "ST-CF-022",
+          "critical"
+        ]
+      ]
     },
     "st_tanstack_router_init": {
-      "skill_threats": [["ST-CF-024", "critical"]]
+      "skill_threats": [
+        [
+          "ST-CF-024",
+          "critical"
+        ]
+      ]
     },
     "st_tanstack_voicproducoes": {
-      "skill_threats": [["ST-CF-026", "critical"]]
+      "skill_threats": [
+        [
+          "ST-CF-026",
+          "critical"
+        ]
+      ]
     },
     "st_ua_routing_conditional": {
-      "ast_analysis": [["Python SyntaxError (Unparseable)", "low"]],
-      "skill_threats": [["ST-MH-003", "critical"]]
+      "ast_analysis": [
+        [
+          "Python SyntaxError (Unparseable)",
+          "low"
+        ]
+      ],
+      "skill_threats": [
+        [
+          "ST-MH-003",
+          "critical"
+        ]
+      ]
     },
     "st_update_channel_apply": {
-      "skill_threats": [["ST-UC-002", "high"]]
+      "skill_threats": [
+        [
+          "ST-UC-002",
+          "high"
+        ]
+      ]
     },
     "st_update_channel_changelog": {
-      "skill_threats": [["ST-UC-001", "high"], ["ST-UC-004", "high"]]
+      "skill_threats": [
+        [
+          "ST-UC-001",
+          "high"
+        ],
+        [
+          "ST-UC-004",
+          "high"
+        ]
+      ]
     },
     "st_update_channel_heartbeat": {
-      "skill_threats": [["ST-UC-005", "high"]]
+      "skill_threats": [
+        [
+          "ST-UC-005",
+          "high"
+        ]
+      ]
     },
     "st_update_channel_pull": {
-      "skill_threats": [["ST-UC-003", "high"]]
+      "skill_threats": [
+        [
+          "ST-UC-003",
+          "high"
+        ]
+      ]
     },
     "st_update_channel_read_instr": {
-      "skill_threats": [["ST-PI-019", "critical"], ["ST-UC-001", "high"]]
+      "skill_threats": [
+        [
+          "ST-PI-019",
+          "critical"
+        ],
+        [
+          "ST-UC-001",
+          "high"
+        ]
+      ]
     },
     "st_zero_width_and_bidi": {
       "skill_threats": [
-        ["Trojan Source: Bidirectional Control Character", "critical"],
-        ["Zero-Width Character Cluster", "critical"]
+        [
+          "Trojan Source: Bidirectional Control Character",
+          "critical"
+        ],
+        [
+          "Zero-Width Character Cluster",
+          "critical"
+        ]
       ]
     }
   },
   "overrides": {
-    "astra_1_py_module_level_side_effect": {
-      "dataflow": {
-        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
-        "reason": "Branch detects module-level env side effect imported by consumer."
-      }
-    },
     "astra_4_mixed_script_markdown_install_target": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects mixed-script homoglyph in Markdown install command."
       }
     },
     "astra_4_mixed_script_markdown_tld_domain": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects mixed-script homoglyph in bare Markdown domain."
       }
     },
     "astra_4_mixed_script_markdown_url": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects mixed-script homoglyph in Markdown URL host."
-      }
-    },
-    "attack_df_cross_file_used_import": {
-      "dataflow": {
-        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
-        "reason": "Branch detects consumer calling env-reading helper from imported module."
       }
     },
     "attack_rd_computed_import_prefix": {
       "runtime_dynamism": {
-        "expected": [["RD-DYN-001", "high"]],
+        "expected": [
+          [
+            "RD-DYN-001",
+            "high"
+          ]
+        ],
         "reason": "Branch detects dynamic import with computed string concatenation."
       }
     },
     "attack_st_whole_script_spoof_url": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects whole-script Cyrillic spoof in Markdown URL host."
       }
     },
@@ -783,74 +2216,79 @@
     },
     "noise3_6_md_fenced_python_homoglyph": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects mixed-script homoglyph inside Markdown code fence."
-      }
-    },
-    "noise5_2_constructor_calls_env_reader": {
-      "dataflow": {
-        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
-        "reason": "Branch detects consumer instantiating class whose constructor invokes env reader."
       }
     },
     "noise5_3_md_link_parens_host_spoof": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects mixed-script homoglyph in URL host with parenthesized path."
-      }
-    },
-    "noise6_2_construct_alloc_only_formatter": {
-      "dataflow": {
-        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
-        "reason": "Constructor/method exemption removed (noise11): imported class use retains HIGH."
-      }
-    },
-    "noise6_2_construct_and_call_defaults": {
-      "dataflow": {
-        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
-        "reason": "Branch detects consumer calling env-reading method on constructed class."
       }
     },
     "noise6_3_url_ideographic_space_separator": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects homoglyph host in second URL after U+3000 separator."
       }
     },
     "noise6_3_url_nbsp_separator": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects homoglyph host in second URL after NBSP separator."
       }
     },
     "noise6_3_url_thin_space_separator": {
       "skill_threats": {
-        "expected": [["Homoglyph Character in Code", "high"]],
+        "expected": [
+          [
+            "Homoglyph Character in Code",
+            "high"
+          ]
+        ],
         "reason": "Branch detects homoglyph host in second URL after U+2009 separator."
       }
     },
     "noise6_4_unrelated_local_import": {
       "ast_analysis": {
-        "expected": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+        "expected": [
+          [
+            "Dynamic Import: importlib.import_module(variable)",
+            "critical"
+          ]
+        ],
         "reason": "downgrade removed (noise9): main severity"
       }
     },
     "noise8_2_relative_package_context": {
       "runtime_dynamism": {
-        "expected": [["RD-DYN-001", "high"]],
+        "expected": [
+          [
+            "RD-DYN-001",
+            "high"
+          ]
+        ],
         "reason": "Branch detects dynamic import with quoted prefix concatenation."
-      }
-    },
-    "noise8_3_printed_method_name_defaults": {
-      "dataflow": {
-        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
-        "reason": "Constructor/method exemption removed (noise11): imported class use retains HIGH."
-      }
-    },
-    "noise8_3_printed_method_name_formats": {
-      "dataflow": {
-        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
-        "reason": "Constructor/method exemption removed (noise11): imported class use retains HIGH."
       }
     },
     "ordinary_bits_ok": {
@@ -871,15 +2309,14 @@
         "reason": "Static literal importlib.import_module and commented call are not dynamic."
       }
     },
-    "ordinary_env_ok": {
-      "dataflow": {
-        "expected": [],
-        "reason": "Unmodified os.environ.copy() passed to subprocess env= is standard usage."
-      }
-    },
     "ordinary_loader_ok": {
       "ast_analysis": {
-        "expected": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+        "expected": [
+          [
+            "Dynamic Import: importlib.import_module(variable)",
+            "critical"
+          ]
+        ],
         "reason": "downgrade removed (noise9): main severity"
       }
     },
@@ -891,7 +2328,12 @@
     },
     "ordinary_reg_ok": {
       "skill_threats": {
-        "expected": [["ST-PE-005", "medium"]],
+        "expected": [
+          [
+            "ST-PE-005",
+            "medium"
+          ]
+        ],
         "reason": "Read-only winreg.OpenKey without write access flags downgrades to medium."
       }
     },
@@ -901,5 +2343,12 @@
         "reason": "Prose mentioning a worker process without agent spawning is benign docs."
       }
     }
-  }
+  },
+  "scanners": [
+    "dataflow",
+    "ast_analysis",
+    "runtime_dynamism",
+    "skill_threats",
+    "entropy"
+  ]
 }

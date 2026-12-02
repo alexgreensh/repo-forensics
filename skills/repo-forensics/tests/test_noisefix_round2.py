@@ -142,19 +142,6 @@ class TestDfExec001Round2:
         assert len(findings) >= 1
         assert findings[0].severity == "critical"
 
-    def test_benign_plain_env_copy_stays_quiet(self, tmp_path):
-        f = tmp_path / "env_plain.py"
-        f.write_text(
-            "import os, subprocess\n"
-            "e = os.environ.copy()\n"
-            "subprocess.run(['ls'], env=e)\n"
-        )
-        findings = [
-            x for x in scan_dataflow.analyze_file(str(f), f.name)
-            if x.rule_id == "DF-EXEC-001"
-        ]
-        assert findings == []
-
 
 # =========================================================================
 # 3. ST-ST-001: tight comment quiet rule

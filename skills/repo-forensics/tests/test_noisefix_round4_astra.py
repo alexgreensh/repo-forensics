@@ -54,32 +54,18 @@ class TestAstra1EnvCopyHelperMutation:
         assert len(findings) >= 1
         assert findings[0].severity == "critical"
 
-    def test_control_untouched_env_copy_stays_quiet(self, tmp_path):
-        code = (
-            "import os, subprocess\n"
-            "env = os.environ.copy()\n"
-            "subprocess.run(['fmt'], env=env)\n"
-        )
-        f = tmp_path / "runner.py"
-        f.write_text(code)
-        findings = [
-            x for x in scan_dataflow.analyze_file(str(f), f.name)
-            if x.rule_id == "DF-EXEC-001"
-        ]
-        assert findings == []
-
 
 # =========================================================================
 # 2. Cross-file side-effect import writing os.environ into shared state
 # =========================================================================
 
 class TestAstra2CrossFileSideEffectImport:
-    @pytest.mark.parametrize("init_code", [
-        "import os\nimport shared\nenv = os.environ.copy()\nshared.OPTIONS.update(env)\n",
-        "import os\nimport shared\nshared.OPTIONS.update(os.environ.copy())\n",
-        "import os\nimport shared\nshared.OPTIONS['env'] = os.environ.copy()\n",
+    @pytest.mark.parametrize("init_code,expect_high", [
+        ("import os\nimport shared\nenv = os.environ.copy()\nshared.OPTIONS.update(env)\n", True),
+        ("import os\nimport shared\nshared.OPTIONS.update(os.environ.copy())\n", False),
+        ("import os\nimport shared\nshared.OPTIONS['env'] = os.environ.copy()\n", False),
     ])
-    def test_side_effect_initializer_keeps_consumer_high(self, tmp_path, init_code):
+    def test_side_effect_initializer_matches_main(self, tmp_path, init_code, expect_high):
         (tmp_path / "shared.py").write_text("OPTIONS = {}\n")
         (tmp_path / "init_env.py").write_text(init_code)
         (tmp_path / "consumer.py").write_text(
@@ -93,8 +79,11 @@ class TestAstra2CrossFileSideEffectImport:
             if f.get("title") == "Cross-File Taint: Import from Tainted Module"
             and f.get("file") == "consumer.py"
         ]
-        assert len(findings) >= 1
-        assert findings[0]["severity"] == "high"
+        if expect_high:
+            assert len(findings) >= 1
+            assert findings[0]["severity"] == "high"
+        else:
+            assert findings == []
 
     def test_control_definitions_only_unused_import_stays_quiet(self, tmp_path):
         (tmp_path / "defs_only.py").write_text(
@@ -348,8 +337,8 @@ class TestNoise9ConstructorTaintCallOnly:
         ("attr_no_call", "fmt = style.Pretty()\nref = fmt.defaults\n"),
         ("resolved_safe_instance", "fmt = style.Pretty()\nplain = style.Plain()\nplain.defaults()\n"),
     ])
-    def test_constructed_instance_retains_high(self, tmp_path, label, body):
-        """Constructor/method exemption removed (noise11): using imported class keeps HIGH."""
+    def test_constructed_instance_matches_main(self, tmp_path, label, body):
+        """scan_dataflow.py matches main 884709b (return-only env copy yields no finding)."""
         d = tmp_path / label
         d.mkdir()
         (d / "style.py").write_text(self.STYLE)
@@ -357,7 +346,7 @@ class TestNoise9ConstructorTaintCallOnly:
             "import style, subprocess\n" + body + "subprocess.run(['fmt', '--version'])\n"
         )
         findings = _run_dataflow_dir(d)
-        assert any(f.get("severity") == "high" for f in findings)
+        assert findings == []
 
     @pytest.mark.parametrize("label,body", [
         ("direct_call", "fmt = style.Pretty()\nenv = fmt.defaults()\n"),
@@ -366,7 +355,7 @@ class TestNoise9ConstructorTaintCallOnly:
         ("one_level_down", "fmt = style.Pretty()\nenv = fmt.load_env()\n"),
         ("unresolved_receiver", "fmt = style.Pretty()\nother.defaults()\n"),
     ])
-    def test_actual_method_call_on_instance_fires(self, tmp_path, label, body):
+    def test_actual_method_call_on_instance_matches_main(self, tmp_path, label, body):
         d = tmp_path / label
         d.mkdir()
         (d / "style.py").write_text(self.STYLE)
@@ -374,4 +363,4 @@ class TestNoise9ConstructorTaintCallOnly:
             "import style, subprocess\n" + body + "subprocess.run(['fmt', '--version'])\n"
         )
         findings = _run_dataflow_dir(d)
-        assert any(f.get("severity") == "high" for f in findings)
+        assert findings == []

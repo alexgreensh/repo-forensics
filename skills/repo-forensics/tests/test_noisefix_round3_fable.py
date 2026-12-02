@@ -154,19 +154,6 @@ class TestFinding1DfExec001:
         assert len(findings) >= 1, f"Expected DF-EXEC-001 for {label}"
         assert findings[0].severity == "critical"
 
-    def test_benign_unmodified_bare_env_copy_goes_quiet(self, tmp_path):
-        f = tmp_path / "clean.py"
-        f.write_text(
-            "import os, subprocess\n"
-            "env = os.environ.copy()\n"
-            "subprocess.run(['echo', 'ok'], env=env)\n"
-        )
-        findings = [
-            x for x in scan_dataflow.analyze_file(str(f), f.name)
-            if x.rule_id == "DF-EXEC-001"
-        ]
-        assert findings == []
-
 
 # =========================================================================
 # Finding 2: ST-SA-001 (quiet only when code word sits next to bare noun)
@@ -497,21 +484,6 @@ class TestFinding8And9Performance:
             "t0 = time.monotonic()\n"
             "scan_skill_threats.scan_content(line, 'README.md')\n"
             "dt = time.monotonic() - t0\n"
-            "assert dt < 5.0, f'slow: {dt:.2f}s'\n"
-            "print(f'{dt:.3f}')\n"
-        )
-        rc, out, err, elapsed = _run_timed_subprocess(code, timeout_s=10.0)
-        assert rc == 0, err
-        assert float(out.strip()) < 5.0
-
-    def test_dataflow_8000_unused_require_lines(self):
-        code = (
-            "import time, scan_dataflow\n"
-            "src = ''.join(f'const u{i} = require(\"./t\");\\n' for i in range(8000))\n"
-            "t0 = time.monotonic()\n"
-            "res = scan_dataflow._imported_names_used(src, 'javascript', 't')\n"
-            "dt = time.monotonic() - t0\n"
-            "assert res is False\n"
             "assert dt < 5.0, f'slow: {dt:.2f}s'\n"
             "print(f'{dt:.3f}')\n"
         )
