@@ -71,6 +71,39 @@ def _installed_root():
     return None
 
 
+_SCOPE_ID = re.compile(r"\A(?:user|project)-[0-9a-f]{16}\Z")
+
+
+def _installed_manifest(plugin_root):
+    """The manifest this gate's own scope wrote (O7), else the legacy shared one.
+
+    The installer bakes REPO_FORENSICS_SCOPE=<scope id> into each command and
+    writes install-manifest.<scope id>.json. A gate installed before scopes
+    existed (no argument), or whose scope file is absent, falls back to the
+    legacy install-manifest.json; a missing manifest is still a deny.
+    """
+    legacy = os.path.join(plugin_root, "install-manifest.json")
+    for arg in sys.argv[1:]:
+        if arg.startswith("REPO_FORENSICS_SCOPE="):
+            scope_id = arg.split("=", 1)[1]
+            if _SCOPE_ID.match(scope_id):
+                own = os.path.join(plugin_root, "install-manifest.%s.json" % scope_id)
+                if os.path.lexists(own):
+                    return own
+    return legacy
+
+
+def _manifest_valid(path):
+    """True when *path* is a JSON object whose "files" is a list of strings."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    files = data.get("files") if isinstance(data, dict) else None
+    return isinstance(files, list) and all(isinstance(f, str) for f in files)
+
+
 def _plugin_root():
     """Installed root argument first: an inherited env root never overrides it.
 
@@ -432,6 +465,9 @@ def _run_gate(script_path, stdin_bytes, plugin_root=None):
     child_env = _safe_exec.sanitize_child_env(relative_home_dir=tmp_home)
     if plugin_root:
         child_env["CLAUDE_PLUGIN_ROOT"] = plugin_root  # the scanner uses the root we checked
+        # ...and the manifest we checked, so its tamper oracle reads this scope's claims.
+        child_env["REPO_FORENSICS_INSTALL_MANIFEST"] = os.path.basename(
+            _installed_manifest(plugin_root))
     try:
         proc = subprocess.run(
             interp + ["-I", script_path, "--adapter", "cursor"],
@@ -458,7 +494,7 @@ def main():
     plugin_root = _plugin_root()
     skill_dir = os.path.join(plugin_root, "skills", "repo-forensics")
     script = os.path.join(skill_dir, "scripts", "pre_scan.py")
-    manifest = os.path.join(plugin_root, "install-manifest.json")
+    manifest = _installed_manifest(plugin_root)
     checksums = os.path.join(skill_dir, "checksums.json")
 
     _bootstrap_refresh(plugin_root)
@@ -466,6 +502,8 @@ def main():
     # --- installed gate: its own root must hold both scanner and manifest -----
     if _installed_root() is not None:
         absent = [p for p in (script, manifest) if not os.path.isfile(p)]
+        if not absent and not _manifest_valid(manifest):
+            absent = [manifest + " (unreadable or not a valid install manifest)"]
         if absent:
             _warn("[repo-forensics] The installed gate cannot find %s." % absent[0])
             _emit_verdict("deny",

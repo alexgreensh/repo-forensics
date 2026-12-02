@@ -42,8 +42,6 @@ _MAIN_LAUNCHING = 0
 # main thread) never sees a held lock as free and never re-acquires it (S1').
 _MAIN_LOCK_DEPTH = 0
 _MAIN_SIG_DEPTH = 0
-# How long a signaller waits for a busy Popen waitpid lock before deferring.
-_PIN_WAIT = 0.25
 _PROC_ROOT = "/proc"
 
 _TERM_SIGNAL_NAMES = ("SIGTERM", "SIGINT", "SIGHUP")
@@ -231,32 +229,65 @@ def _install_owned_waitpid_lock(proc):
         pass
 
 
+class _Pin(object):
+    """How a child is pinned for one signal (O3''). busy: another thread holds its
+    waitpid lock, so the pin must be re-proved by waitid right before signalling."""
+
+    __slots__ = ("busy",)
+
+    def __init__(self, busy=False):
+        self.busy = busy
+
+
 def _pin_child(waitpid_lock):
-    """Return (pinned, held). Pinned means no reap can land until we let go (O3')."""
+    """Return (pin or None, held). None only when the lock cannot be used at all."""
     if waitpid_lock is None:
-        return True, False  # not a Popen: no Popen reaper to race with
-    deadline = time.monotonic() + _PIN_WAIT
-    while True:
-        try:
-            if waitpid_lock.acquire(False):
-                return True, True
-        except (AttributeError, TypeError, RuntimeError):
-            return False, False
-        if getattr(waitpid_lock, "owner", None) == threading.get_ident():
-            return True, False  # this thread holds it and is suspended in waitpid
-        if time.monotonic() >= deadline:
-            return False, False  # busy elsewhere: defer, never signal on identity alone
-        time.sleep(0.005)
+        return _Pin(), False  # not a Popen: no Popen reaper to race with
+    try:
+        if waitpid_lock.acquire(False):
+            return _Pin(), True
+    except (AttributeError, TypeError, RuntimeError):
+        return None, False
+    if getattr(waitpid_lock, "owner", None) == threading.get_ident():
+        return _Pin(), False  # this thread holds it and is suspended in waitpid
+    # Held by another thread: that thread is in (or entering) waitpid, so the child
+    # is unreaped and its PID/PGID cannot be reused. Signalling is safe and required.
+    return _Pin(busy=os.name == "posix"), False
+
+
+def _child_unreaped(proc):
+    """True when *proc* is still our unreaped child (exited or not). ECHILD: reaped."""
+    if getattr(proc, "returncode", None) is not None:
+        return False
+    if not _has_waitid_nowait() or not isinstance(getattr(proc, "pid", None), int):
+        return True  # no waitid: the lock holder's waitpid is the only reaper
+    try:
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except OSError:
+        return False  # ECHILD: already reaped, the PID may be someone else's
+    return True
+
+
+def _pin_signal(pin, proc, fn, *args):
+    """Send fn(*args) under *pin*. A busy pin re-proves "unreaped" immediately before."""
+    if pin.busy and not _child_unreaped(proc):
+        return False
+    try:
+        fn(*args)
+    except OSError:
+        return False
+    return True
 
 
 @contextlib.contextmanager
 def _signal_guard(proc):
-    """Single owner for signalling and reaping *proc*. Yields True when pinned.
+    """Single owner for signalling and reaping *proc*. Yields a _Pin, or None.
 
     Popen's wait/poll take proc._waitpid_lock before waitpid(), so holding it
-    while we verify ownership and signal keeps the PID pinned. If it stays busy
-    in another thread, the guard yields False and the caller must not signal.
-    A Windows handle pins the PID by itself.
+    while we verify ownership and signal keeps the PID pinned. If another thread
+    holds it, that thread is the only reaper and is blocked in waitpid: the pin is
+    busy and every signal goes through _pin_signal, which checks waitid(WNOWAIT)
+    first. A Windows handle pins the PID by itself.
     """
     global _MAIN_SIG_DEPTH
     main = _on_main()
@@ -265,9 +296,9 @@ def _signal_guard(proc):
     try:
         waitpid_lock = getattr(proc, "_waitpid_lock", None)
         with _SIGNAL_LOCK:
-            pinned, held = _pin_child(waitpid_lock)
+            pin, held = _pin_child(waitpid_lock)
             try:
-                yield pinned or os.name != "posix"
+                yield pin if (pin is not None or os.name == "posix") else _Pin()
             finally:
                 if held:
                     waitpid_lock.release()
@@ -584,40 +615,30 @@ def _teardown_entries(entries, grace, reap_budget):
         pgid, proc, identity = _normalize_entry(raw_item)
         if proc is None:
             continue
-        with _signal_guard(proc) as pinned:
-            if not pinned or not _verify_pid_ownership(proc, identity):
+        with _signal_guard(proc) as pin:
+            if not pin or not _verify_pid_ownership(proc, identity):
                 continue
             if _is_own_group(pgid, proc, my_pgrp, killpg):
                 own_groups.append((pgid, proc, identity))
-                if sigterm is not None:
-                    try:
-                        killpg(pgid, sigterm)
-                        signalled.add(id(proc))
-                    except OSError:
-                        pass
+                if sigterm is not None and _pin_signal(pin, proc, killpg, pgid, sigterm):
+                    signalled.add(id(proc))
             else:
                 direct_procs.append((proc, identity))
-                try:
-                    proc.terminate()
+                if _pin_signal(pin, proc, proc.terminate):
                     signalled.add(id(proc))
-                except OSError:
-                    pass
 
     grace_deadline = time.monotonic() + max(0.0, grace)
     for pgid, proc, identity in own_groups:
         _wait_without_reap(proc, max(0.0, grace_deadline - time.monotonic()))
-        with _signal_guard(proc) as pinned:
+        with _signal_guard(proc) as pin:
             if (
-                pinned
+                pin
                 and sigkill is not None
                 and _is_own_group(pgid, proc, my_pgrp, killpg)
                 and _verify_pid_ownership(proc, identity)
+                and _pin_signal(pin, proc, killpg, pgid, sigkill)
             ):
-                try:
-                    killpg(pgid, sigkill)
-                    signalled.add(id(proc))
-                except OSError:
-                    pass
+                signalled.add(id(proc))
 
     unexited_direct = []
     for proc, identity in direct_procs:
@@ -629,14 +650,9 @@ def _teardown_entries(entries, grace, reap_budget):
             if getattr(proc, "returncode", None) is None:
                 unexited_direct.append((proc, identity))
     for proc, identity in unexited_direct:
-        with _signal_guard(proc) as pinned:
-            if not pinned or not _verify_pid_ownership(proc, identity):
-                continue
-            try:
-                proc.kill()
+        with _signal_guard(proc) as pin:
+            if pin and _verify_pid_ownership(proc, identity) and _pin_signal(pin, proc, proc.kill):
                 signalled.add(id(proc))
-            except OSError:
-                pass
 
     reap_deadline = time.monotonic() + max(0.0, reap_budget)
     for _, proc, _ in own_groups:
@@ -658,12 +674,9 @@ def kill_process_group(pgid, proc, grace=1.0):
     if _is_own_group(pgid, proc, my_pgrp, killpg):
         _teardown_entries([(pgid, proc, identity)], grace=grace, reap_budget=1.0)
         return
-    with _signal_guard(proc) as pinned:
-        if pinned and _verify_pid_ownership(proc, identity):
-            try:
-                proc.kill()
-            except OSError:
-                pass
+    with _signal_guard(proc) as pin:
+        if pin and _verify_pid_ownership(proc, identity):
+            _pin_signal(pin, proc, proc.kill)
     _reap_with_deadline(proc, time.monotonic() + 2.0)
 
 

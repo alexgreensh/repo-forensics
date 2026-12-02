@@ -38,6 +38,7 @@ Created by Alex Greenshpun.
 
 import json
 import os
+import re
 import sys
 
 # --- Adapters ---------------------------------------------------------------
@@ -411,6 +412,15 @@ def plugin_root(env=None):
     return root.strip() if isinstance(root, str) and root.strip() else None
 
 
+def _manifest_name(root):
+    """The scope manifest the Cursor gate selected, if it names one that exists."""
+    name = os.environ.get("REPO_FORENSICS_INSTALL_MANIFEST", "")
+    if re.match(r"\Ainstall-manifest\.(?:user|project)-[0-9a-f]{16}\.json\Z", name) \
+            and os.path.lexists(os.path.join(root, name)):
+        return name
+    return INSTALL_MANIFEST_NAME
+
+
 def check_install_integrity(root, required_rel=PRE_SCAN_REL):
     """Classify the runtime state of an installed plugin root (PRD v3 R8).
 
@@ -430,7 +440,7 @@ def check_install_integrity(root, required_rel=PRE_SCAN_REL):
     if not root:
         return INTEGRITY_OK, ""
 
-    manifest_path = os.path.join(root, INSTALL_MANIFEST_NAME)
+    manifest_path = os.path.join(root, _manifest_name(root))
     manifest = None
     if os.path.exists(manifest_path):
         try:

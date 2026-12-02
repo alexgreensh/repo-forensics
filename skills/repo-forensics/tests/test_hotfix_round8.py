@@ -8,6 +8,7 @@ demand: an unexecutable ps, an unreadable /proc entry, a lock held by a worker.
 import errno
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -106,11 +107,12 @@ def test_r7_1_legacy_manifest_without_scopes_survives_project_uninstall(tmp_path
     project = tmp_path / "project"
     project.mkdir()
     _install(tmp_path, root, "user", project)
+    # Downgrade the user scope to a pre-scope install: legacy command, shared manifest.
+    user_cfg = tmp_path / "cursor-home" / "hooks.json"
+    user_cfg.write_text(re.sub(r" REPO_FORENSICS_SCOPE=\S+", "", user_cfg.read_text()))
+    own, = root.glob("install-manifest.user-*.json")
+    own.rename(root / "install-manifest.json")
     _install(tmp_path, root, "project", project)
-    manifest = root / "install-manifest.json"
-    legacy = json.loads(manifest.read_text(encoding="utf-8"))
-    legacy.pop("scopes", None)  # written by a release that did not record owners
-    manifest.write_text(json.dumps(legacy), encoding="utf-8")
     _install(tmp_path, root, "project", project, "--uninstall")
     res = _run_gate(tmp_path, _user_gate(tmp_path))
     assert (_verdict(res), res.returncode) == ("allow", 0), (res.stdout, res.stderr)
@@ -126,7 +128,8 @@ def test_r7_1_owner_release_never_drops_a_tampered_file_from_the_claims(tmp_path
     claimed = root / "skills" / "repo-forensics" / "scripts" / "pre_scan.py"
     claimed.unlink()  # tamper after install
     _install(tmp_path, root, "project", project, "--uninstall")
-    data = json.loads((root / "install-manifest.json").read_text(encoding="utf-8"))
+    own, = root.glob("install-manifest.user-*.json")
+    data = json.loads(own.read_text(encoding="utf-8"))
     assert "skills/repo-forensics/scripts/pre_scan.py" in data["files"], data
     res = _run_gate(tmp_path, _user_gate(tmp_path))
     assert (_verdict(res), res.returncode) == ("deny", 2), "tamper laundered by an uninstall"
@@ -338,7 +341,9 @@ def _record_signals(monkeypatch, target_pids):
 
 @POSIX_ONLY
 @pytest.mark.parametrize("registered", [True, False], ids=["tracked", "unregistered"])
-def test_r7_4_busy_wait_lock_defers_signal_instead_of_identity_only(monkeypatch, registered):
+def test_r7_4_busy_wait_lock_still_signals_unreaped_child(monkeypatch, registered):
+    # Round 10 (O3''): a lock held elsewhere means the child is unreaped (waitid proves
+    # it), so its PID cannot be reused: the signal is safe and required.
     import _proc_group
     if registered:
         proc, pgid = _proc_group.launch_tracked_subprocess(
@@ -355,13 +360,8 @@ def test_r7_4_busy_wait_lock_defers_signal_instead_of_identity_only(monkeypatch,
         sent = _record_signals(monkeypatch, {proc.pid, pgid})
         started = time.monotonic()
         _proc_group._teardown_entries([(pgid, proc)], grace=0.05, reap_budget=0.05)
-        assert time.monotonic() - started < 3.0, "deferral must stay bounded"
-        assert sent == [], f"signalled a child it could not pin: {sent}"
-        assert _alive(proc.pid)
-        holder.release.set()
-        holder.join(5)
-        _proc_group._teardown_entries([(pgid, proc)], grace=0.05, reap_budget=1.0)
-        assert sent, "once pinnable, the child must be signalled"
+        assert time.monotonic() - started < 3.0, "teardown must stay bounded"
+        assert sent and sent[0][2] == signal.SIGTERM, f"busy lock shielded the child: {sent}"
         assert _wait_gone(proc.pid, 2.0)
     finally:
         holder.release.set()

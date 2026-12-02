@@ -122,6 +122,9 @@ def test_r8_1_reaped_child_behind_busy_lock_is_never_signalled(monkeypatch):
     t = threading.Thread(target=holder, daemon=True)
     t.start()
     sent = []
+    # Isolate the waitid guard: even an identity that still looks like ours must not
+    # authorize a signal once the child is reaped.
+    monkeypatch.setattr(_proc_group, "_verify_pid_ownership", lambda *_a: True)
     monkeypatch.setattr(_proc_group.os, "killpg", lambda *a: sent.append(("killpg",) + a))
     monkeypatch.setattr(_proc_group.os, "kill",
                         lambda pid, sig: sent.append(("kill", pid, sig)) if sig else None)
@@ -279,3 +282,49 @@ def test_r8_5_adding_a_scope_keeps_existing_scope_claims_byte_identical(tmp_path
     assert (root / claimed_name).read_bytes() == claimed_bytes, "user scope's claims rewritten"
     assert len(_manifests(root)) == 2, _manifests(root)
     assert not (root / "install-manifest.json").exists(), "no shared manifest remains"
+
+
+# --------------------------------------------------------------------------- #
+# Gate contract for per-scope manifests
+# --------------------------------------------------------------------------- #
+@POSIX_ONLY
+def test_scoped_gate_falls_back_to_legacy_manifest_until_its_own_exists(tmp_path):
+    root = _installed_root(tmp_path, manifest=False)
+    project = tmp_path / "project"
+    project.mkdir()
+    _install(tmp_path, root, "user", project)
+    own, = Path(root).glob("install-manifest.user-*.json")
+    gate = _user_gate(tmp_path)
+    own.rename(root / "install-manifest.json")  # upgraded user: only the legacy file
+    res = _run_gate(tmp_path, gate)
+    assert (_verdict(res), res.returncode) == ("allow", 0), res.stderr
+    (root / "install-manifest.json").unlink()
+    res = _run_gate(tmp_path, gate)
+    assert (_verdict(res), res.returncode) == ("deny", 2), "no manifest at all must deny"
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("body", ["{not json", '{"files": "x"}', "[]"])
+def test_invalid_scoped_manifest_denies(tmp_path, body):
+    root = _installed_root(tmp_path, manifest=True)  # a valid legacy file must not mask it
+    project = tmp_path / "project"
+    project.mkdir()
+    _install(tmp_path, root, "user", project)
+    own, = Path(root).glob("install-manifest.user-*.json")
+    own.write_text(body, encoding="utf-8")
+    res = _run_gate(tmp_path, _user_gate(tmp_path))
+    assert (_verdict(res), res.returncode) == ("deny", 2), res.stderr
+
+
+def test_scanner_tamper_oracle_reads_the_gate_selected_scope_manifest(tmp_path, monkeypatch):
+    import hook_adapter
+    root = tmp_path / "root"
+    root.mkdir()
+    name = "install-manifest.project-0123456789abcdef.json"
+    (root / name).write_text(json.dumps({"files": ["gone.py"]}), encoding="utf-8")
+    monkeypatch.setenv("REPO_FORENSICS_INSTALL_MANIFEST", name)
+    state, _detail = hook_adapter.check_install_integrity(str(root))
+    assert state == hook_adapter.INTEGRITY_TAMPER
+    monkeypatch.setenv("REPO_FORENSICS_INSTALL_MANIFEST", "../evil.json")
+    state, _detail = hook_adapter.check_install_integrity(str(root))
+    assert state != hook_adapter.INTEGRITY_TAMPER, "only a well-formed scope name is honoured"

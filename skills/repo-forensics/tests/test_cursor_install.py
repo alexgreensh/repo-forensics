@@ -251,7 +251,7 @@ class TestUninstall:
 
     def test_uninstall_removes_the_install_manifest(self, cursor_home, plugin_root):
         cursor_install.install(root=plugin_root)
-        manifest = os.path.join(plugin_root, cursor_install.INSTALL_MANIFEST_NAME)
+        manifest = cursor_install.scope_manifest_path(plugin_root, "user")
         assert os.path.isfile(manifest)
         cursor_install.uninstall(root=plugin_root)
         assert not os.path.exists(manifest), \
@@ -331,7 +331,7 @@ class TestVerify:
 
     def test_verify_fails_without_an_install_manifest(self, cursor_home, plugin_root):
         cursor_install.install(root=plugin_root)
-        os.unlink(os.path.join(plugin_root, cursor_install.INSTALL_MANIFEST_NAME))
+        os.unlink(cursor_install.scope_manifest_path(plugin_root, "user"))
         assert cursor_install.verify(root=plugin_root) == 1
 
 

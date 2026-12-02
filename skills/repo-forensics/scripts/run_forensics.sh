@@ -382,7 +382,8 @@ _rf_bash_timeout() {
         { [ "$_due" -eq 1 ] && [ "$_stop" -eq 0 ]; } || _rf_bt_running "$_cmd_pid" || break
     done
     _rf_bt_end
-    if [ "$_stop" -eq 1 ] && { [ "$_rc" -eq 124 ] || [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; }; then return 124; fi
+    # _stop records expiry before the first signal: once expired, 124 whatever the command exits with.
+    [ "$_stop" -eq 0 ] || return 124
     return "$_rc"
 }
 _rf_bounded() {
