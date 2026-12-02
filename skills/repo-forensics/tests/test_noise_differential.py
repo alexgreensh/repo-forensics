@@ -24,13 +24,7 @@ import scan_runtime_dynamism
 import scan_skill_threats
 
 _SEV_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
-_ALL_SCANNERS = (
-    "dataflow",
-    "ast_analysis",
-    "runtime_dynamism",
-    "skill_threats",
-    "entropy",
-)
+_ALL_SCANNERS = ("dataflow", "ast_analysis", "runtime_dynamism", "skill_threats", "entropy")
 
 
 def _run_dataflow_dir(root):
@@ -72,26 +66,33 @@ _SCANNERS = {
 }
 
 
-_EXPECTED_PATH = pathlib.Path(__file__).resolve().parent / "data" / "noise_expected.json"
+_DATA_DIR = pathlib.Path(__file__).resolve().parent / "data"
+_EXPECTED_PATH = _DATA_DIR / "noise_expected.json"
+_FIXTURES_DIR = _DATA_DIR / "fixtures"
 _BENIGN_CASE_IDS = frozenset({
-    "astra_4_readme_math_rho_air",
-    "ordinary_bits_ok",
-    "ordinary_checksums_json",
-    "ordinary_defs_only_and_consumer_ok",
-    "ordinary_dyn_ok",
-    "ordinary_env_ok",
-    "ordinary_loader_ok",
-    "ordinary_privacy_ok",
-    "ordinary_reg_ok",
-    "ordinary_worker_doc",
-    "noise3_4_cpp_standalone_privacy_comment",
-    "noise3_5_py_triple_quote_in_comment",
-    "noise3_6_md_link_plain_domain_rho_path",
-    "noise3_6_md_link_plain_text_prose",
-    "noise4_3_defs_only_subclass",
-    "noise4_4_md_link_pdf_rho_path",
-    "noise4_4_md_link_png_rho_path",
+    "astra_4_readme_math_rho_air", "ordinary_bits_ok", "ordinary_checksums_json",
+    "ordinary_defs_only_and_consumer_ok", "ordinary_dyn_ok", "ordinary_env_ok",
+    "ordinary_loader_ok", "ordinary_privacy_ok", "ordinary_reg_ok",
+    "ordinary_worker_doc", "noise3_4_cpp_standalone_privacy_comment",
+    "noise3_5_py_triple_quote_in_comment", "noise3_6_md_link_plain_domain_rho_path",
+    "noise3_6_md_link_plain_text_prose", "noise4_3_defs_only_subclass",
+    "noise4_4_md_link_pdf_rho_path", "noise4_4_md_link_png_rho_path",
+    "noise5_2_local_constructor_unused", "noise5_2_local_init_unused",
+    "noise5_3_md_link_parens_pdf_path",
 })
+
+
+def _load_dir_fixtures():
+    if not _FIXTURES_DIR.is_dir():
+        return []
+    rows = []
+    for case_dir in sorted(p for p in _FIXTURES_DIR.iterdir() if p.is_dir()):
+        files = {
+            f.relative_to(case_dir).as_posix(): f.read_text(encoding="utf-8")
+            for f in sorted(case_dir.rglob("*")) if f.is_file()
+        }
+        rows.append((case_dir.name, files))
+    return rows
 
 
 def _row(case_id, files, origin, **expected):
@@ -879,12 +880,11 @@ LEGACY_ATTACK_FIXTURES = [
 ]
 
 
-_ALL_FIXTURES = [
-    (case_id, files) for case_id, _origin, files, _exp in DIFFERENTIAL_TABLE
-] + [
-    (case_id, {rel_path: content})
-    for case_id, _scanner, rel_path, content, _exp in LEGACY_ATTACK_FIXTURES
-]
+_ALL_FIXTURES = (
+    [(case_id, files) for case_id, _origin, files, _exp in DIFFERENTIAL_TABLE]
+    + _load_dir_fixtures()
+    + [(cid, {rel: txt}) for cid, _sc, rel, txt, _exp in LEGACY_ATTACK_FIXTURES]
+)
 _EXPECTED_DATA = _load_expected_data()
 
 

@@ -309,6 +309,29 @@
     },
     "noise4_4_md_link_pdf_rho_path": {},
     "noise4_4_md_link_png_rho_path": {},
+    "noise5_1_different_var_reset": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise5_1_earlier_literal_then_external": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise5_1_later_literal_reset": {
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+      "runtime_dynamism": [["RD-DYN-001", "high"]]
+    },
+    "noise5_2_constructor_calls_env_reader": {
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise5_2_local_constructor_unused": {
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise5_2_local_init_unused": {
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise5_3_md_link_parens_host_spoof": {},
+    "noise5_3_md_link_parens_pdf_path": {},
     "ordinary_bits_ok": {
       "entropy": [["Long Hex String", "high"]]
     },
@@ -644,6 +667,18 @@
       "skill_threats": {
         "expected": [["Homoglyph Character in Code", "high"]],
         "reason": "Branch detects mixed-script homoglyph inside Markdown code fence."
+      }
+    },
+    "noise5_2_constructor_calls_env_reader": {
+      "dataflow": {
+        "expected": [["Cross-File Taint: Import from Tainted Module", "high"]],
+        "reason": "Branch detects consumer instantiating class whose constructor invokes env reader."
+      }
+    },
+    "noise5_3_md_link_parens_host_spoof": {
+      "skill_threats": {
+        "expected": [["Homoglyph Character in Code", "high"]],
+        "reason": "Branch detects mixed-script homoglyph in URL host with parenthesized path."
       }
     },
     "ordinary_bits_ok": {
