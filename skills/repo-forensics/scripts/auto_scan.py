@@ -26,10 +26,7 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
-try:
-    import pre_scan_extras  # noqa: E402  (leaf module, stdlib-only)
-except ImportError:
-    pre_scan_extras = None
+pre_scan_extras = __import__('pre_scan_extras') if os.path.isfile(SCRIPTS_DIR + '/pre_scan_extras.py') else None
 
 # --- Install/Clone Pattern Detection ---
 
@@ -117,7 +114,6 @@ INSTALL_PATTERNS = [
     (_PmPattern('pnpm', r'install|i|add|update'), 'pnpm_install'),
     # bun install/add/update
     (_PmPattern('bun', r'install|i|add|update'), 'bun_install'),
-    # npm install / add / update (flag-prefixed forms like `npm --prefix d install x`)
     (_PmPattern('npm', r'install|i|add|update'), 'npm_install'),
     # Bare lockfile installs (no package args) — scan CWD like uv_sync/git_pull.
     # MUST come after the with-args npm/pnpm/bun entries above so
