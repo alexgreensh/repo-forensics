@@ -131,16 +131,15 @@ def _windows_target():
 
 
 _SAFE_UNQUOTED = re.compile(r"\A[A-Za-z0-9_./:+-]+\Z")
-_SAFE_UNQUOTED_WIN = re.compile(r"\A[A-Za-z0-9_./:\\+-]+\Z")
 
 
 def _is_safe_unquoted(value):
-    """True when *value* needs no quoting in the target shell.
+    """True when *value* can go unquoted: POSIX targets only, plain path characters.
 
-    Backslash is a path separator only on Windows; POSIX sh treats it as an escape.
+    POSIX sh treats a backslash as an escape, so it always needs quotes. Windows
+    always gets PowerShell single-quoted literals with the '& ' call operator.
     """
-    pattern = _SAFE_UNQUOTED_WIN if _windows_target() else _SAFE_UNQUOTED
-    return bool(pattern.match(str(value)))
+    return not _windows_target() and bool(_SAFE_UNQUOTED.match(str(value)))
 
 
 def _quote_arg(value, always_quote=False):

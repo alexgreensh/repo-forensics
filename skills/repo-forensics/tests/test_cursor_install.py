@@ -347,6 +347,7 @@ class TestShellEscaping:
         "root\\evil",
         "root\nrm -rf /",
     ])
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX escaping; Windows literals: test_posix_backslash_path_is_quoted")
     def test_hostile_plugin_root_is_escaped(self, hostile):
         """The root is interpolated into a command Cursor stores and evaluates
         on every hook event, so a repo at a hostile path must not become
@@ -366,6 +367,7 @@ class TestShellEscaping:
         # an unbalanced quote is exactly how an injected root breaks out.
         assert command.count('"') % 2 == 0, f"unbalanced quoting: {command!r}"
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX test roots render with backslashes on a Windows host")
     def test_safe_and_unsafe_paths_valid_for_sh_and_pwsh(self, monkeypatch, tmp_path):
         """Safe paths emit unquoted (valid in sh and pwsh); unsafe paths quote
         (with '& ' on Windows)."""
@@ -373,14 +375,16 @@ class TestShellEscaping:
 
         safe_root = Path("/opt/repo-forensics/v2.14+1")
         monkeypatch.setattr(cursor_install, "_gate_interpreter", lambda: "/usr/bin/python3")
-        for is_win in (False, True):
-            monkeypatch.setattr(cursor_install, "_windows_target", lambda w=is_win: w)
-            cmd = cursor_install._managed_hooks(safe_root)["beforeShellExecution"][0]["command"]
-            tokens = shlex.split(cmd, posix=True)
-            assert tokens[0] == "/usr/bin/python3" and not cmd.startswith(('"', "'", "& "))
-            assert tokens[1] == "-I"
-            assert tokens[2] == f"{safe_root}/{cursor_install.CURSOR_GATE_REL}"
-            assert tokens[-1] == f"CLAUDE_PLUGIN_ROOT={safe_root}"
+        monkeypatch.setattr(cursor_install, "_windows_target", lambda: False)
+        cmd = cursor_install._managed_hooks(safe_root)["beforeShellExecution"][0]["command"]
+        tokens = shlex.split(cmd, posix=True)
+        assert tokens[0] == "/usr/bin/python3" and not cmd.startswith(('"', "'", "& "))
+        assert tokens[1] == "-I"
+        assert tokens[2] == f"{safe_root}/{cursor_install.CURSOR_GATE_REL}"
+        assert tokens[-1] == f"CLAUDE_PLUGIN_ROOT={safe_root}"
+        monkeypatch.setattr(cursor_install, "_windows_target", lambda: True)
+        win_safe = cursor_install._managed_hooks(safe_root)["beforeShellExecution"][0]["command"]
+        assert win_safe.startswith("& '/usr/bin/python3' -I '")
 
         unsafe_root = tmp_path / "my plugin"
         monkeypatch.setattr(cursor_install, "_gate_interpreter", lambda: "/opt/my py/python3")
@@ -424,10 +428,12 @@ class TestShellEscaping:
 
 
 def test_posix_backslash_path_is_quoted(monkeypatch):
-    """A backslash is an escape in POSIX sh, so only Windows may leave it unquoted."""
+    """POSIX quotes any backslash path; Windows always emits PowerShell single-quoted literals."""
     monkeypatch.setattr(cursor_install, "_windows_target", lambda: False)
     assert cursor_install._quote_arg("/opt/py/bin/python3") == "/opt/py/bin/python3"
     assert cursor_install._quote_arg("/opt/a\\b/python3") == '"/opt/a\\\\b/python3"'
     monkeypatch.setattr(cursor_install, "_windows_target", lambda: True)
-    assert cursor_install._quote_arg("C:\\Py\\python.exe") == "C:\\Py\\python.exe"
+    assert cursor_install._quote_arg("C:\\Py\\python.exe") == "'C:\\Py\\python.exe'"
+    assert cursor_install._quote_arg("root`id`$(x)") == "'root`id`$(x)'"
+    assert cursor_install._quote_arg("it's") == "'it''s'"
     assert cursor_install._quote_interpreter("C:\\Program Files\\py.exe") == "& 'C:\\Program Files\\py.exe'"

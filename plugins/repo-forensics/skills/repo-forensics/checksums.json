@@ -57,7 +57,7 @@
     "scripts/refresh_threat_dbs.py": "d1463cc053bbace6f0a548e0352a7e1dc077c901f9d1fb6002b879ad5124985b",
     "scripts/rule_loader.py": "f9100f7d9bcb282b4f560f0663019866666484783268780286c7490aa9f49781",
     "scripts/rulepack_feed.py": "622bb2ad6bcc780f114e0f70d15a171513f003c7048c2cc123552e28a0a0bc4d",
-    "scripts/run_forensics.sh": "516dadc0be9e4a6efec155178bf9356d4592b7e4cecf2898eba8617653bef390",
+    "scripts/run_forensics.sh": "0a84bd3bfeb670682afebb8b05344b13cfcf06781407cf6476b33f918d1d0bc5",
     "scripts/sarif_export.py": "fc4918e2fd45cebb9ffd4acd3b5ace7fc978be41b5716055ea442b2c1ff3fe73",
     "scripts/scan_agent_skills.py": "96809cbc51c048eba26f5c01ab8a0cb55a6a180a6af5ccd5aa8dcee3e47f4728",
     "scripts/scan_archive.py": "c8c8533b01035dc96b14ed5d83dc638123f5cd6a6a889f64f2223a24657863f1",
