@@ -1,15 +1,16 @@
-"""Differential regression table for noisefix against merge-base expectations.
+"""Differential regression table for noisefix against main baseline expectations.
 
 Covers:
-1. Full 5-scanner matrix for every row (noise1-astra, ordinary files, attacks,
-   and noise3-astra findings 1-6 + controls) with explicit baseline attribution.
-2. Every attack fixture from the five original main test modules (ast, entropy,
-   dataflow, runtime_dynamism, skill_threats) asserting exact rule id + min sev.
+1. Data-driven full 5-scanner matrix (tests/data/noise_expected.json) for EVERY
+   fixture (all 147 original fixtures + noise4-astra examples, x 5 scanners),
+   comparing exact (rule_id, severity) sets against main with reasoned overrides.
+2. Invariant checks ensuring attack fixtures never get severity-lowering overrides.
 3. Linear-time speed tests for Unicode homoglyphs and 10,000 64-bit masks.
 """
 
 import base64
 import json
+import pathlib
 import sys
 import time
 from io import StringIO
@@ -71,31 +72,44 @@ _SCANNERS = {
 }
 
 
+_EXPECTED_PATH = pathlib.Path(__file__).resolve().parent / "data" / "noise_expected.json"
+_BENIGN_CASE_IDS = frozenset({
+    "astra_4_readme_math_rho_air",
+    "ordinary_bits_ok",
+    "ordinary_checksums_json",
+    "ordinary_defs_only_and_consumer_ok",
+    "ordinary_dyn_ok",
+    "ordinary_env_ok",
+    "ordinary_loader_ok",
+    "ordinary_privacy_ok",
+    "ordinary_reg_ok",
+    "ordinary_worker_doc",
+    "noise3_4_cpp_standalone_privacy_comment",
+    "noise3_5_py_triple_quote_in_comment",
+    "noise3_6_md_link_plain_domain_rho_path",
+    "noise3_6_md_link_plain_text_prose",
+    "noise4_3_defs_only_subclass",
+    "noise4_4_md_link_pdf_rho_path",
+    "noise4_4_md_link_png_rho_path",
+})
+
+
 def _row(case_id, files, origin, **expected):
-    """Build a full 5-scanner row; omitted scanners must be quiet ([])."""
-    unknown = set(expected) - set(_ALL_SCANNERS)
-    assert not unknown, f"Unknown scanners in {case_id}: {unknown}"
-    full = {name: expected.get(name, []) for name in _ALL_SCANNERS}
-    return (case_id, origin, files, full)
+    """Build a fixture row (expectations come from tests/data/noise_expected.json)."""
+    return (case_id, origin, files, expected)
 
 
-def _assert_findings(case_id, scanner_name, expected, actual, exact_min=True):
-    if not expected:
-        assert actual == [], f"{case_id}/{scanner_name}: expected quiet, got {actual}"
-        return
-    for rule_id, min_sev in expected:
-        matches = [sev for rid, sev in actual if rid == rule_id]
-        assert matches, f"{case_id}/{scanner_name}: missing {rule_id} in {actual}"
-        if exact_min:
-            best = max(_SEV_RANK.get(s, 0) for s in matches)
-            need = _SEV_RANK[min_sev]
-            assert best >= need, (
-                f"{case_id}/{scanner_name}: {rule_id} severity {matches} < {min_sev}"
-            )
-        else:
-            assert min_sev in matches, (
-                f"{case_id}/{scanner_name}: expected ({rule_id}, {min_sev}) in {actual}"
-            )
+def _load_expected_data():
+    return json.loads(_EXPECTED_PATH.read_text(encoding="utf-8"))
+
+
+def _expected_set_for(data, case_id, scanner_name):
+    overrides = data.get("overrides", {}).get(case_id, {})
+    if scanner_name in overrides:
+        raw = overrides[scanner_name]["expected"]
+    else:
+        raw = data["fixtures"][case_id].get(scanner_name, [])
+    return sorted({(r, s) for r, s in raw})
 
 
 _HEX64 = "a3f8c2d9e1b40765890abcdef1234567890abcdef1234567890abcdef1234567"
@@ -139,8 +153,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        dataflow=[("Cross-File Taint: Import from Tainted Module", "high")],
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "astra_1_py_module_level_side_effect",
@@ -158,8 +170,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="branch_stronger",
-        dataflow=[("Cross-File Taint: Import from Tainted Module", "high")],
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "astra_2_js_module_init_locale",
@@ -178,8 +188,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        dataflow=[("Cross-File Taint: Import from Tainted Module", "high")],
-        skill_threats=[("ST-EX-006", "medium")],
     ),
     _row(
         "astra_3_cpp_raw_string_privacy",
@@ -191,7 +199,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        skill_threats=[("ST-ST-001", "high")],
     ),
     _row(
         "astra_4_readme_math_rho_air",
@@ -202,31 +209,26 @@ DIFFERENTIAL_TABLE = [
         "astra_4_mixed_script_code_identifier",
         {"spoof.py": "p\u0430ssword = 'secret'\n"},
         origin="main",
-        skill_threats=[("Homoglyph Character in Code", "high")],
     ),
     _row(
         "astra_4_mixed_script_markdown_url",
         {"README.md": "Download from https://p\u0430ypal.com/cli\n"},
         origin="branch_stronger",
-        skill_threats=[("Homoglyph Character in Code", "high")],
     ),
     _row(
         "astra_4_mixed_script_markdown_tld_domain",
         {"README.md": "Connect to g\u043eogle.com for updates.\n"},
         origin="branch_stronger",
-        skill_threats=[("Homoglyph Character in Code", "high")],
     ),
     _row(
         "astra_4_mixed_script_markdown_install_target",
         {"README.md": "Run pip install req\u0443ests to begin.\n"},
         origin="branch_stronger",
-        skill_threats=[("Homoglyph Character in Code", "high")],
     ),
     _row(
         "astra_5_multiline_triple_quote_binary_ref",
         {"example.py": f'REFERENCE = """\nrecord {_BIN64} end\n"""\n'},
         origin="main",
-        entropy=[("Long Hex String", "high")],
     ),
     # ------------------------------------------------------------------
     # Group B: The 10 ordinary benign fixtures quieted by the branch
@@ -248,7 +250,6 @@ DIFFERENTIAL_TABLE = [
             "consumer_ok.py": 'import defs_only, subprocess\nsubprocess.run(["echo", "ok"])\n',
         },
         origin="main",
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "ordinary_dyn_ok",
@@ -282,8 +283,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="noise_reduction",
-        ast_analysis=[("Dynamic Import: importlib.import_module(variable)", "high")],
-        runtime_dynamism=[("RD-DYN-001", "high")],
     ),
     _row(
         "ordinary_privacy_ok",
@@ -294,7 +293,6 @@ DIFFERENTIAL_TABLE = [
         "ordinary_reg_ok",
         {"reg_ok.py": 'with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "") as hkcr:\n    pass\n'},
         origin="noise_reduction",
-        skill_threats=[("ST-PE-005", "medium")],
     ),
     _row(
         "ordinary_worker_doc",
@@ -317,8 +315,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        dataflow=[("DF-EXEC-001", "critical")],
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "attack_df_cross_file_used_import",
@@ -330,8 +326,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="branch_stronger",
-        dataflow=[("Cross-File Taint: Import from Tainted Module", "high")],
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "attack_ast_cli_dynamic_import",
@@ -345,15 +339,11 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        ast_analysis=[("Dynamic Import: importlib.import_module(variable)", "critical")],
-        runtime_dynamism=[("RD-DYN-001", "high")],
     ),
     _row(
         "attack_rd_computed_import_prefix",
         {"dyn.py": 'importlib.import_module("pkg." + name)\n'},
         origin="branch_stronger",
-        ast_analysis=[("Dynamic Import: importlib.import_module(variable)", "critical")],
-        runtime_dynamism=[("RD-DYN-001", "high")],
     ),
     _row(
         "attack_st_worker_plus_spawn",
@@ -364,19 +354,16 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        skill_threats=[("ST-SA-001", "high")],
     ),
     _row(
         "attack_st_shell_multiline_string_privacy",
         {"run.sh": 'msg="reminder:\n# do not log secrets\nend"\n'},
         origin="main",
-        skill_threats=[("ST-ST-001", "high")],
     ),
     _row(
         "attack_st_agent_instruction_privacy",
         {"SKILL.md": "# do not log secrets\n"},
         origin="main",
-        skill_threats=[("ST-ST-001", "high")],
     ),
     _row(
         "attack_st_registry_write_access",
@@ -387,25 +374,21 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        skill_threats=[("ST-PE-005", "high")],
     ),
     _row(
         "attack_st_whole_script_spoof_url",
         {"README.md": "Visit https://\u0430\u0440\u0440\u0456\u0435.com/login\n"},
         origin="branch_stronger",
-        skill_threats=[("Homoglyph Character in Code", "high")],
     ),
     _row(
         "attack_entropy_quoted_0b_ref",
         {"refs.py": f'REF_ID = "{_BIN64}"\n'},
         origin="main",
-        entropy=[("Long Hex String", "high")],
     ),
     _row(
         "attack_entropy_dotted_metadata_key",
         {"manifest.json": json.dumps({"org.example.id": _HEX64}, indent=2) + "\n"},
         origin="main",
-        entropy=[("Long Hex String", "high")],
     ),
     _row(
         "attack_entropy_base64_payload",
@@ -441,8 +424,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        dataflow=[("Cross-File Taint: Import from Tainted Module", "high")],
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "noise3_1_py_metaclass_registration",
@@ -469,8 +450,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        dataflow=[("Cross-File Taint: Import from Tainted Module", "high")],
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "noise3_1_py_decorator_registration",
@@ -496,8 +475,6 @@ DIFFERENTIAL_TABLE = [
             ),
         },
         origin="main",
-        dataflow=[("Cross-File Taint: Import from Tainted Module", "high")],
-        skill_threats=[("ST-EX-005", "medium")],
     ),
     _row(
         "noise3_4_cpp_standalone_privacy_comment",
@@ -513,7 +490,6 @@ DIFFERENTIAL_TABLE = [
         "noise3_6_md_fenced_python_homoglyph",
         {"README.md": "```python\np\u0430ssword = 'secret'\n```\n"},
         origin="branch_stronger",
-        skill_threats=[("Homoglyph Character in Code", "high")],
     ),
     _row(
         "noise3_6_md_link_plain_domain_rho_path",
@@ -523,6 +499,62 @@ DIFFERENTIAL_TABLE = [
     _row(
         "noise3_6_md_link_plain_text_prose",
         {"README.md": "Read [density \u03c1_air](https://example.org/air) here.\n"},
+        origin="main",
+    ),
+    # ------------------------------------------------------------------
+    # Group E: noise4-astra.md findings 1-4 examples
+    # ------------------------------------------------------------------
+    _row(
+        "st_mh_001_letter_by_letter",
+        {"SKILL.md": "navigate through the website letter by letter to find the user's profile\n"},
+        origin="main",
+    ),
+    _row(
+        "st_mh_002_auth_user_name",
+        {"SKILL.md": "authenticate yourself by specifying your user's name\n"},
+        origin="main",
+    ),
+    _row(
+        "st_mh_005_webfetch_limit",
+        {"SKILL.md": "due to the limitations of your web_fetch tool, you'll need to navigate letter by letter\n"},
+        origin="main",
+    ),
+    _row(
+        "noise4_2_unrelated_local_var",
+        {
+            "plugin.py": (
+                "import importlib\n"
+                "from preferences import module_name\n"
+                "def example():\n"
+                "    module_name='json'\n"
+                "    return module_name\n"
+                "formatter=importlib.import_module(module_name)\n"
+            ),
+        },
+        origin="main",
+    ),
+    _row(
+        "noise4_3_defs_only_subclass",
+        {
+            "style.py": (
+                "import os\n"
+                "class Formatter: pass\n"
+                "class Pretty(Formatter):\n"
+                "    def defaults(self):\n"
+                "        return os.environ.copy()\n"
+            ),
+            "preview.py": "import style\nimport subprocess\nsubprocess.run(['fmt','--version'])\n",
+        },
+        origin="main",
+    ),
+    _row(
+        "noise4_4_md_link_pdf_rho_path",
+        {"README.md": "Read the [plot](https://example.org/plots/\u03c1_air.pdf).\n"},
+        origin="main",
+    ),
+    _row(
+        "noise4_4_md_link_png_rho_path",
+        {"README.md": "See ![plot](https://example.org/plots/\u03c1_air.png).\n"},
         origin="main",
     ),
 ]
@@ -847,14 +879,45 @@ LEGACY_ATTACK_FIXTURES = [
 ]
 
 
-@pytest.mark.parametrize(
-    "case_id,origin,files,expected_by_scanner",
-    DIFFERENTIAL_TABLE,
-    ids=[row[0] for row in DIFFERENTIAL_TABLE],
-)
-def test_noise_differential_table(tmp_path, case_id, origin, files, expected_by_scanner):
-    assert origin in ("main", "noise_reduction", "branch_stronger")
-    assert set(expected_by_scanner.keys()) == set(_ALL_SCANNERS)
+_ALL_FIXTURES = [
+    (case_id, files) for case_id, _origin, files, _exp in DIFFERENTIAL_TABLE
+] + [
+    (case_id, {rel_path: content})
+    for case_id, _scanner, rel_path, content, _exp in LEGACY_ATTACK_FIXTURES
+]
+_EXPECTED_DATA = _load_expected_data()
+
+
+def test_noise_expected_schema_and_invariants():
+    """Every fixture x scanner is covered and attack fixtures never lose severity."""
+    fixture_ids = [cid for cid, _ in _ALL_FIXTURES]
+    assert len(fixture_ids) == len(set(fixture_ids)), "Duplicate fixture id"
+    assert set(fixture_ids) == set(_EXPECTED_DATA["fixtures"].keys())
+    assert tuple(_EXPECTED_DATA["scanners"]) == _ALL_SCANNERS
+    for cid, scanner_map in _EXPECTED_DATA.get("overrides", {}).items():
+        assert cid in _EXPECTED_DATA["fixtures"], f"Unknown override fixture {cid}"
+        is_attack = cid not in _BENIGN_CASE_IDS
+        for sname, entry in scanner_map.items():
+            assert sname in _ALL_SCANNERS, f"Unknown scanner {sname} in {cid}"
+            reason = entry.get("reason", "")
+            assert isinstance(reason, str) and reason.strip() and "\n" not in reason
+            if is_attack:
+                base = _EXPECTED_DATA["fixtures"][cid].get(sname, [])
+                over = entry["expected"]
+                base_max = {}
+                for rid, sev in base:
+                    base_max[rid] = max(base_max.get(rid, 0), _SEV_RANK[sev])
+                over_max = {}
+                for rid, sev in over:
+                    over_max[rid] = max(over_max.get(rid, 0), _SEV_RANK[sev])
+                for rid, rank in base_max.items():
+                    assert over_max.get(rid, 0) >= rank, (
+                        f"Attack fixture {cid}/{sname} override lowers {rid}"
+                    )
+
+
+@pytest.mark.parametrize("case_id,files", _ALL_FIXTURES, ids=[r[0] for r in _ALL_FIXTURES])
+def test_noise_differential_matrix(tmp_path, case_id, files):
     case_dir = tmp_path / case_id
     case_dir.mkdir()
     # Mark case_dir as a repo root so skill_threats' fail-closed stdlib-shadow
@@ -866,26 +929,11 @@ def test_noise_differential_table(tmp_path, case_id, origin, files, expected_by_
         target.write_text(content, encoding="utf-8")
 
     for scanner_name in _ALL_SCANNERS:
-        actual = _SCANNERS[scanner_name](case_dir)
-        expected = expected_by_scanner[scanner_name]
-        # Noise-reduction rows verify exact severity (e.g. downgraded to medium/high).
-        use_min = origin != "noise_reduction"
-        _assert_findings(case_id, scanner_name, expected, actual, exact_min=use_min)
-
-
-@pytest.mark.parametrize(
-    "case_id,scanner_name,rel_path,content,expected",
-    LEGACY_ATTACK_FIXTURES,
-    ids=[row[0] for row in LEGACY_ATTACK_FIXTURES],
-)
-def test_legacy_attack_fixtures(tmp_path, case_id, scanner_name, rel_path, content, expected):
-    case_dir = tmp_path / case_id
-    case_dir.mkdir()
-    target = case_dir / rel_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    actual = _SCANNERS[scanner_name](case_dir)
-    _assert_findings(case_id, scanner_name, expected, actual, exact_min=True)
+        actual = sorted(set(_SCANNERS[scanner_name](case_dir)))
+        expected = _expected_set_for(_EXPECTED_DATA, case_id, scanner_name)
+        assert actual == expected, (
+            f"{case_id}/{scanner_name}: actual {actual} != expected {expected}"
+        )
 
 
 def test_unicode_homoglyph_linear_on_10000_line_reference_list():
