@@ -838,6 +838,8 @@ class TestDeepScanItem:
         """Windows lacks os.killpg and signal.SIGKILL; direct proc.kill is used."""
         class FakeProc:
             def __init__(self):
+                self.pid = 12345
+                self.returncode = None
                 self.killed = False
                 self.wait_calls = []
 
@@ -848,10 +850,10 @@ class TestDeepScanItem:
                 self.wait_calls.append(timeout)
 
         proc = FakeProc()
-        monkeypatch.delattr(session_scan.os, 'killpg', raising=False)
-        monkeypatch.delattr(session_scan.signal, 'SIGKILL', raising=False)
+        monkeypatch.delattr(session_scan._proc_group.os, 'killpg', raising=False)
+        monkeypatch.delattr(session_scan._proc_group.signal, 'SIGKILL', raising=False)
 
-        session_scan._kill_process_group(12345, proc)
+        session_scan._proc_group.kill_process_group(12345, proc)
 
         assert proc.killed is True
         assert proc.wait_calls == [2]

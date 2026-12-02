@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import _safe_exec
 import scan_provenance as scanner
 
 
@@ -26,14 +27,22 @@ def _make_skill(tmp_path):
 
 def _no_tools(monkeypatch):
     """shutil.which always returns None: no verification tooling on PATH."""
-    monkeypatch.setattr(scanner.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(scanner.shutil, "which", lambda _name, path=None: None)
 
 
-def _have_tool(monkeypatch, present=("cosign",)):
-    monkeypatch.setattr(
-        scanner.shutil, "which",
-        lambda name: ("/usr/bin/" + name) if name in present else None,
-    )
+def _have_tool(monkeypatch, present=("cosign",), seen_paths=None):
+    def _which(name, path=None):
+        if seen_paths is not None:
+            seen_paths.append((name, path))
+        if name not in present:
+            return None
+        if path:
+            first_dir = next((entry for entry in path.split(os.pathsep) if entry), None)
+            if first_dir:
+                return os.path.join(first_dir, name)
+        return os.path.join(os.path.sep + "usr", "bin", name)
+
+    monkeypatch.setattr(scanner.shutil, "which", _which)
 
 
 def _fake_run(monkeypatch, code=0, out="", err="", raises=None):
@@ -369,7 +378,14 @@ class TestGhTargetIsolation:
         target = tmp_path / "target"
         target.mkdir()
         (target / "SKILL.md").write_text("# clean\n")
-        _have_tool(monkeypatch, present=("gh",))
+        poisoned_bin = str(target / "bin")
+        monkeypatch.setenv(
+            "PATH",
+            os.pathsep.join(["", ".", poisoned_bin, os.environ.get("PATH", "")]),
+        )
+        expected_path = _safe_exec.sanitize_search_path(scanned_root=str(target))
+        seen_paths = []
+        _have_tool(monkeypatch, present=("gh",), seen_paths=seen_paths)
         state_dirs = []
 
         def gh_writes_relative_state(cmd, **kwargs):
@@ -384,6 +400,9 @@ class TestGhTargetIsolation:
                         "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
                         "GH_CONFIG_DIR", "TEMP", "TMP"):
                 assert Path(env[key]).resolve() == state.resolve()
+            child_path_entries = env["PATH"].split(os.pathsep)
+            assert all(os.path.isabs(p) for p in child_path_entries)
+            assert poisoned_bin not in child_path_entries
             relative = state / ".local" / "state" / "gh" / "device-id"
             relative.parent.mkdir(parents=True)
             relative.write_text("device-id")
@@ -391,6 +410,9 @@ class TestGhTargetIsolation:
 
         monkeypatch.setattr(scanner.subprocess, "run", gh_writes_relative_state)
         assert scanner.probe_gh(str(target)) == "unsigned"
+        assert seen_paths == [("gh", expected_path)]
+        assert all(os.path.isabs(p) for p in expected_path.split(os.pathsep))
+        assert poisoned_bin not in expected_path.split(os.pathsep)
         assert sorted(p.name for p in target.iterdir()) == ["SKILL.md"]
         assert len(state_dirs) == 1 and not state_dirs[0].exists()
 
