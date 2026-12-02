@@ -277,7 +277,7 @@ class TestStSa001AndStSt001:
     @pytest.mark.parametrize("line", [
         "__new__.__doc__ = f'Create new instance of {typename}({arg_list})'\n",
         "initializer: A callable used to initialize worker processes.\n",
-        '"""Initialize a new instance."""\n',
+        '"""Initialize a new instance of MyClass()."""\n',
     ])
     def test_benign_st_sa_001_oop_goes_quiet(self, line):
         findings = [
@@ -303,7 +303,7 @@ class TestStSa001AndStSt001:
         assert findings[0].severity == "high"
 
     @pytest.mark.parametrize("rel,content", [
-        ("base_events.py", "# don't log parameters: they may contain sensitive information\n"),
+        ("base_events.py", "# don't log parameters here\n"),
         ("auth.js", "// never log secrets or tokens\n"),
     ])
     def test_benign_st_st_001_comment_goes_quiet(self, rel, content):

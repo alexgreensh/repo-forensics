@@ -1,17 +1,9 @@
 """Helper for classifying importlib.import_module() arguments in scan_ast.py."""
 
 import ast
+from collections import defaultdict, deque
 
-_CONSTRUCT_CALLS = frozenset({
-    "join", "chr", "decode", "b64decode", "b32decode", "b85decode", "a85decode",
-    "urlsafe_b64decode", "fromhex", "unhexlify", "a2b_hex", "format",
-    "replace", "translate", "eval", "exec", "getattr",
-})
-_ENV_FUNCS = frozenset({"getenv"})
-_FILE_FUNCS = frozenset({"open", "input"})
-_FILE_METHODS = frozenset({"read", "readline", "readlines", "read_text", "read_bytes"})
-_NET_MODS = frozenset({"requests", "urllib", "httpx", "aiohttp", "socket", "http"})
-_NET_FUNCS = frozenset({"urlopen", "fetch"})
+_MAX_DEFS_PER_NAME = 8
 
 
 class SuspiciousContext(set):
@@ -19,9 +11,25 @@ class SuspiciousContext(set):
 
     def __init__(self, iterable=()):
         super().__init__(iterable)
-        self.tainted_return_funcs = set()
-        self.tainted_params = {}   # func_name -> set of tainted param names
-        self.call_enclosing = {}   # (lineno, col_offset) -> enclosing func_name
+        self.tainted_params = {}   # func_key -> set of tainted param names
+        self.call_enclosing = {}   # (lineno, col_offset) -> enclosing func_key
+
+
+def is_plain_str_literal(node):
+    """True when node is a plain string literal (Python 3.8+ compatible)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return True
+    if hasattr(ast, "Str") and isinstance(node, ast.Str):
+        return True
+    return False
+
+
+def _is_none_literal(node):
+    if isinstance(node, ast.Constant) and node.value is None:
+        return True
+    if hasattr(ast, "NameConstant") and isinstance(node, ast.NameConstant) and node.value is None:
+        return True
+    return False
 
 
 def _is_dots_literal(node):
@@ -32,17 +40,50 @@ def _is_dots_literal(node):
     return False
 
 
-def _dotted_name(node):
-    """Return dotted name like 'A.m' for chained ast.Attribute on ast.Name."""
-    parts = []
-    cur = node
-    while isinstance(cur, ast.Attribute):
-        parts.append(cur.attr)
-        cur = cur.value
-    if isinstance(cur, ast.Name) and parts:
-        parts.append(cur.id)
-        return ".".join(reversed(parts))
+def _is_plain_str_collection(node):
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all(is_plain_str_literal(elt) for elt in node.elts)
+    return False
+
+
+def import_module_arg(call_node):
+    """Return the module name expression from positional arg 0 or keyword 'name'."""
+    if call_node.args:
+        return call_node.args[0]
+    for kw in call_node.keywords:
+        if kw.arg == "name":
+            return kw.value
     return None
+
+
+def _dotted_name(node, memo=None):
+    """Return dotted name like 'A.m' for chained ast.Attribute on ast.Name, memoized."""
+    if memo is not None and id(node) in memo:
+        return memo[id(node)]
+    chain = []
+    cur = node
+    base = None
+    while isinstance(cur, ast.Attribute):
+        cid = id(cur)
+        if memo is not None and cid in memo:
+            base = memo[cid]
+            break
+        chain.append(cur)
+        cur = cur.value
+    else:
+        if isinstance(cur, ast.Name):
+            base = cur.id
+    if base is None:
+        if memo is not None:
+            for item in chain:
+                memo[id(item)] = None
+        return None
+    acc = base
+    for item in reversed(chain):
+        acc = f"{acc}.{item.attr}"
+        if memo is not None:
+            memo[id(item)] = acc
+    return acc if chain else None
 
 
 def _callee_name(call_node):
@@ -54,108 +95,55 @@ def _callee_name(call_node):
     return None
 
 
-def _is_external_source(node):
-    """True if AST node reads from env, network, file, or argv."""
-    if isinstance(node, ast.Attribute):
-        if node.attr == "environ" and isinstance(node.value, ast.Name) and node.value.id == "os":
-            return True
-        if node.attr == "argv" and isinstance(node.value, ast.Name) and node.value.id == "sys":
-            return True
-        if node.attr == "stdin" and isinstance(node.value, ast.Name) and node.value.id == "sys":
-            return True
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Name):
-            if func.id in _FILE_FUNCS or func.id in _NET_FUNCS or func.id in _ENV_FUNCS:
-                return True
-        elif isinstance(func, ast.Attribute):
-            if func.attr in _ENV_FUNCS or func.attr in _FILE_METHODS or func.attr in _NET_FUNCS:
-                return True
-            if isinstance(func.value, ast.Name) and func.value.id in _NET_MODS:
-                return True
-    return False
-
-
-def _is_constructed_node(node):
-    """True if AST node builds or decodes a string dynamically."""
-    if isinstance(node, ast.BinOp):
+def _is_safe_expr(node, suspicious_names, extra_names=None):
+    """Allowlist: only a plain string literal or a clean bare Name is non-critical."""
+    if is_plain_str_literal(node):
         return True
-    if isinstance(node, ast.Subscript):
+    if isinstance(node, ast.Name):
+        if node.id in suspicious_names:
+            return False
+        if extra_names and node.id in extra_names:
+            return False
         return True
-    if isinstance(node, ast.JoinedStr):
-        return any(isinstance(v, ast.FormattedValue) for v in node.values)
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in _CONSTRUCT_CALLS:
-            return True
-        if isinstance(func, ast.Attribute) and func.attr in _CONSTRUCT_CALLS:
-            return True
     return False
 
 
-def is_constructed_or_tainted(node, suspicious_names, extra_names=None, allow_return_funcs=True):
-    """True when expr is constructed, decoded, external-input, or uses a suspicious name."""
-    ret_funcs = (
-        suspicious_names.tainted_return_funcs
-        if allow_return_funcs and isinstance(suspicious_names, SuspiciousContext)
-        else ()
-    )
-    for sub in ast.walk(node):
-        if _is_constructed_node(sub) or _is_external_source(sub):
-            return True
-        if isinstance(sub, ast.Name):
-            if sub.id in suspicious_names or (extra_names and sub.id in extra_names):
-                return True
-        elif isinstance(sub, ast.Attribute):
-            dotted = _dotted_name(sub)
-            if dotted and dotted in suspicious_names:
-                return True
-        elif isinstance(sub, ast.Call) and ret_funcs:
-            cname = _callee_name(sub)
-            if cname in ret_funcs:
-                return True
-    return False
-
-
-def _target_names(target):
+def _target_names(target, dotted_memo):
     names = []
-    if isinstance(target, ast.Name):
-        names.append(target.id)
-    elif isinstance(target, ast.Attribute):
-        dotted = _dotted_name(target)
-        if dotted:
-            names.append(dotted)
-    elif isinstance(target, (ast.Tuple, ast.List)):
-        for elt in target.elts:
-            names.extend(_target_names(elt))
-    elif isinstance(target, ast.Starred):
-        names.extend(_target_names(target.value))
+    stack = [target]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.Name):
+            names.append(cur.id)
+        elif isinstance(cur, ast.Attribute):
+            dotted = _dotted_name(cur, dotted_memo)
+            if dotted:
+                names.append(dotted)
+        elif isinstance(cur, (ast.Tuple, ast.List)):
+            stack.extend(cur.elts)
+        elif isinstance(cur, ast.Starred):
+            stack.append(cur.value)
     return names
 
 
-def _iter_func_returns(func_node):
-    """Yield ast.Return nodes directly inside func_node (not nested functions/classes)."""
-    stack = list(func_node.body)
+def _record_enclosing_calls(tree, call_enclosing, lambda_names):
+    """Iteratively map each Call's (lineno, col_offset) to its innermost enclosing function key."""
+    stack = [(tree, None)]
     while stack:
-        cur = stack.pop()
-        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        node, enclosing = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            key = node.name
+            for child in node.body:
+                stack.append((child, key))
             continue
-        if isinstance(cur, ast.Return) and cur.value is not None:
-            yield cur
-        else:
-            stack.extend(ast.iter_child_nodes(cur))
-
-
-def _record_enclosing_calls(node, enclosing, call_enclosing):
-    """Map each Call's (lineno, col_offset) to its innermost enclosing function name."""
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        for child in node.body:
-            _record_enclosing_calls(child, node.name, call_enclosing)
-        return
-    if isinstance(node, ast.Call) and enclosing is not None:
-        call_enclosing[(node.lineno, node.col_offset)] = enclosing
-    for child in ast.iter_child_nodes(node):
-        _record_enclosing_calls(child, enclosing, call_enclosing)
+        if isinstance(node, ast.Lambda):
+            key = lambda_names.get(id(node), ("__lambda__", node.lineno, node.col_offset))
+            stack.append((node.body, key))
+            continue
+        if isinstance(node, ast.Call) and enclosing is not None:
+            call_enclosing[(node.lineno, node.col_offset)] = enclosing
+        for child in ast.iter_child_nodes(node):
+            stack.append((child, enclosing))
 
 
 def _func_param_names(func_node, is_method_call=False):
@@ -164,105 +152,173 @@ def _func_param_names(func_node, is_method_call=False):
     if is_method_call and pos and pos[0] in ("self", "cls"):
         pos = pos[1:]
     kwonly = {a.arg for a in args.kwonlyargs}
-    return pos, set(pos) | kwonly, (args.vararg.arg if args.vararg else None), (args.kwarg.arg if args.kwarg else None)
+    return (
+        pos,
+        set(pos) | kwonly,
+        args.vararg.arg if args.vararg else None,
+        args.kwarg.arg if args.kwarg else None,
+    )
+
+
+def _tainted_default_params(func_node, suspicious_names):
+    """Return param names whose default value is not a plain string literal or None."""
+    tainted = set()
+    args = func_node.args
+    pos = [a.arg for a in getattr(args, "posonlyargs", [])] + [a.arg for a in args.args]
+    defaults = list(args.defaults)
+    offset = len(pos) - len(defaults)
+    for idx, default_expr in enumerate(defaults):
+        if default_expr is not None and not is_plain_str_literal(default_expr) and not _is_none_literal(default_expr):
+            if not (isinstance(default_expr, ast.Name) and default_expr.id not in suspicious_names):
+                tainted.add(pos[offset + idx])
+    for kw_arg, default_expr in zip(args.kwonlyargs, args.kw_defaults):
+        if default_expr is not None and not is_plain_str_literal(default_expr) and not _is_none_literal(default_expr):
+            if not (isinstance(default_expr, ast.Name) and default_expr.id not in suspicious_names):
+                tainted.add(kw_arg.arg)
+    return tainted
 
 
 def collect_suspicious_names(tree):
-    """Collect variable/attribute names and one-hop helper metadata from constructed or external sources."""
-    assignments = []
-    func_defs = {}  # name -> list of FunctionDef/AsyncFunctionDef
+    """Linear-time worklist collecting names assigned from anything other than a
+    plain string literal or clean bare Name, plus one-hop helper call-site metadata."""
+    ctx = SuspiciousContext()
+    deps = defaultdict(list)
+    worklist = deque()
+    func_defs = {}      # func_key -> list of FunctionDef/AsyncFunctionDef/Lambda (capped)
+    lambda_names = {}   # id(Lambda) -> assigned name
+    all_calls = []
+    dotted_memo = {}
+
+    def _mark_suspicious(names):
+        for name in names:
+            if name not in ctx:
+                ctx.add(name)
+                worklist.append(name)
+
+    def _record_assign(names, value, allow_str_collection=False):
+        if not names or value is None:
+            return
+        if is_plain_str_literal(value):
+            return
+        if allow_str_collection and _is_plain_str_collection(value):
+            return
+        if isinstance(value, ast.Name):
+            for name in names:
+                deps[value.id].append(name)
+            return
+        _mark_suspicious(names)
+
+    def _add_func_def(key, fnode):
+        lst = func_defs.setdefault(key, [])
+        if len(lst) < _MAX_DEFS_PER_NAME:
+            lst.append(fnode)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and node.value is not None:
+        if isinstance(node, ast.Call):
+            all_calls.append(node)
+        elif isinstance(node, ast.Assign) and node.value is not None:
             for tgt in node.targets:
-                assignments.append((_target_names(tgt), node.value))
+                if isinstance(tgt, ast.Name) and isinstance(node.value, ast.Lambda):
+                    lambda_names[id(node.value)] = tgt.id
+                    _add_func_def(tgt.id, node.value)
+                else:
+                    _record_assign(_target_names(tgt, dotted_memo), node.value)
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            assignments.append((_target_names(node.target), node.value))
+            if isinstance(node.target, ast.Name) and isinstance(node.value, ast.Lambda):
+                lambda_names[id(node.value)] = node.target.id
+                _add_func_def(node.target.id, node.value)
+            else:
+                _record_assign(_target_names(node.target, dotted_memo), node.value)
         elif isinstance(node, ast.AugAssign):
-            assignments.append((_target_names(node.target), node.value))
+            _mark_suspicious(_target_names(node.target, dotted_memo))
         elif hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr):
-            assignments.append((_target_names(node.target), node.value))
+            _record_assign(_target_names(node.target, dotted_memo), node.value)
         elif isinstance(node, (ast.For, ast.AsyncFor)):
-            assignments.append((_target_names(node.target), node.iter))
+            _record_assign(_target_names(node.target, dotted_memo), node.iter, allow_str_collection=True)
         elif isinstance(node, ast.comprehension):
-            assignments.append((_target_names(node.target), node.iter))
+            _record_assign(_target_names(node.target, dotted_memo), node.iter, allow_str_collection=True)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 if item.optional_vars is not None:
-                    assignments.append((_target_names(item.optional_vars), item.context_expr))
+                    _mark_suspicious(_target_names(item.optional_vars, dotted_memo))
         elif isinstance(node, ast.ClassDef):
             for stmt in node.body:
                 if isinstance(stmt, ast.Assign) and stmt.value is not None:
                     for tgt in stmt.targets:
                         if isinstance(tgt, ast.Name):
-                            assignments.append(([f"{node.name}.{tgt.id}"], stmt.value))
+                            _record_assign([f"{node.name}.{tgt.id}"], stmt.value)
                 elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                     if isinstance(stmt.target, ast.Name):
-                        assignments.append(([f"{node.name}.{stmt.target.id}"], stmt.value))
+                        _record_assign([f"{node.name}.{stmt.target.id}"], stmt.value)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            func_defs.setdefault(node.name, []).append(node)
+            _add_func_def(node.name, node)
+        elif isinstance(node, ast.Lambda):
+            if id(node) not in lambda_names:
+                _add_func_def(("__lambda__", node.lineno, node.col_offset), node)
 
-    ctx = SuspiciousContext()
-    changed = True
-    while changed:
-        changed = False
-        for names, value in assignments:
-            if not names:
-                continue
-            if is_constructed_or_tainted(value, ctx, allow_return_funcs=False):
-                for name in names:
-                    if name not in ctx:
-                        ctx.add(name)
-                        changed = True
+    while worklist:
+        src = worklist.popleft()
+        for dst in deps.get(src, ()):
+            if dst not in ctx:
+                ctx.add(dst)
+                worklist.append(dst)
 
-    _record_enclosing_calls(tree, None, ctx.call_enclosing)
+    _record_enclosing_calls(tree, ctx.call_enclosing, lambda_names)
 
-    # One-hop helper return tracking (computed from base ctx only).
     base_snapshot = frozenset(ctx)
-    for fname, nodes in func_defs.items():
-        for fnode in nodes:
-            for ret in _iter_func_returns(fnode):
-                if is_constructed_or_tainted(ret.value, base_snapshot, allow_return_funcs=False):
-                    ctx.tainted_return_funcs.add(fname)
-                    break
+    param_cache = {}
 
-    # One-hop helper call-site argument tracking (computed from base ctx only).
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
+    def _get_params(fnode, is_method):
+        key = (id(fnode), is_method)
+        cached = param_cache.get(key)
+        if cached is None:
+            cached = _func_param_names(fnode, is_method_call=is_method)
+            param_cache[key] = cached
+        return cached
+
+    # Default arguments that are constructed/tainted taint their parameters.
+    for fkey, fnodes in func_defs.items():
+        for fnode in fnodes:
+            bad_defaults = _tainted_default_params(fnode, base_snapshot)
+            if bad_defaults:
+                ctx.tainted_params.setdefault(fkey, set()).update(bad_defaults)
+
+    # One-hop helper call-site argument tracking (capped defs per name, O(1) arg check).
+    for node in all_calls:
         cname = _callee_name(node)
+        if cname == "map" and len(node.args) >= 2 and isinstance(node.args[0], ast.Name):
+            target_fn = node.args[0].id
+            if target_fn in func_defs:
+                seq = node.args[1]
+                seq_safe = _is_plain_str_collection(seq) or (
+                    isinstance(seq, ast.Name) and seq.id not in base_snapshot
+                )
+                if not seq_safe:
+                    tainted_set = ctx.tainted_params.setdefault(target_fn, set())
+                    for fnode in func_defs[target_fn]:
+                        pos_params, _, vararg, _ = _get_params(fnode, False)
+                        if pos_params:
+                            tainted_set.add(pos_params[0])
+                        elif vararg:
+                            tainted_set.add(vararg)
         if cname not in func_defs:
             continue
         is_method = isinstance(node.func, ast.Attribute)
+        tainted_set = ctx.tainted_params.setdefault(cname, set())
         for fnode in func_defs[cname]:
-            pos_params, all_params, vararg, kwarg = _func_param_names(fnode, is_method_call=is_method)
-            tainted_set = ctx.tainted_params.setdefault(cname, set())
+            pos_params, all_params, vararg, kwarg = _get_params(fnode, is_method)
             for idx, arg_expr in enumerate(node.args):
-                if is_constructed_or_tainted(arg_expr, base_snapshot, allow_return_funcs=False):
+                if not _is_safe_expr(arg_expr, base_snapshot):
                     if idx < len(pos_params):
                         tainted_set.add(pos_params[idx])
                     elif vararg:
                         tainted_set.add(vararg)
             for kw in node.keywords:
-                if is_constructed_or_tainted(kw.value, base_snapshot, allow_return_funcs=False):
+                if not _is_safe_expr(kw.value, base_snapshot):
                     if kw.arg in all_params:
                         tainted_set.add(kw.arg)
                     elif kwarg:
                         tainted_set.add(kwarg)
-
-    # Propagate assignments from one-hop tainted helper return calls (e.g. m = g()).
-    if ctx.tainted_return_funcs:
-        changed = True
-        while changed:
-            changed = False
-            for names, value in assignments:
-                if not names:
-                    continue
-                if is_constructed_or_tainted(value, ctx, allow_return_funcs=True):
-                    for name in names:
-                        if name not in ctx:
-                            ctx.add(name)
-                            changed = True
 
     return ctx
 
@@ -278,9 +334,9 @@ def _extra_param_names(call_node, suspicious_names):
 
 def is_relative_package_import(call_node, suspicious_names, extra_names=None):
     """True for importlib.import_module('.' + plain_name, package=__package__)."""
-    if not call_node.args:
+    arg = import_module_arg(call_node)
+    if arg is None:
         return False
-    arg = call_node.args[0]
     if not (isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add)):
         return False
     if not (_is_dots_literal(arg.left) and isinstance(arg.right, ast.Name)):
@@ -295,10 +351,11 @@ def is_relative_package_import(call_node, suspicious_names, extra_names=None):
 
 
 def import_module_severity(call_node, suspicious_names):
-    """Return 'critical' for constructed/decoded/tainted args, else 'high'."""
+    """Return 'high' only for a clean bare Name / relative package import; else 'critical'."""
     extra = _extra_param_names(call_node, suspicious_names)
     if is_relative_package_import(call_node, suspicious_names, extra_names=extra):
         return "high"
-    if call_node.args and is_constructed_or_tainted(call_node.args[0], suspicious_names, extra_names=extra):
-        return "critical"
-    return "high"
+    arg = import_module_arg(call_node)
+    if arg is not None and _is_safe_expr(arg, suspicious_names, extra_names=extra):
+        return "high"
+    return "critical"

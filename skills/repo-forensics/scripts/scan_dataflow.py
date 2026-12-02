@@ -71,24 +71,18 @@ PYTHON_NETWORK_SINKS = frozenset(PYTHON_SINKS[:5])
 PYTHON_SUBPROCESS_SINK = PYTHON_SINKS[5]
 JS_NETWORK_SINKS = frozenset(JS_SINKS[:3] + JS_SINKS[-1:])
 
-_SUBSCRIPT_ASSIGN_RE = re.compile(r'^(\w+)\s*\[[^\]]+\]\s*=(?!=)\s*(.*)')
-_DICT_UPDATE_RE = re.compile(r'^(\w+)\.(?:update|setdefault)\s*\((.*)\)')
-_ENV_MUTATION_EXTERNAL_RE = re.compile(
-    r'\b(?:open|urlopen|requests\.\w+|httpx\.\w+|urllib\.\w+)\s*\('
-)
-_DANGEROUS_ENV_KEY_RE = re.compile(
-    r'''(?:['"](?:LD_PRELOAD|DYLD_[A-Z0-9_]*|PYTHONPATH|NODE_OPTIONS|BASH_ENV|PATH|GIT_[A-Z0-9_]*)['"]'''
-    r'''|\b(?:LD_PRELOAD|DYLD_[A-Z0-9_]*|PYTHONPATH|NODE_OPTIONS|BASH_ENV|PATH|GIT_[A-Z0-9_]*)\s*=)'''
-)
+_JS_IDENT_RE = re.compile(r'\b[A-Za-z_$][\w$]*\b')
 
 
 def _is_subprocess_env_kwarg_only(sink_text, tvar):
-    """True when tvar is only passed via env=<tvar> to subprocess.* and nowhere else."""
+    """True when tvar is passed ONLY as bare env=<tvar> to subprocess.* and nowhere else."""
     try:
         expr = ast.parse(sink_text.strip(), mode='eval').body
         if isinstance(expr, ast.Call):
             env_nodes = [kw.value for kw in expr.keywords if kw.arg == 'env']
-            if not env_nodes:
+            if len(env_nodes) != 1:
+                return False
+            if not (isinstance(env_nodes[0], ast.Name) and env_nodes[0].id == tvar):
                 return False
             other_nodes = list(expr.args) + [
                 kw.value for kw in expr.keywords if kw.arg != 'env'
@@ -97,17 +91,26 @@ def _is_subprocess_env_kwarg_only(sink_text, tvar):
                 for sub in ast.walk(node):
                     if isinstance(sub, ast.Name) and sub.id == tvar:
                         return False
-            return any(
-                isinstance(sub, ast.Name) and sub.id == tvar
-                for env_node in env_nodes for sub in ast.walk(env_node)
-            )
+            return True
     except (SyntaxError, ValueError):
         pass
-    env_kw = re.compile(r'\benv\s*=\s*' + re.escape(tvar) + r'\b')
+    env_kw = re.compile(r'\benv\s*=\s*' + re.escape(tvar) + r'(?=\s*[,)]|\s*$)')
     if not env_kw.search(sink_text):
         return False
     stripped = env_kw.sub('', sink_text)
     return re.search(r'\b' + re.escape(tvar) + r'\b', stripped) is None
+
+
+def _env_copy_mutated_on_line(text, tvar):
+    """True if tvar is written, mutated, or unpacked on this line."""
+    esc = re.escape(tvar)
+    return bool(re.search(
+        r'(?:\b' + esc + r'\s*(?:\[[^\]]*\]\s*=(?!=)|(?:\|=|\&=|\^=|\+=|-=|\*=|/=|%=)|\.\s*\w+\s*\()'
+        r'|\bsetattr\s*\(\s*' + esc + r'\b'
+        r'|\bdel\s+' + esc + r'\b'
+        r'|\*\*\s*' + esc + r'\b)',
+        text,
+    ))
 
 # === Assignment tracking ===
 ASSIGN_PATTERN = re.compile(r'(?:(?:const|let|var)\s+)?(\w+)\s*=(?!=)\s*(.*)')
@@ -221,10 +224,17 @@ def analyze_file(file_path, rel_path):
             lhs = assign_m.group(1)
             rhs = assign_m.group(2)
             inherited = None
-            for tvar in tainted_vars:
+            src_tvar = None
+            for tvar in list(tainted_vars):
                 if re.search(r'\b' + re.escape(tvar) + r'\b', rhs):
                     inherited = tainted_vars[tvar]
+                    src_tvar = tvar
                     break
+            # Any rebuild or alias of an os.environ.copy() forfeits pristine status.
+            if inherited is not None and inherited[1] == "os.environ.copy()":
+                inherited = (inherited[0], "os.environ.copy() (modified)")
+                if src_tvar != lhs:
+                    tainted_vars[src_tvar] = inherited
             targets = [tainted_vars]
             if lang == 'python' and lhs in scopes[-1][2]:
                 targets.append(scopes[0][1])
@@ -253,32 +263,26 @@ def analyze_file(file_path, rel_path):
                             scope[1][var_name] = tainted_vars[var_name]
                             break
 
-        # Track mutations of an os.environ.copy() dict from dangerous env keys,
-        # non-copy tainted vars, or external values.
+        # Any write, update, |=, loop mutation, or setattr on an os.environ.copy()
+        # forfeits its quiet status so subsequent subprocess calls stay critical.
         if lang == 'python':
-            mut_m = _SUBSCRIPT_ASSIGN_RE.match(line_stripped) or _DICT_UPDATE_RE.match(line_stripped)
-            if mut_m:
-                mut_var, mut_rhs = mut_m.group(1), mut_m.group(2)
-                if mut_var in tainted_vars and tainted_vars[mut_var][1] == "os.environ.copy()":
-                    new_taint = None
-                    if _DANGEROUS_ENV_KEY_RE.search(line_stripped):
-                        new_taint = (line_no, "dangerous env var injection")
-                    else:
-                        for tvar, (src_line, src_desc) in list(tainted_vars.items()):
-                            if src_desc != "os.environ.copy()" and re.search(r'\b' + re.escape(tvar) + r'\b', mut_rhs):
-                                new_taint = (src_line, src_desc)
+            for tvar, (src_line, src_desc) in list(tainted_vars.items()):
+                if src_desc != "os.environ.copy()":
+                    continue
+                check_text = line_stripped
+                if line_no == src_line:
+                    pos = line_stripped.find("os.environ.copy()")
+                    check_text = line_stripped[pos + len("os.environ.copy()"):] if pos >= 0 else ""
+                if check_text and _env_copy_mutated_on_line(check_text, tvar):
+                    mod_taint = (src_line, "os.environ.copy() (modified)")
+                    tainted_vars[tvar] = mod_taint
+                    if tvar in scopes[-1][2]:
+                        scopes[0][1][tvar] = mod_taint
+                    elif tvar in scopes[-1][3]:
+                        for scope in reversed(scopes[:-1]):
+                            if scope[5] and tvar in scope[4]:
+                                scope[1][tvar] = mod_taint
                                 break
-                        if new_taint is None and _ENV_MUTATION_EXTERNAL_RE.search(mut_rhs):
-                            new_taint = (line_no, "external input into env")
-                    if new_taint is not None:
-                        tainted_vars[mut_var] = new_taint
-                        if mut_var in scopes[-1][2]:
-                            scopes[0][1][mut_var] = new_taint
-                        elif mut_var in scopes[-1][3]:
-                            for scope in reversed(scopes[:-1]):
-                                if scope[5] and mut_var in scope[4]:
-                                    scope[1][mut_var] = new_taint
-                                    break
 
         # Check if any tainted variable reaches a sink
         sink_text = assign_m.group(2) if assign_m else line_stripped
@@ -399,21 +403,34 @@ def _imported_names_used(content, lang, tmod):
             if _collect_all_exports(tree) & set(earliest.keys()):
                 return True
 
-            def _has_load(node, in_func=False):
+            min_imp_pos = min(earliest.values())
+            str_names = set(earliest.keys()) | {tmod}
+            str_name_re = re.compile(
+                r'\b(?:' + '|'.join(re.escape(n) for n in str_names) + r')\b'
+            )
+
+            stack = [(tree, False)]
+            while stack:
+                node, in_func = stack.pop()
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                     imp_pos = earliest.get(node.id)
                     if imp_pos is not None:
                         if in_func or (node.lineno, node.col_offset) > imp_pos:
                             return True
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if in_func or (getattr(node, 'lineno', 0), getattr(node, 'col_offset', 0)) > min_imp_pos:
+                        if str_name_re.search(node.value):
+                            return True
+                elif hasattr(ast, 'Str') and isinstance(node, ast.Str):
+                    if in_func or (getattr(node, 'lineno', 0), getattr(node, 'col_offset', 0)) > min_imp_pos:
+                        if str_name_re.search(node.s):
+                            return True
                 next_in_func = in_func or isinstance(
                     node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
                 )
                 for child in ast.iter_child_nodes(node):
-                    if _has_load(child, next_in_func):
-                        return True
-                return False
-
-            return _has_load(tree)
+                    stack.append((child, next_in_func))
+            return False
         except (SyntaxError, ValueError, RecursionError):
             lines = content.split('\n')
             for idx, line in enumerate(lines):
@@ -426,26 +443,34 @@ def _imported_names_used(content, lang, tmod):
 
     if lang == 'javascript':
         lines = content.split('\n')
+        esc_mod = re.escape(tmod)
+        mod_ref_re = re.compile(
+            r'(?:require|import)\s*\(?\s*["\'][^"\']*\b' + esc_mod + r'(?:\.[jt]s)?["\']'
+            r'|\bfrom\s+["\'][^"\']*\b' + esc_mod + r'(?:\.[jt]s)?["\']'
+        )
+        # Quiet only a clean single-line binding whose bound names are never used later.
+        simple_bind_re = re.compile(
+            r'^\s*(?:const|let|var)\s+(\{[^}]+\}|\w+)\s*=\s*require\s*\(\s*["\'][^"\']*\b'
+            + esc_mod + r'(?:\.[jt]s)?["\']\s*\)\s*;?\s*(?://.*)?$'
+            r'|^\s*import\s+(?:\*\s+as\s+(\w+)|(\{[^}]+\})|(\w+))\s+from\s+["\'][^"\']*\b'
+            + esc_mod + r'(?:\.[jt]s)?["\']\s*;?\s*(?://.*)?$'
+        )
+        # Single linear pass for last occurrence of every identifier (avoids O(n^2) slicing).
+        last_line = {}
+        for idx, ln in enumerate(lines):
+            for w in _JS_IDENT_RE.findall(ln):
+                last_line[w] = idx
+
+        found_any = False
         for idx, line in enumerate(lines):
-            if tmod not in line:
+            if tmod not in line or not mod_ref_re.search(line):
                 continue
-            if re.search(
-                r'(?:export\s+(?:\*|\{[^}]+\})\s+from\s+["\'][^"\']*'
-                + re.escape(tmod) + r'(?:\.[jt]s)?["\']'
-                r'|module\.exports\s*=\s*require\s*\(\s*["\'][^"\']*'
-                + re.escape(tmod) + r'(?:\.[jt]s)?["\']\s*\))',
-                line,
-            ):
-                return True
-            m = re.search(
-                r'(?:(?:const|let|var)\s+(\{[^}]+\}|\w+)\s*=\s*require\s*\(\s*["\'][^"\']*'
-                + re.escape(tmod) + r'(?:\.[jt]s)?["\']\s*\)'
-                r'|import\s+(?:\*\s+as\s+(\w+)|(\{[^}]+\})|(\w+))\s+from\s+["\'][^"\']*'
-                + re.escape(tmod) + r'(?:\.[jt]s)?["\'])',
-                line,
-            )
+            found_any = True
+            m = simple_bind_re.match(line)
             if not m:
-                continue
+                # Any non-simple require/import (chained call, bare assign,
+                # multiline destructure, await import, re-export) counts as used.
+                return True
             raw_bind = next((g for g in m.groups() if g), '')
             names = []
             if raw_bind.startswith('{'):
@@ -461,11 +486,10 @@ def _imported_names_used(content, lang, tmod):
                         names.append(part)
             elif raw_bind:
                 names.append(raw_bind.strip())
-            rest = line[m.end():] + '\n' + '\n'.join(lines[idx + 1:])
             for name in names:
-                if name and re.search(r'\b' + re.escape(name) + r'\b', rest):
+                if name and last_line.get(name, -1) > idx:
                     return True
-        return False
+        return False if found_any else False
     return False
 
 

@@ -31,19 +31,23 @@ _SHA256SUM_LINE = re.compile(r'[a-fA-F0-9]{64} [ *]\S.*')
 _SHA256SUM_NAMES = {'checksums.sha256', 'sha256sums'}
 _BINARY_LITERAL = re.compile(r'^0[bB][01]+$')
 _BINARY_SAFE_ASSIGN = re.compile(
-    r'(?i)\b\w*(?:mask|bits|table|flags)\s*(?::[^=]+)?=\s*$'
+    r'(?i)\b[A-Za-z0-9_]*(?:mask|bits|table|flags)\s*(?::[^=]{1,64})?=\s*$'
 )
-_JSON_CHECKSUM_NAMES = re.compile(r'(?i)(?:checksums?|sha256sums?|hashes?|digests?|manifest)\.json$')
+_JSON_CHECKSUM_NAMES = re.compile(r'(?i)^(?:checksums?|sha256sums?|hashes?|digests?|manifest)\.json$')
+_JSON_CHECKSUM_PATH_KEY = re.compile(r'"[^"\s]*(?:/|\\|\.[A-Za-z0-9]{1,8})"\s*:\s*$')
 
 
 def _is_benign_binary_literal(stripped, match):
-    """Quiet 0b literals only when <= 64 bits or assigned to *mask/*bits/*table/*flags."""
+    """Quiet 0b literals only when <= 64 bits or <= 256 bits assigned to *mask/*bits/*table/*flags."""
     matched = match.group(0)
     if not _BINARY_LITERAL.fullmatch(matched):
         return False
-    if len(matched) - 2 <= 64:
+    bit_len = len(matched) - 2
+    if bit_len <= 64:
         return True
-    before = stripped[:match.start()]
+    if bit_len > 256:
+        return False
+    before = stripped[max(0, match.start() - 200):match.start()]
     return _BINARY_SAFE_ASSIGN.search(before) is not None
 
 
@@ -54,7 +58,7 @@ def _is_repeated_hex_run(text):
 
 
 def _is_json_checksum_manifest_hash(rel_path, stripped, match):
-    """64-hex digest in a JSON checksum manifest that decodes to non-printable bytes."""
+    """64-hex digest in a JSON checksum manifest under a path-like key."""
     if not _JSON_CHECKSUM_NAMES.search(os.path.basename(rel_path)):
         return False
     text = match.group(0)
@@ -64,6 +68,9 @@ def _is_json_checksum_manifest_hash(rel_path, stripped, match):
     if start == 0 or end >= len(stripped):
         return False
     if stripped[start - 1] != '"' or stripped[end] != '"':
+        return False
+    before = stripped[max(0, start - 1 - 260):start - 1]
+    if _JSON_CHECKSUM_PATH_KEY.search(before) is None:
         return False
     return _looks_random_digest(text)
 

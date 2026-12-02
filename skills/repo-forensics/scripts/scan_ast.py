@@ -668,9 +668,9 @@ class ObfuscationVisitor(ast.NodeVisitor):
                 node.func.attr == 'import_module' and
                 isinstance(node.func.value, ast.Name) and
                 node.func.value.id == 'importlib'):
-            _str_types = (ast.Constant,) + ((ast.Str,) if hasattr(ast, 'Str') else ())
-            if node.args and not isinstance(node.args[0], _str_types):
-                import _ast_import_classify
+            import _ast_import_classify
+            mod_arg = _ast_import_classify.import_module_arg(node)
+            if mod_arg is not None and not _ast_import_classify.is_plain_str_literal(mod_arg):
                 sev = _ast_import_classify.import_module_severity(
                     node, getattr(self, '_suspicious_import_names', frozenset())
                 )

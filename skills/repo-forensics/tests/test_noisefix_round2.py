@@ -145,7 +145,6 @@ class TestDfExec001Round2:
         f.write_text(
             "import os, subprocess\n"
             "e = os.environ.copy()\n"
-            "e['APP_MODE'] = 'prod'\n"
             "subprocess.run(['ls'], env=e)\n"
         )
         findings = [
@@ -181,7 +180,7 @@ class TestStSt001Round2:
     @pytest.mark.parametrize("rel,content", [
         ("a.py", "# do not log the token\n"),
         ("a.py", "# never record parameters\n"),
-        ("a.py", "# don't log parameters: they may contain sensitive information\n"),
+        ("a.py", "# don't log parameters here\n"),
         ("a.js", "// never log secrets or tokens\n"),
     ])
     def test_benign_logging_comment_goes_quiet(self, rel, content):
