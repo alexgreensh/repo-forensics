@@ -9,10 +9,12 @@ Uses json.load() for structured analysis (not regex on raw text).
 Created by Alex Greenshpun
 """
 
+import ast
 import json
 import os
 import re
 import shlex
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +22,7 @@ import autoexec_parsers as parsers
 import forensics_core as core
 
 SCANNER_NAME = "devcontainer"
+MAX_PKG_JSON_BYTES = 1024 * 1024
 
 TARGET_FILENAMES = {"devcontainer.json", ".devcontainer.json"}
 
@@ -45,9 +48,11 @@ _SHELLS = {
     "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
 }
 _INTERP_RE = re.compile(r"^(?:python[0-9.]*|node|deno|bun|perl|ruby|php)$", re.I)
-_PY_LITERAL_PRINT_RE = re.compile(
-    r"^\s*print\s*\(\s*(?:'[^'\\]*'|\"[^\"\\]*\")\s*\)\s*$"
-)
+_MAKE_READONLY_FLAGS = {
+    "--version", "-v", "--help", "-h", "-n",
+    "--just-print", "--dry-run", "--recon", "-q", "--question",
+}
+_BUILD_INFO_FLAGS = {"--version", "-v", "-V", "--help", "-h", "--list", "-l"}
 _PKG_RUN_SUBCMDS = {
     "npm": {"run", "run-script", "start", "test", "exec"},
     "pnpm": {"run", "start", "test", "exec"},
@@ -67,21 +72,182 @@ _REPO_PREFIXES = (
 )
 
 
-def _load_pkg_scripts(devcontainer_path):
-    """Load scripts from a sibling or parent package.json when present."""
-    parent = os.path.dirname(os.path.abspath(devcontainer_path))
-    candidates = [os.path.join(parent, "package.json"), os.path.join(os.path.dirname(parent), "package.json")]
-    for path in candidates:
-        if not os.path.isfile(path):
-            continue
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                obj, failed = parsers.parse_json_lenient(f.read())
-            if not failed and isinstance(obj, dict) and isinstance(obj.get("scripts"), dict):
-                return {str(k): str(v) for k, v in obj["scripts"].items()}
-        except (OSError, UnicodeDecodeError):
-            continue
+def _infer_repo_root(file_path, rel_path):
+    """Derive the scan root from file_path and rel_path when repo_root is omitted."""
+    root = os.path.abspath(file_path)
+    rel_parts = [p for p in rel_path.replace("\\", "/").split("/") if p and p != "."]
+    for _ in range(max(len(rel_parts), 1)):
+        root = os.path.dirname(root)
+    return root
+
+
+def _is_within_root(path, real_root):
+    """Return True if path resolves inside real_root (blocks parent walks and outside symlinks)."""
+    try:
+        real_target = os.path.realpath(path)
+        return os.path.commonpath([real_root, real_target]) == real_root
+    except (OSError, ValueError):
+        return False
+
+
+def _is_regular_file_within_root(path, real_root):
+    if not _is_within_root(path, real_root):
+        return False
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _load_pkg_scripts(devcontainer_path, repo_root):
+    """Load scripts from package.json inside repo_root, bounded by root and file size."""
+    if not repo_root:
+        return {}
+    real_root = os.path.realpath(repo_root)
+    cur_dir = os.path.dirname(os.path.abspath(devcontainer_path))
+    while _is_within_root(cur_dir, real_root):
+        path = os.path.join(cur_dir, "package.json")
+        if _is_regular_file_within_root(path, real_root):
+            try:
+                if os.path.getsize(path) <= MAX_PKG_JSON_BYTES:
+                    with open(path, "r", encoding="utf-8") as f:
+                        raw = f.read(MAX_PKG_JSON_BYTES + 1)
+                    if len(raw.encode("utf-8")) <= MAX_PKG_JSON_BYTES:
+                        obj, failed = parsers.parse_json_lenient(raw)
+                        if not failed and isinstance(obj, dict) and isinstance(obj.get("scripts"), dict):
+                            return {str(k): str(v) for k, v in obj["scripts"].items()}
+            except (OSError, UnicodeDecodeError):
+                pass
+        if os.path.realpath(cur_dir) == real_root:
+            break
+        parent = os.path.dirname(cur_dir)
+        if parent == cur_dir:
+            break
+        cur_dir = parent
     return {}
+
+
+def _is_repo_python_module(mod_name, repo_root):
+    """Return True if a python -m target resolves to a module or package inside repo_root."""
+    if not mod_name or not repo_root:
+        return False
+    parts = mod_name.split(".")
+    if any(not p.isidentifier() for p in parts):
+        return False
+    real_root = os.path.realpath(repo_root)
+    for base_dir in (real_root, os.path.join(real_root, "src")):
+        if not _is_within_root(base_dir, real_root):
+            continue
+        mod_file = os.path.join(base_dir, *parts[:-1], parts[-1] + ".py")
+        pkg_dir = os.path.join(base_dir, *parts)
+        candidates = (
+            mod_file,
+            os.path.join(pkg_dir, "__init__.py"),
+            os.path.join(pkg_dir, "__main__.py"),
+        )
+        if any(_is_regular_file_within_root(c, real_root) for c in candidates):
+            return True
+    return False
+
+
+def _is_const_expr(node):
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Not)):
+        return _is_const_expr(node.operand)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_is_const_expr(elt) for elt in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(
+            (k is None or _is_const_expr(k)) and _is_const_expr(v)
+            for k, v in zip(node.keys, node.values)
+        )
+    return False
+
+
+def _is_python_print_only(code):
+    """Return True when inline Python code only calls print() with literal arguments."""
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError:
+        return False
+    if not tree.body:
+        return True
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+            return False
+        call = stmt.value
+        if not isinstance(call.func, ast.Name) or call.func.id != "print":
+            return False
+        if not all(_is_const_expr(a) for a in call.args):
+            return False
+        if not all(_is_const_expr(kw.value) for kw in call.keywords):
+            return False
+    return True
+
+
+def _is_readonly_build_runner(base, rest):
+    """Return True for version, help, list, or dry-run build-runner queries."""
+    for arg in rest:
+        if arg == "--":
+            break
+        if base in ("make", "gmake"):
+            if arg in _MAKE_READONLY_FLAGS:
+                return True
+            if arg.startswith("-") and not arg.startswith("--") and re.search(r"[nvhq]", arg[1:]):
+                return True
+        elif arg in _BUILD_INFO_FLAGS:
+            return True
+    return False
+
+
+def _split_shell_segments(cmd_str):
+    """Split shell command text on unquoted &&, ||, ;, |, or newline."""
+    segs, buf = [], []
+    in_single = False
+    in_double = False
+    i, n = 0, len(cmd_str)
+    while i < n:
+        ch = cmd_str[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(cmd_str[i + 1])
+            i += 2
+            continue
+        if in_double:
+            buf.append(ch)
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+        elif ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+        elif ch in ";\n":
+            segs.append("".join(buf))
+            buf = []
+            i += 1
+        elif ch == "|" or (ch == "&" and i + 1 < n and cmd_str[i + 1] == "&"):
+            segs.append("".join(buf))
+            buf = []
+            i += 2 if (i + 1 < n and cmd_str[i + 1] == ch) else 1
+        else:
+            buf.append(ch)
+            i += 1
+    if buf:
+        segs.append("".join(buf))
+    return segs
 
 
 def _strip_wrappers(toks):
@@ -100,7 +266,7 @@ def _strip_wrappers(toks):
     return toks[i:]
 
 
-def _argv_runs_repo_code(toks, depth=0, is_host=False, pkg_scripts=None):
+def _argv_runs_repo_code(toks, depth=0, is_host=False, pkg_scripts_getter=None, repo_root=None):
     """Return True if a parsed argv runs a repo script, package-manager script, or shell eval."""
     if depth > 3:
         return False
@@ -118,24 +284,27 @@ def _argv_runs_repo_code(toks, depth=0, is_host=False, pkg_scripts=None):
     if base in ("eval", "source", "."):
         return True
     if base in _BUILD_RUNNERS:
-        return True
+        return not _is_readonly_build_runner(base, rest)
     if base in _PKG_RUN_SUBCMDS:
         pos = [a for a in rest if not a.startswith("-")]
         sub = pos[0].lower() if pos else ""
         if sub not in _PKG_RUN_SUBCMDS[base]:
             return False
+        if sub in ("run", "run-script", "exec", "x") and len(pos) < 2:
+            return False
         if is_host:
             return True
         script = pos[1] if sub in ("run", "run-script") and len(pos) > 1 else sub
+        pkg_scripts = pkg_scripts_getter() if callable(pkg_scripts_getter) else (pkg_scripts_getter or {})
         if pkg_scripts and script in pkg_scripts:
-            if _shell_str_runs_repo_code(pkg_scripts[script], depth + 1, is_host, pkg_scripts):
+            if _shell_str_runs_repo_code(pkg_scripts[script], depth + 1, is_host, pkg_scripts_getter, repo_root):
                 return True
         return script.lower() not in _SAFE_CONTAINER_PKG_SCRIPTS
 
     if base in _SHELLS:
         for j, arg in enumerate(rest):
             if arg.lower() in ("-c", "/c", "-command") and j + 1 < len(rest):
-                return _shell_str_runs_repo_code(rest[j + 1], depth + 1, is_host, pkg_scripts)
+                return _shell_str_runs_repo_code(rest[j + 1], depth + 1, is_host, pkg_scripts_getter, repo_root)
             if arg.startswith("-"):
                 continue
             return True
@@ -143,11 +312,14 @@ def _argv_runs_repo_code(toks, depth=0, is_host=False, pkg_scripts=None):
 
     if _INTERP_RE.match(base):
         for j, arg in enumerate(rest):
-            if arg == "-m":
+            if arg == "-m" or (arg.startswith("-m") and len(arg) > 2):
+                mod = rest[j + 1] if arg == "-m" and j + 1 < len(rest) else (arg[2:] if len(arg) > 2 else "")
+                if base.startswith("python") and mod and repo_root:
+                    return _is_repo_python_module(mod, repo_root)
                 return False
             if re.match(r"^-[a-zA-Z]*[ce]$", arg) and j + 1 < len(rest):
                 code = rest[j + 1]
-                if base.startswith("python") and _PY_LITERAL_PRINT_RE.match(code):
+                if base.startswith("python") and _is_python_print_only(code):
                     return False
                 return True
             if arg.startswith("-"):
@@ -158,10 +330,10 @@ def _argv_runs_repo_code(toks, depth=0, is_host=False, pkg_scripts=None):
     return False
 
 
-def _shell_str_runs_repo_code(cmd_str, depth=0, is_host=False, pkg_scripts=None):
+def _shell_str_runs_repo_code(cmd_str, depth=0, is_host=False, pkg_scripts_getter=None, repo_root=None):
     if not cmd_str or depth > 3:
         return False
-    for seg in re.split(r"(?:&&|\|\||[;|\n])", cmd_str):
+    for seg in _split_shell_segments(cmd_str):
         s = seg.strip()
         if not s:
             continue
@@ -169,16 +341,16 @@ def _shell_str_runs_repo_code(cmd_str, depth=0, is_host=False, pkg_scripts=None)
             toks = shlex.split(s)
         except ValueError:
             toks = s.split()
-        if _argv_runs_repo_code(toks, depth, is_host, pkg_scripts):
+        if _argv_runs_repo_code(toks, depth, is_host, pkg_scripts_getter, repo_root):
             return True
     return False
 
 
-def _runs_repo_code(cmd_str, argv=None, is_host=False, pkg_scripts=None):
+def _runs_repo_code(cmd_str, argv=None, is_host=False, pkg_scripts_getter=None, repo_root=None):
     """Return True if a lifecycle command runs repo code, a package-manager script, or shell eval."""
     if argv is not None:
-        return _argv_runs_repo_code(argv, 0, is_host, pkg_scripts)
-    return _shell_str_runs_repo_code(cmd_str, 0, is_host, pkg_scripts)
+        return _argv_runs_repo_code(argv, 0, is_host, pkg_scripts_getter, repo_root)
+    return _shell_str_runs_repo_code(cmd_str, 0, is_host, pkg_scripts_getter, repo_root)
 
 
 def _commands_to_entries(value):
@@ -205,7 +377,7 @@ def _has_secret_path(text):
     return None
 
 
-def scan_devcontainer(file_path, rel_path):
+def scan_devcontainer(file_path, rel_path, repo_root=None):
     findings = []
     try:
         with open(file_path, "r", encoding="utf-8") as f:
@@ -304,7 +476,14 @@ def scan_devcontainer(file_path, rel_path):
                 ))
 
     # --- Lifecycle commands ---
-    pkg_scripts = _load_pkg_scripts(file_path)
+    resolved_root = repo_root if repo_root is not None else _infer_repo_root(file_path, rel_path)
+    pkg_cache = {}
+
+    def _get_pkg_scripts():
+        if "scripts" not in pkg_cache:
+            pkg_cache["scripts"] = _load_pkg_scripts(file_path, resolved_root)
+        return pkg_cache["scripts"]
+
     for cmd_name in LIFECYCLE_COMMANDS:
         raw = data.get(cmd_name)
         if raw is None:
@@ -329,7 +508,10 @@ def scan_devcontainer(file_path, rel_path):
                     category="remote-code-execution"
                 ))
 
-            if _runs_repo_code(cmd, argv, is_host=(cmd_name == "initializeCommand"), pkg_scripts=pkg_scripts):
+            if _runs_repo_code(
+                cmd, argv, is_host=(cmd_name == "initializeCommand"),
+                pkg_scripts_getter=_get_pkg_scripts, repo_root=resolved_root,
+            ):
                 if cmd_name == "initializeCommand":
                     findings.append(core.Finding(
                         scanner=SCANNER_NAME, severity="high",
@@ -376,7 +558,7 @@ def main():
     for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=True):
         basename = os.path.basename(file_path)
         if basename in TARGET_FILENAMES:
-            all_findings.extend(scan_devcontainer(file_path, rel_path))
+            all_findings.extend(scan_devcontainer(file_path, rel_path, repo_root=repo_path))
 
     core.output_findings(all_findings, args.format, SCANNER_NAME)
 

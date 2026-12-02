@@ -85,6 +85,14 @@ _DL_EXEC_KW_RE = re.compile(
     r"(?i)(?:^|[;&|]\s*)" + _WRAPPER_S + r"(?:eval|exec|source|\.|[\"']?" + _INTERP_S + r"[\"']?)(?:\s|$)"
 )
 _WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs"}
+_SHELL_BASES = {
+    "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash",
+    "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
+}
+_INLINE_EXEC_CALL_RE = re.compile(
+    r"\b(?:exec|eval|compile|runpy|subprocess|os\.system|os\.popen|os\.exec\w*|"
+    r"require|child_process|system|popen|dofile|loadfile|include|require_once|source)\b"
+)
 _INTERP_BASE_RE = re.compile(
     r"^(?:sh|bash|zsh|dash|ksh|csh|tcsh|fish|ash|python[0-9.]*|node|deno|bun|"
     r"perl|ruby|php|lua|osascript|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|\$\{?shell\}?)$",
@@ -195,8 +203,10 @@ def _matches_dl_path(tok, path):
     if t == path:
         return True
     return not path.startswith(("/", "./", "../", "$")) and t == "./" + path
-def _tokens_exec_dl_path(toks, path):
+def _tokens_exec_dl_path(toks, path, depth=0):
     """Return True only when tokens execute path as the program/script, not as a data argument."""
+    if depth > 2:
+        return False
     i = 0
     while i < len(toks):
         t = toks[i]
@@ -231,7 +241,23 @@ def _tokens_exec_dl_path(toks, path):
                 # python -m <module> <data_args...>: only the module is executed, not later file args.
                 return j + 1 < len(rest) and _matches_dl_path(rest[j + 1], path)
             if re.match(r"^-[a-zA-Z]*[ce]$", arg):
-                return j + 1 < len(rest) and path in rest[j + 1]
+                if j + 1 >= len(rest) or path not in rest[j + 1]:
+                    return False
+                code = rest[j + 1]
+                if base in _SHELL_BASES or base.startswith("$"):
+                    for sub in re.split(r"(?:&&|\|\||[;|\n])", code):
+                        sub_s = sub.strip()
+                        if not sub_s:
+                            continue
+                        try:
+                            sub_toks = shlex.split(sub_s)
+                        except ValueError:
+                            sub_toks = sub_s.split()
+                        if _tokens_exec_dl_path(sub_toks, path, depth + 1):
+                            return True
+                    return False
+                # Inline interpreter code (python -c, node -e): require execution call, not print/literal.
+                return bool(_INLINE_EXEC_CALL_RE.search(code))
             if arg.startswith("-"):
                 j += 1
                 continue
