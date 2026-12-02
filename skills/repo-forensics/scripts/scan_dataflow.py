@@ -446,15 +446,10 @@ def _analyze_python_tainted_module(content, source_pats):
                 if _called_names(fn) & (direct_methods | tainted_funcs):
                     tainted_methods.add(m)
 
-        ctor_reaches = False
-        for ctor in ('__init__', '__new__'):
-            for fn in methods.get(ctor, ()):
-                if ctor in direct_methods or (_called_names(fn) & (tainted_methods | tainted_funcs)):
-                    ctor_reaches = True
-                    break
-            if ctor_reaches:
-                break
-
+        ctor_reaches = any(
+            ctor in direct_methods or (_called_names(fn) & (tainted_methods | tainted_funcs))
+            for ctor in ('__init__', '__new__') for fn in methods.get(ctor, ())
+        )
         if not ctor_reaches:
             benign_classes[cname] = tainted_methods
 
@@ -470,72 +465,95 @@ def _expr_binding_key(node):
     return None
 
 
+def _target_keys(node):
+    """Yield simple Name or Name.attr keys from an assignment target."""
+    key = _expr_binding_key(node)
+    if key is not None:
+        yield key
+    elif isinstance(node, (ast.Tuple, ast.List, ast.Starred)):
+        for elt in (node.elts if not isinstance(node, ast.Starred) else (node.value,)):
+            yield from _target_keys(elt)
+
+
 def _instance_calls_tainted_method(tree, ctor_calls):
-    """True only on an ast.Call of a tainted method on a constructed instance."""
-    inst_methods = {}
-
-    def _methods_for_expr(expr):
-        if id(expr) in ctor_calls:
-            return ctor_calls[id(expr)]
-        key = _expr_binding_key(expr)
-        return inst_methods.get(key) if key is not None else None
-
-    def _bind_target(tgt, methods):
-        key = _expr_binding_key(tgt)
-        if key is not None:
-            cur = inst_methods.setdefault(key, set())
-            before = len(cur)
-            cur.update(methods)
-            return len(cur) > before
+    """True on an ast.Call of a tainted method unless receiver is proven safe."""
+    all_tainted = set().union(*ctor_calls.values())
+    if not all_tainted:
         return False
 
-    # Collect assignments/aliases and local function signatures in one pass.
-    bindings = []
-    func_params = {}
-    calls = []
+    bindings, func_params, calls = [], {}, []
+    named_expr_t = getattr(ast, 'NamedExpr', ())
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
-            for tgt in node.targets:
-                bindings.append((tgt, node.value))
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            bindings.append((node.target, node.value))
-        elif hasattr(ast, 'NamedExpr') and isinstance(node, ast.NamedExpr):
+            bindings.extend((t, node.value) for t in node.targets)
+        elif (isinstance(node, ast.AnnAssign) and node.value is not None) or isinstance(node, named_expr_t):
             bindings.append((node.target, node.value))
         elif isinstance(node, ast.withitem) and node.optional_vars is not None:
             bindings.append((node.optional_vars, node.context_expr))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            params = [a.arg for a in getattr(node.args, 'posonlyargs', ())]
-            params.extend(a.arg for a in node.args.args)
-            func_params[node.name] = params
+            a = node.args
+            pos = [p.arg for p in getattr(a, 'posonlyargs', ())] + [p.arg for p in a.args]
+            func_params[node.name] = (
+                pos, set(pos) | {p.arg for p in a.kwonlyargs},
+                a.vararg.arg if a.vararg else None, a.kwarg.arg if a.kwarg else None,
+            )
         elif isinstance(node, ast.Call):
             calls.append(node)
 
-    changed = True
+    def _methods(expr):
+        if id(expr) in ctor_calls:
+            return ctor_calls[id(expr)]
+        key = _expr_binding_key(expr)
+        return inst.get(key) if key is not None else None
+
+    inst, changed = {}, True
     while changed:
         changed = False
         for tgt, val in bindings:
-            methods = _methods_for_expr(val)
-            if methods and _bind_target(tgt, methods):
+            key = _expr_binding_key(tgt)
+            if key is None:
+                for sk in _target_keys(tgt):
+                    if inst.get(sk, False) is not None:
+                        inst[sk], changed = None, True
+                continue
+            m, cur = _methods(val), inst.get(key, False)
+            if cur is not None and (m is None or cur is False or not m <= cur):
+                inst[key] = None if m is None else (set(m) if cur is False else (cur | m))
                 changed = True
+
+    tainted_attrs = {
+        id(n) for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and n.attr in all_tainted
+        and (_methods(n.value) is None or n.attr in _methods(n.value))
+    }
+    tainted_fns = set()
+    _has_fn = lambda e: any(id(s) in tainted_attrs or _expr_binding_key(s) in tainted_fns for s in ast.walk(e))
+
+    changed = bool(tainted_attrs)
+    while changed:
+        changed = False
+        for tgt, val in bindings:
+            if _has_fn(val):
+                new_k = set(_target_keys(tgt)) - tainted_fns
+                if new_k:
+                    tainted_fns.update(new_k)
+                    changed = True
         for call in calls:
             if isinstance(call.func, ast.Name) and call.func.id in func_params:
-                params = func_params[call.func.id]
-                for idx, arg in enumerate(call.args):
-                    if idx < len(params):
-                        methods = _methods_for_expr(arg)
-                        if methods and _bind_target(ast.Name(id=params[idx]), methods):
-                            changed = True
-                for kw in call.keywords:
-                    if kw.arg and kw.arg in params:
-                        methods = _methods_for_expr(kw.value)
-                        if methods and _bind_target(ast.Name(id=kw.arg), methods):
-                            changed = True
+                pos, all_kw, var, kwvar = func_params[call.func.id]
+                pairs = [(pos[i] if i < len(pos) else var, a) for i, a in enumerate(call.args)]
+                pairs += [(kw.arg if kw.arg in all_kw else kwvar, kw.value) for kw in call.keywords]
+                for pname, aval in pairs:
+                    if pname and ('name', pname) not in tainted_fns and _has_fn(aval):
+                        tainted_fns.add(('name', pname))
+                        changed = True
 
     for call in calls:
-        if isinstance(call.func, ast.Attribute):
-            methods = _methods_for_expr(call.func.value)
-            if methods and call.func.attr in methods:
-                return True
+        fn = call.func
+        if (isinstance(fn, ast.Attribute) and (id(fn) in tainted_attrs or _expr_binding_key(fn) in tainted_fns)
+                or isinstance(fn, ast.Name) and ('name', fn.id) in tainted_fns
+                or not isinstance(fn, (ast.Attribute, ast.Name)) and tainted_attrs):
+            return True
     return False
 
 
@@ -555,22 +573,15 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                             local = alias.asname or parts[0]
                             bound.append(((node.lineno, node.col_offset), local, 'module', tmod))
                 elif isinstance(node, ast.ImportFrom):
-                    mod = node.module or ''
-                    parts = mod.split('.') if mod else []
+                    parts = (node.module or '').split('.') if node.module else []
                     mod_matches = bool(parts) and (parts[0] == tmod or parts[-1] == tmod)
                     for alias in node.names:
-                        if mod_matches:
-                            if alias.name == '*':
+                        if mod_matches or alias.name == tmod:
+                            if (mod_matches and alias.name == '*') or alias.asname == alias.name:
                                 return True
-                            if alias.asname == alias.name:
-                                return True
-                            local = alias.asname or alias.name
-                            bound.append(((node.lineno, node.col_offset), local, 'symbol', alias.name))
-                        elif alias.name == tmod:
-                            if alias.asname == alias.name:
-                                return True
-                            local = alias.asname or alias.name
-                            bound.append(((node.lineno, node.col_offset), local, 'module', tmod))
+                            kind = 'symbol' if mod_matches else 'module'
+                            orig = alias.name if mod_matches else tmod
+                            bound.append(((node.lineno, node.col_offset), alias.asname or alias.name, kind, orig))
             if not bound:
                 return False
             earliest = {}
@@ -594,40 +605,28 @@ def _imported_names_used(content, lang, tmod, benign_classes=None):
                 node, parent, grandparent, in_func = stack.pop()
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                     imp_pos = earliest.get(node.id)
-                    if imp_pos is not None:
-                        if in_func or (node.lineno, node.col_offset) > imp_pos:
-                            if benign_classes:
-                                metas = bind_meta.get(node.id, ())
-                                if len(metas) == 1:
-                                    kind, orig = next(iter(metas))
-                                    if (
-                                        kind == 'module'
-                                        and isinstance(parent, ast.Attribute)
-                                        and parent.value is node
-                                        and parent.attr in benign_classes
-                                        and isinstance(grandparent, ast.Call)
-                                        and grandparent.func is parent
-                                    ):
-                                        ctor_calls[id(grandparent)] = benign_classes[parent.attr]
-                                        continue
-                                    if (
-                                        kind == 'symbol'
-                                        and orig in benign_classes
-                                        and isinstance(parent, ast.Call)
-                                        and parent.func is node
-                                    ):
-                                        ctor_calls[id(parent)] = benign_classes[orig]
-                                        continue
-                            return True
-                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    pos = (getattr(node, 'lineno', 0), getattr(node, 'col_offset', 0))
-                    if in_func or pos > min_imp_pos:
-                        if str_name_re.search(node.value):
-                            return True
-                elif hasattr(ast, 'Str') and isinstance(node, ast.Str):
-                    pos = (getattr(node, 'lineno', 0), getattr(node, 'col_offset', 0))
-                    if in_func or pos > min_imp_pos:
-                        if str_name_re.search(node.s):
+                    if imp_pos is not None and (in_func or (node.lineno, node.col_offset) > imp_pos):
+                        metas = bind_meta.get(node.id, ()) if benign_classes else ()
+                        if len(metas) == 1:
+                            kind, orig = next(iter(metas))
+                            if (kind == 'module' and isinstance(parent, ast.Attribute)
+                                    and parent.value is node and parent.attr in benign_classes
+                                    and isinstance(grandparent, ast.Call) and grandparent.func is parent):
+                                ctor_calls[id(grandparent)] = benign_classes[parent.attr]
+                                continue
+                            if (kind == 'symbol' and orig in benign_classes
+                                    and isinstance(parent, ast.Call) and parent.func is node):
+                                ctor_calls[id(parent)] = benign_classes[orig]
+                                continue
+                        return True
+                else:
+                    str_val = (
+                        node.value if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        else (node.s if hasattr(ast, 'Str') and isinstance(node, ast.Str) else None)
+                    )
+                    if str_val is not None:
+                        pos = (getattr(node, 'lineno', 0), getattr(node, 'col_offset', 0))
+                        if (in_func or pos > min_imp_pos) and str_name_re.search(str_val):
                             return True
                 next_in_func = in_func or isinstance(
                     node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)

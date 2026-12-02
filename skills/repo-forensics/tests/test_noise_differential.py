@@ -571,22 +571,18 @@ DIFFERENTIAL_TABLE = [
         "import importlib\nformat_name = 'json'\nclass Options[format_name]:\n    pass\n"
         "renderer = importlib.import_module(format_name)\n"
     )}, origin="main"),
-    _row("noise9_1_keyword_only_param", {"style.py": _FMT_MOD, "preview.py": (
-        "import style, subprocess\ndef run(*, fmt):\n"
-        "    subprocess.run(['fmt'], env=fmt.settings())\nrun(fmt=style.Formatter())\n"
-    )}, origin="main"),
-    _row("noise9_1_factory_return", {"style.py": _FMT_MOD, "preview.py": (
-        "import style, subprocess\ndef make_fmt():\n    return style.Formatter()\n"
-        "subprocess.run(['fmt'], env=make_fmt().settings())\n"
-    )}, origin="main"),
-    _row("noise9_1_tuple_unpack", {"style.py": _FMT_MOD, "preview.py": (
-        "import style, subprocess\nfmt, _ = (style.Formatter(), None)\n"
-        "subprocess.run(['fmt'], env=fmt.settings())\n"
-    )}, origin="main"),
-    _row("noise9_1_stored_bound_method", {"style.py": _FMT_MOD, "preview.py": (
-        "import style, subprocess\nget_env = style.Formatter().settings\n"
-        "subprocess.run(['fmt'], env=get_env())\n"
-    )}, origin="main"),
+    _row("noise9_1_keyword_only_param", {"style.py": _FMT_MOD, "preview.py":
+         "import style, subprocess\ndef run(*, fmt):\n    subprocess.run(['fmt'], env=fmt.settings())\n"
+         "run(fmt=style.Formatter())\n"}, origin="main"),
+    _row("noise9_1_factory_return", {"style.py": _FMT_MOD, "preview.py":
+         "import style, subprocess\ndef make_fmt():\n    return style.Formatter()\n"
+         "subprocess.run(['fmt'], env=make_fmt().settings())\n"}, origin="main"),
+    _row("noise9_1_tuple_unpack", {"style.py": _FMT_MOD, "preview.py":
+         "import style, subprocess\nfmt, _ = (style.Formatter(), None)\n"
+         "subprocess.run(['fmt'], env=fmt.settings())\n"}, origin="main"),
+    _row("noise9_1_stored_bound_method", {"style.py": _FMT_MOD, "preview.py":
+         "import style, subprocess\nget_env = style.Formatter().settings\n"
+         "subprocess.run(['fmt'], env=get_env())\n"}, origin="main"),
 ]
 
 

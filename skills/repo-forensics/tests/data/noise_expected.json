@@ -402,8 +402,7 @@
       "runtime_dynamism": [["RD-DYN-001", "high"]]
     },
     "noise8_2_relative_package_context": {
-      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
-      "runtime_dynamism": [["RD-DYN-001", "high"]]
+      "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]]
     },
     "noise8_3_printed_method_name_defaults": {
       "skill_threats": [["ST-EX-005", "medium"]]
@@ -812,6 +811,12 @@
       "ast_analysis": {
         "expected": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
         "reason": "downgrade removed (noise9): main severity"
+      }
+    },
+    "noise8_2_relative_package_context": {
+      "runtime_dynamism": {
+        "expected": [["RD-DYN-001", "high"]],
+        "reason": "Branch detects dynamic import with quoted prefix concatenation."
       }
     },
     "ordinary_bits_ok": {

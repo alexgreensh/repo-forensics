@@ -333,6 +333,9 @@ class TestNoise9ConstructorTaintCallOnly:
         "class Formatter:\n"
         "    def __new__(cls):\n"
         "        return object.__new__(cls)\n"
+        "class Plain(Formatter):\n"
+        "    def defaults(self):\n"
+        "        return {}\n"
         "class Pretty(Formatter):\n"
         "    def defaults(self):\n"
         "        return os.environ.copy()\n"
@@ -343,9 +346,9 @@ class TestNoise9ConstructorTaintCallOnly:
     @pytest.mark.parametrize("label,body", [
         ("print_string", "fmt = style.Pretty()\nprint('defaults')\n"),
         ("attr_no_call", "fmt = style.Pretty()\nref = fmt.defaults\n"),
-        ("other_obj_call", "fmt = style.Pretty()\nother.defaults()\n"),
+        ("resolved_safe_instance", "fmt = style.Pretty()\nplain = style.Plain()\nplain.defaults()\n"),
     ])
-    def test_non_call_or_other_object_stays_quiet(self, tmp_path, label, body):
+    def test_non_call_or_safe_instance_stays_quiet(self, tmp_path, label, body):
         d = tmp_path / label
         d.mkdir()
         (d / "style.py").write_text(self.STYLE)
@@ -360,6 +363,7 @@ class TestNoise9ConstructorTaintCallOnly:
         ("chained_call", "env = style.Pretty().defaults()\n"),
         ("alias_call", "fmt = style.Pretty()\nalias = fmt\nenv = alias.defaults()\n"),
         ("one_level_down", "fmt = style.Pretty()\nenv = fmt.load_env()\n"),
+        ("unresolved_receiver", "fmt = style.Pretty()\nother.defaults()\n"),
     ])
     def test_actual_method_call_on_instance_fires(self, tmp_path, label, body):
         d = tmp_path / label
