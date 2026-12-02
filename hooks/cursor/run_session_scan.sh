@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Cursor sessionStart wrapper (PRD v3 O1/K1, M2).
 #
 # Same shape as hooks/run_session_scan.sh: bootstrap or repair the background

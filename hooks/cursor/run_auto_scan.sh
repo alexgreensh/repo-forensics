@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Cursor afterShellExecution wrapper (PRD v3 R2, M2).
 #
 # OBSERVE-ONLY. The deep targeted-scanner audit runs here, after the command, exactly

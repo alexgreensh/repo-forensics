@@ -633,10 +633,19 @@ class TestCursorBundleShipsHooks:
                 f"{event} points at a file that does not exist: {rel}"
         # The blocking gate must be the Python entrypoint, never bash (the WSL
         # bash launcher on Windows would make a failClosed gate deny everything).
-        before = data["hooks"]["beforeShellExecution"][0]["command"]
+        before_entry = data["hooks"]["beforeShellExecution"][0]
+        before = before_entry["command"]
+        before_win = before_entry.get("windows", before)
         assert "cursor_pre_scan.py" in before, before
-        assert not before.strip().startswith("bash"), \
+        assert "cursor_pre_scan.py" in before_win, before_win
+        first_posix = before.strip().split()[0]
+        first_win = before_win.strip().split()[0]
+        assert os.path.basename(first_posix) != "bash", (
             f"blocking gate must not launch via bash: {before!r}"
+        )
+        assert os.path.basename(first_win).lower() != "bash" and not first_win.startswith("/bin/bash"), (
+            f"Windows blocking gate must not launch via bash: {before_win!r}"
+        )
 
     def test_bundle_hooks_json_is_in_the_integrity_registry(self):
         sys.path.insert(0, ch.SCRIPTS_DIR)

@@ -24,23 +24,23 @@
     {
       "event": "PreToolUse",
       "matcher": "Bash",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/run_pre_scan.sh\"",
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/run_pre_scan.sh\"",
       "timeout": 10
     },
     {
       "event": "PostToolUse",
       "matcher": "Bash",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/run_auto_scan.sh\"",
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/run_auto_scan.sh\"",
       "timeout": 30
     },
     {
       "event": "SessionStart",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/run_session_scan.sh\"",
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/run_session_scan.sh\"",
       "timeout": 25
     },
     {
       "event": "SessionStart",
-      "command": "bash \"${KIMI_PLUGIN_ROOT}/hooks/first-run-nudge.sh\""
+      "command": "/bin/bash \"${KIMI_PLUGIN_ROOT}/hooks/first-run-nudge.sh\""
     }
   ],
   "interface": {

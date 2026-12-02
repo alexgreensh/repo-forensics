@@ -212,6 +212,7 @@ _RF_TARGET_PHYS=""
 if [ -n "$_RF_TARGET_RAW" ]; then
     _RF_TARGET_PHYS=$(_rf_resolve_phys "$_RF_TARGET_RAW" || true)
     _rf_filter_path_excluding_target "$_RF_TARGET_PHYS"
+_RF_DATE_CMD=$(_rf_resolve_safe_cmd date 2>/dev/null || printf '/bin/date')
 fi
 
 # Append trusted system roots as a floor for stripped/non-FHS environments.
@@ -239,6 +240,7 @@ unset _rf_profile_user
 PATH="${PATH#:}"
 export PATH
 _rf_filter_path_excluding_target "$_RF_TARGET_PHYS"
+_RF_DATE_CMD=$(_rf_resolve_safe_cmd date 2>/dev/null || printf '/bin/date')
 
 # Focused (--skill-scan) scanner set, as "name:script" pairs. The printed
 # scanner counts in usage and in the run banner are generated from this list,
@@ -389,12 +391,15 @@ _rf_bash_timeout() {
     _rf_bt_abort() {
         trap - TERM INT HUP
         if [ -n "$_killer_pid" ]; then
-            kill -KILL "$_killer_pid" 2>/dev/null || true
+            kill -TERM "$_killer_pid" 2>/dev/null || true
+            wait "$_killer_pid" 2>/dev/null || true
         fi
-        if [ -n "$_cmd_pid" ]; then
+        if [ -n "$_cmd_pid" ] && kill -0 "$_cmd_pid" 2>/dev/null; then
             kill -TERM "$_cmd_pid" 2>/dev/null || true
             sleep 0.2 2>/dev/null || true
-            kill -KILL "$_cmd_pid" 2>/dev/null || true
+            if kill -0 "$_cmd_pid" 2>/dev/null; then
+                kill -KILL "$_cmd_pid" 2>/dev/null || true
+            fi
         fi
         [ -n "$_flag" ] && rm -f "$_flag" 2>/dev/null || true
         exit 143
@@ -404,12 +409,23 @@ _rf_bash_timeout() {
     _cmd_pid=$!
     if command -v sleep >/dev/null 2>&1; then
         (
-            sleep "$_secs" 2>/dev/null
+            _spid=""
+            _wd_stop() {
+                [ -n "${_spid:-$!}" ] && kill -KILL "${_spid:-$!}" 2>/dev/null || true
+                wait 2>/dev/null || true
+                exit 0
+            }
+            trap _wd_stop TERM
+            sleep "$_secs" 2>/dev/null &
+            _spid=$!
+            wait "$_spid" 2>/dev/null || exit 0
             if kill -0 "$_cmd_pid" 2>/dev/null; then
                 [ -n "$_flag" ] && : > "$_flag" 2>/dev/null || true
                 kill -TERM "$_cmd_pid" 2>/dev/null || true
                 sleep 1 2>/dev/null || true
-                kill -KILL "$_cmd_pid" 2>/dev/null || true
+                if kill -0 "$_cmd_pid" 2>/dev/null; then
+                    kill -KILL "$_cmd_pid" 2>/dev/null || true
+                fi
             fi
         ) </dev/null >/dev/null 2>&1 &
         _killer_pid=$!
@@ -417,7 +433,7 @@ _rf_bash_timeout() {
     wait "$_cmd_pid" 2>/dev/null || _rc=$?
     trap - TERM INT HUP
     if [ -n "$_killer_pid" ]; then
-        kill -KILL "$_killer_pid" 2>/dev/null || true
+        kill -TERM "$_killer_pid" 2>/dev/null || true
         wait "$_killer_pid" 2>/dev/null || true
     fi
     if [ -n "$_flag" ] && [ -f "$_flag" ]; then
@@ -627,6 +643,18 @@ fi
 TMPDIR=$(mktemp -d 2>/dev/null) && [ -n "$TMPDIR" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
 _RF_JOB_PIDS=()
 _RF_CLEANUP_SIGNAL=""
+_rf_prune_finished_jobs() {
+    local -a _still=()
+    local _p
+    for _p in ${_RF_JOB_PIDS[@]+"${_RF_JOB_PIDS[@]}"}; do
+        if kill -0 "$_p" 2>/dev/null; then
+            _still+=("$_p")
+        else
+            wait "$_p" 2>/dev/null || true
+        fi
+    done
+    _RF_JOB_PIDS=(${_still[@]+"${_still[@]}"})
+}
 # shellcheck disable=SC2329  # invoked indirectly via trap
 cleanup() {
     local _saved=$?
@@ -634,6 +662,7 @@ cleanup() {
     set +e
     local _p _i=0 _stopped=0 _errf _sname
     local -a _live_pids=() _still_live=()
+    _rf_prune_finished_jobs
     if [ ${#_RF_JOB_PIDS[@]} -gt 0 ]; then
         # Only signal workers that are still unreaped and alive (still ours).
         for _p in "${_RF_JOB_PIDS[@]}"; do
@@ -654,6 +683,12 @@ cleanup() {
                 [ ${#_still_live[@]} -eq 0 ] && break
                 sleep 0.05 2>/dev/null || sleep 1
                 _i=$((_i + 1))
+            done
+            _still_live=()
+            for _p in "${_live_pids[@]}"; do
+                if kill -0 "$_p" 2>/dev/null; then
+                    _still_live+=("$_p")
+                fi
             done
             if [ ${#_still_live[@]} -gt 0 ]; then
                 kill -KILL "${_still_live[@]}" 2>/dev/null
@@ -699,7 +734,7 @@ if ! $MACHINE_FORMAT; then
     echo "  Target: $REPO_PATH"
     echo "  Mode: $(if $SKILL_SCAN; then echo 'Skill Scan (focused)'; else echo 'Full Audit'; fi)"
     echo "  Format: $FORMAT"
-    echo "  Date: $(date)"
+    echo "  Date: $("$_RF_DATE_CMD")"
     echo "=========================================="
 fi
 
@@ -729,6 +764,7 @@ for ((i=0; i<MAX_JOBS; i++)); do echo >&3; done
 
 _rf_launch_scanner() {
     read -r -u 3
+    _rf_prune_finished_jobs
     (
         trap 'echo >&3 2>/dev/null || true' EXIT
         run_scanner "$@"
@@ -759,7 +795,7 @@ fi
 STALENESS_DAYS=30
 if [ -d "$SKILL_DIR/.git" ] || [ -f "$SKILL_DIR/../../.git" ] || [ -f "$SKILL_DIR/../../../.git" ]; then
     LAST_COMMIT_DATE=$(git -C "$SKILL_DIR" log -1 --format=%ct 2>/dev/null || echo "0")
-    NOW=$(date +%s)
+    NOW=$("$_RF_DATE_CMD" +%s)
     if [ "$LAST_COMMIT_DATE" -gt 0 ]; then
         AGE_DAYS=$(( (NOW - LAST_COMMIT_DATE) / 86400 ))
         if [ "$AGE_DAYS" -ge "$STALENESS_DAYS" ]; then
@@ -777,7 +813,7 @@ run_scanner() {
     local exit_file="$TMPDIR/$name.exit"
     local error_file="$TMPDIR/$name.err"
     local start_time
-    start_time=$(date +%s)
+    start_time=$("$_RF_DATE_CMD" +%s)
 
     local internal_format="json"
 
@@ -810,7 +846,7 @@ run_scanner() {
     _rf_stop_scanner_child() {
         trap - TERM INT HUP
         echo "[repo-forensics] Scanner '$name' interrupted; stopping child process." >&2
-        if [ -n "$_child_pid" ]; then
+        if [ -n "$_child_pid" ] && kill -0 "$_child_pid" 2>/dev/null; then
             kill -TERM -"$_child_pid" 2>/dev/null || true
             kill -TERM "$_child_pid" 2>/dev/null || true
             local _w=0
@@ -818,8 +854,10 @@ run_scanner() {
                 sleep 0.05 2>/dev/null || sleep 1
                 _w=$((_w + 1))
             done
-            kill -KILL -"$_child_pid" 2>/dev/null || true
-            kill -KILL "$_child_pid" 2>/dev/null || true
+            if kill -0 "$_child_pid" 2>/dev/null; then
+                kill -KILL -"$_child_pid" 2>/dev/null || true
+                kill -KILL "$_child_pid" 2>/dev/null || true
+            fi
             wait "$_child_pid" 2>/dev/null || true
         fi
         exit 143
@@ -838,12 +876,13 @@ run_scanner() {
     _child_pid=$!
     local exit_code=0
     wait "$_child_pid" || exit_code=$?
+    _child_pid=""
     trap - TERM INT HUP
     echo "$exit_code" > "$exit_file"
 
     # Per-scanner progress line (TTY only, silent in CI/piped output)
     if $PROGRESS; then
-        local elapsed=$(( $(date +%s) - start_time ))
+        local elapsed=$(( $("$_RF_DATE_CMD" +%s) - start_time ))
         local findings=0
         local count_rc=0
         if [ -f "$output_file" ] && [ -s "$output_file" ]; then

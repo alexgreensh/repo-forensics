@@ -131,6 +131,7 @@ find_interpreter() {
             [ -x "$binpath" ] || continue
             [ -s "$binpath" ] || continue
             _is_safe_prefix "$binpath" || continue
+            _rf_is_safe_runtime_candidate "$binpath" || continue
             case "$binpath" in
                 */WindowsApps/*|*/windowsapps/*)
                     if command -v timeout >/dev/null 2>&1; then
@@ -292,15 +293,15 @@ _rf_is_safe_runtime_candidate() {
         [ -n "$_cand_dir" ] || _cand_dir="/"
         _cand_phys=$(cd -P -- "$_cand_dir" 2>/dev/null && pwd -P) || _cand_phys="$_cand_dir"
     fi
-    if [ -n "$_cwd_phys" ]; then
-        _rf_path_inside "$_cand_phys" "$_cwd_phys" && return 1
-        _rf_path_inside "$_cand" "$_cwd_phys" && return 1
-    fi
     _target="${REPO_FORENSICS_SCAN_TARGET:-}"
     if [ -n "$_target" ]; then
         _target_phys=$(_rf_resolve_file_phys "$_target" 2>/dev/null) || _target_phys="$_target"
         _rf_path_inside "$_cand_phys" "$_target_phys" && return 1
         _rf_path_inside "$_cand" "$_target_phys" && return 1
+    fi
+    if [ -n "$_cwd_phys" ] && ! _is_safe_prefix "$_cand_phys"; then
+        _rf_path_inside "$_cand_phys" "$_cwd_phys" && return 1
+        _rf_path_inside "$_cand" "$_cwd_phys" && return 1
     fi
     return 0
 }
@@ -358,7 +359,7 @@ if [ -n "$_RF_DISCOVERY_HOME" ]; then
     _direct_candidates+=("$_RF_DISCOVERY_HOME/.nix-profile/bin/python3" "$_RF_DISCOVERY_HOME/.local/bin/python3")
 fi
 for direct in ${_direct_candidates[@]+"${_direct_candidates[@]}"}; do
-    if [ -x "$direct" ] && [ -s "$direct" ]; then
+    if [ -x "$direct" ] && [ -s "$direct" ] && _rf_is_safe_runtime_candidate "$direct"; then
         exec "$direct" "$@"
     fi
 done

@@ -996,9 +996,7 @@ def run_active() -> dict:
             else:
                 _kwargs["start_new_session"] = True
             proc, _pgid = _proc_group.launch_tracked_subprocess(
-                lambda: subprocess.Popen(
-                    [sys.executable, refresh_script, "--worker"], **_kwargs
-                ),
+                lambda: subprocess.Popen([sys.executable, refresh_script, "--worker"], **_kwargs),
                 start_new_session=(os.name != "nt"),
             )
             returncode = proc.wait(timeout=60)

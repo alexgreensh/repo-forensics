@@ -1,25 +1,8 @@
 #!/usr/bin/env python3
-"""
-session_scan.py - SessionStart hook handler for repo-forensics v2.
-Runs once when Claude Code starts a session. Three steps:
+"""session_scan.py - SessionStart hook handler for repo-forensics v2.
 
-  1. Check threat database freshness (the hook wrapper schedules refreshes)
-  2. Detect changes in plugins/skills/MCP servers since last session
-  3. Scan changed items against fresh databases
-
-Design constraints:
-  - Step 1 is read-only. Network refresh runs in the background once/day.
-  - Steps 2+3 are local-only (zero network calls).
-  - Total timeout budget: 15s (set in hooks.json).
-  - Silent when nothing changed. User sees output only when relevant.
-  - Graceful degradation everywhere: missing dirs, permission errors,
-    corrupt baselines, missing modules — all handled, never crash.
-
-Exit convention:
-  - Outputs JSON to stdout for SessionStart hook integration.
-  - Exit 0 always (SessionStart hooks should never block session).
-
-Created by Alex Greenshpun
+Checks threat DB freshness, detects changed plugins/skills/MCP servers, and
+scans changed items locally (exit 0 always, JSON on stdout).
 """
 
 import hashlib
@@ -49,34 +32,29 @@ _install_signal_handlers = _proc_group.install_signal_handlers
 BASELINE_VERSION = 2
 
 
+def _lazy_path(key, default_fn):
+    val = globals().get(key)
+    return val if val is not None else default_fn()
+
+
 def _baseline_dir():
-    override = globals().get("BASELINE_DIR")
-    if override is not None:
-        return override
-    return os.path.join(_safe_exec.safe_child_home(), ".cache", "repo-forensics")
+    return _lazy_path("BASELINE_DIR", lambda: os.path.join(_safe_exec.safe_child_home(), ".cache", "repo-forensics"))
 
 
 def _baseline_file():
-    override = globals().get("BASELINE_FILE")
-    if override is not None:
-        return override
-    return os.path.join(_baseline_dir(), "session-baseline.json")
+    return _lazy_path("BASELINE_FILE", lambda: os.path.join(_baseline_dir(), "session-baseline.json"))
 
 
 def _last_run_marker():
-    override = globals().get("LAST_RUN_MARKER")
-    if override is not None:
-        return override
-    return os.path.join(_baseline_dir(), ".last-refresh-v2")
+    return _lazy_path("LAST_RUN_MARKER", lambda: os.path.join(_baseline_dir(), ".last-refresh-v2"))
+
+
+_LAZY_ATTRS = {"BASELINE_DIR": _baseline_dir, "BASELINE_FILE": _baseline_file, "LAST_RUN_MARKER": _last_run_marker}
 
 
 def __getattr__(name):
-    if name == "BASELINE_DIR":
-        return _baseline_dir()
-    if name == "BASELINE_FILE":
-        return _baseline_file()
-    if name == "LAST_RUN_MARKER":
-        return _last_run_marker()
+    if name in _LAZY_ATTRS:
+        return _LAZY_ATTRS[name]()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -134,29 +112,11 @@ def _bash_executable(scanned_root=None):
 ENV_KILL_SWITCH = "REPO_FORENSICS_SESSION_SCAN"
 
 
-# ========================================================================
-# Step 1: Read-only threat DB freshness check
-# (Network-based refresh moved to refresh_threat_dbs.py background job to keep
-#  SessionStart latency under 2s.)
-# ========================================================================
-
+# Step 1: Read-only threat DB freshness check (network refresh runs in background).
 def check_threat_db_freshness():
-    """Read-only check; no network calls. Returns a list of ThreatDBWarning
-    records. Uses the marker file's mtime (kernel-managed) instead of reading
-    a timestamp from its contents — robust against userspace clock jumps,
-    NTP step adjustments, and DST shifts.
-
-    Warning kinds:
-      - "stale_marker": daemon ran recently in the past but hasn't refreshed
-        in over STALE_WARN_DAYS days.
-      - "daemon_missing": IOC or KEV cache exists but no refresh marker —
-        the background refresher has not completed successfully.
-    """
+    """Read-only freshness check via marker mtime; returns ThreatDBWarning list."""
     warnings = []
-    # Derive every path from the live BASELINE_DIR so the freshness check has a
-    # single source of truth. Frozen module-level constants would otherwise pin
-    # to the real ~/.cache marker even after BASELINE_DIR is repointed (tests,
-    # relocated caches), leaking host state into the check.
+    # Resolve from live BASELINE_DIR so repointed caches never leak host state.
     base_dir = _baseline_dir()
     ioc_path = os.path.join(base_dir, ".forensics-iocs.json")
     kev_path = os.path.join(base_dir, "kev.json")

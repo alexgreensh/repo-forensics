@@ -440,17 +440,21 @@ def _extract_hook_script(cmd, repo_path):
     return None
 
 
+def _has_waitid_nowait():
+    return all(
+        getattr(os, attr, None) is not None
+        for attr in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+    )
+
+
 def _leader_exited_no_reap(proc):
     """Return True if *proc* has exited, without reaping it (waitid WNOWAIT)."""
-    waitid = getattr(os, "waitid", None)
-    p_pid = getattr(os, "P_PID", None)
-    wexited = getattr(os, "WEXITED", None)
-    wnohang = getattr(os, "WNOHANG", None)
-    wnowait = getattr(os, "WNOWAIT", None)
-    if None in (waitid, p_pid, wexited, wnohang, wnowait):
-        return False
+    if not _has_waitid_nowait():
+        return proc.returncode is not None
     try:
-        return waitid(p_pid, proc.pid, wexited | wnohang | wnowait) is not None
+        return os.waitid(
+            os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
+        ) is not None
     except OSError:
         return False
 
@@ -545,11 +549,21 @@ def _communicate_no_reap(proc, payload_input, timeout):
         sel.close()
 
     if not timed_out:
-        remaining = deadline - time.monotonic()
-        if remaining > 0.0:
-            _proc_group._wait_without_reap(proc, remaining)
-        if not _leader_exited_no_reap(proc) and time.monotonic() >= deadline:
-            timed_out = True
+        if _has_waitid_nowait():
+            remaining = deadline - time.monotonic()
+            if remaining > 0.0:
+                _proc_group._wait_without_reap(proc, remaining)
+            if not _leader_exited_no_reap(proc) and time.monotonic() >= deadline:
+                timed_out = True
+        else:
+            # Python builds without os.waitid (e.g. Apple 3.9): poll the leader
+            # in a short loop so an exited leader returns cleanly immediately.
+            while proc.poll() is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    timed_out = True
+                    break
+                time.sleep(min(0.01, remaining))
 
     stdout = b"".join(out_chunks).decode("utf-8", "replace")
     stderr = b"".join(err_chunks).decode("utf-8", "replace")

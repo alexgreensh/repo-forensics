@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Cursor beforeShellExecution wrapper (PRD v3 R2/R7/R8, M2).
 #
 # This is the ONLY thing standing between the agent and a shell command, and
