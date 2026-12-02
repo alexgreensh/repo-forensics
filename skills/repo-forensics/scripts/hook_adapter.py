@@ -487,23 +487,57 @@ def check_install_integrity(root, required_rel=PRE_SCAN_REL):
 
 # --- Missing pre_scan_extras.py fallback ------------------------------------
 
-_FALLBACK_DENY_PROGS = frozenset(("git", "git.exe", "gh", "gh.exe", "npx", "bunx", "uvx"))
-_FALLBACK_SUB1 = {
-    "npm": frozenset(("install", "i", "add", "update", "exec", "x", "create", "init")),
-    "pnpm": frozenset(("install", "i", "add", "update", "dlx", "create")),
-    "bun": frozenset(("install", "i", "add", "update", "x")),
-    "yarn": frozenset(("add", "dlx", "create")),
-    "pipx": frozenset(("install", "run")),
-    "uv": frozenset(("add", "run")),
-    "gem": frozenset(("install", "update")),
-    "cargo": frozenset(("install",)),
-    "go": frozenset(("get", "install")),
-    "brew": frozenset(("install", "upgrade")),
-    "clawhub": frozenset(("install", "publish")),
-}
-_FALLBACK_SUB2 = {
-    "uv": frozenset((("pip", "install"), ("tool", "install"), ("tool", "run"))),
-    "openclaw": frozenset((("skills", "install"), ("skills", "update"), ("plugins", "install"), ("plugins", "update"))),
+_FALLBACK_DENY_PROGS = frozenset(("git", "git.exe", "gh", "gh.exe"))
+# Explicit per-package-manager table for missing-helper mode:
+#   tool -> (global_value_flags, deny_sub1_or_None_for_always, deny_sub2_pairs)
+_FALLBACK_PKG_TABLE = {
+    "npx": (frozenset(), None, ()),
+    "bunx": (frozenset(), None, ()),
+    "uvx": (frozenset(), None, ()),
+    "npm": (
+        frozenset(("-C", "--prefix", "--cache", "--registry", "--userconfig",
+                   "--globalconfig", "--loglevel", "-w", "--workspace", "--script-shell", "--shell")),
+        frozenset(("install", "i", "add", "update", "exec", "x", "create", "init")),
+        (),
+    ),
+    "pnpm": (
+        frozenset(("-C", "--dir", "-F", "--filter", "--config", "--store-dir", "--registry", "--loglevel")),
+        frozenset(("install", "i", "add", "update", "dlx", "create")),
+        (),
+    ),
+    "bun": (
+        frozenset(("--cwd", "-c", "--config", "--env-file")),
+        frozenset(("install", "i", "add", "update", "x")),
+        (),
+    ),
+    "yarn": (
+        frozenset(("--cwd", "--cache-folder", "--modules-folder", "--registry", "--network-timeout")),
+        frozenset(("add", "dlx", "create")),
+        (),
+    ),
+    "pip": (
+        frozenset(("--python", "--log", "--proxy", "--retries", "--timeout", "--exists-action",
+                   "--trusted-host", "--cert", "--client-cert", "--cache-dir", "--keyring-provider")),
+        frozenset(("install",)),
+        (),
+    ),
+    "pipx": (frozenset(), frozenset(("install", "run")), ()),
+    "uv": (
+        frozenset(("--directory", "--project", "--config-file", "--cache-dir", "-p", "--python", "--color")),
+        frozenset(("add", "run")),
+        frozenset((("pip", "install"), ("tool", "install"), ("tool", "run"))),
+    ),
+    "gem": (frozenset(("--config-file", "-s", "--source")), frozenset(("install", "update")), ()),
+    "cargo": (frozenset(("-C", "--config", "--color", "-Z")), frozenset(("install",)), ()),
+    "go": (frozenset(("-C",)), frozenset(("get", "install")), ()),
+    "brew": (frozenset(), frozenset(("install", "upgrade")), ()),
+    "clawhub": (frozenset(("--registry", "--dir")), frozenset(("install", "publish")), ()),
+    "openclaw": (
+        frozenset(("--config", "--profile")),
+        frozenset(),
+        frozenset((("skills", "install"), ("skills", "update"), ("plugins", "install"), ("plugins", "update"))),
+    ),
+    "composer": (frozenset(("-d", "--working-dir")), frozenset(), ()),
 }
 _FALLBACK_PIP_RE = re.compile(r"^pip(?:3(?:\.\d+)?)?(?:\.exe)?$")
 _FALLBACK_PYTHON_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$")
@@ -597,21 +631,16 @@ def _fallback_norm_base(kind, val):
     return val.replace("\\", "/").rsplit("/", 1)[-1].lower()
 
 
-def _fallback_is_subcmd_word(base, word):
-    w = word.lower()
-    if w in _FALLBACK_SUB1.get(base, ()):
-        return True
-    if any(w == p[0] for p in _FALLBACK_SUB2.get(base, ())):
-        return True
-    if _FALLBACK_PIP_RE.match(base) and w == "install":
-        return True
+def _fallback_pkg_key(base):
+    if _FALLBACK_PIP_RE.match(base):
+        return "pip"
     if base in ("composer", "composer.phar"):
-        return bool(_FALLBACK_COMPOSER_GLOBAL_RE.match(w) or _FALLBACK_COMPOSER_INSTALL_RE.match(w))
-    return False
+        return "composer"
+    return base
 
 
-def _fallback_collect_pos(base, tokens, start, stop, eq_glued):
-    """Collect positional args after a tool, skipping flags and their option values."""
+def _fallback_collect_pos(val_flags, tokens, start, stop, eq_glued):
+    """Collect positional args after a tool, skipping flags and known value args."""
     pos, k = [], start
     while k < stop:
         w, k = _fallback_read_glued(tokens, k, stop, eq_glued)
@@ -621,15 +650,31 @@ def _fallback_collect_pos(base, tokens, start, stop, eq_glued):
                 pos.append(pw.lower())
             break
         if w.startswith("-"):
-            # Before any positional subcommand, a flag without `=` may take a
-            # value argument unless the next token is a recognised subcommand.
-            if not pos and "=" not in w and k < stop and not tokens[k][1].startswith("-"):
-                nxt_w, nxt_k = _fallback_read_glued(tokens, k, stop, eq_glued)
-                if not _fallback_is_subcmd_word(base, nxt_w):
-                    k = nxt_k
+            if "=" not in w and w in val_flags and k < stop:
+                _, k = _fallback_read_glued(tokens, k, stop, eq_glued)
             continue
         pos.append(w.lower())
     return pos
+
+
+def _fallback_pkg_deny(base, tokens, start, stop, eq_glued):
+    """Decide whether a package-manager command is denied in missing-helper mode."""
+    tool = _fallback_pkg_key(base)
+    spec = _FALLBACK_PKG_TABLE.get(tool)
+    if spec is None:
+        return False
+    val_flags, sub1_set, sub2_set = spec
+    if sub1_set is None:
+        return True
+    pos = _fallback_collect_pos(val_flags, tokens, start, stop, eq_glued)
+    sub1 = pos[0] if pos else ""
+    sub2 = pos[1] if len(pos) > 1 else ""
+    if not sub1:
+        return False
+    if tool == "composer":
+        csub = sub2 if (sub2 and _FALLBACK_COMPOSER_GLOBAL_RE.match(sub1)) else sub1
+        return bool(_FALLBACK_COMPOSER_INSTALL_RE.match(csub))
+    return (sub1 in sub1_set) or bool(sub2 and (sub1, sub2) in sub2_set)
 
 
 def _fallback_is_sensitive_env(raw_name):
@@ -648,13 +693,11 @@ def _fallback_check_python_pip(tokens, start, stop, eq_glued):
         if w == "-m" and k < stop:
             mod, k = _fallback_read_glued(tokens, k, stop, eq_glued)
             if _FALLBACK_PIP_RE.match(mod.lower()):
-                pos = _fallback_collect_pos("pip", tokens, k, stop, eq_glued)
-                return bool(pos and pos[0] == "install")
+                return _fallback_pkg_deny("pip", tokens, k, stop, eq_glued)
             return False
         if w.startswith("-m") and len(w) > 2:
             if _FALLBACK_PIP_RE.match(w[2:].lower()):
-                pos = _fallback_collect_pos("pip", tokens, k, stop, eq_glued)
-                return bool(pos and pos[0] == "install")
+                return _fallback_pkg_deny("pip", tokens, k, stop, eq_glued)
             return False
         if not w.startswith("-"):
             return False
@@ -744,7 +787,7 @@ def missing_extras_fallback(executable, ps=None, depth=0):
                         return "git_exec_config", _FALLBACK_MSG
                     _, k = _fallback_read_glued(tokens, k, stmt_end, eq_glued)
                 break
-            if kind == "word" and base in WRAPPER_VAL_FLAGS:
+            if kind in ("word", "string", "double") and base in WRAPPER_VAL_FLAGS:
                 allow_env = base in WRAPPER_ENV
                 i, split_args = skip_wrapper_opts(base, tokens, i + 1, stmt_end, eq_glued)
                 for rhs in split_args:
@@ -769,19 +812,8 @@ def missing_extras_fallback(executable, ps=None, depth=0):
                 return "git_exec_config", _FALLBACK_MSG
             if _FALLBACK_PYTHON_RE.match(base) and _fallback_check_python_pip(tokens, i + 1, stmt_end, eq_glued):
                 return "git_exec_config", _FALLBACK_MSG
-            pos = _fallback_collect_pos(base, tokens, i + 1, stmt_end, eq_glued)
-            sub1 = pos[0] if pos else ""
-            sub2 = pos[1] if len(pos) > 1 else ""
-            if sub1 and sub1 in _FALLBACK_SUB1.get(base, ()):
+            if _fallback_pkg_deny(base, tokens, i + 1, stmt_end, eq_glued):
                 return "git_exec_config", _FALLBACK_MSG
-            if sub2 and (sub1, sub2) in _FALLBACK_SUB2.get(base, ()):
-                return "git_exec_config", _FALLBACK_MSG
-            if _FALLBACK_PIP_RE.match(base) and sub1 == "install":
-                return "git_exec_config", _FALLBACK_MSG
-            if base in ("composer", "composer.phar") and sub1:
-                csub = sub2 if (sub2 and _FALLBACK_COMPOSER_GLOBAL_RE.match(sub1)) else sub1
-                if _FALLBACK_COMPOSER_INSTALL_RE.match(csub):
-                    return "git_exec_config", _FALLBACK_MSG
             if kind == "word" and hasattr(ps, "_ps_embedded_programs"):
                 for sub, _ in ps._ps_embedded_programs(tokens, i, stmt_end):
                     hit = missing_extras_fallback(sub, ps, depth + 1)

@@ -476,7 +476,7 @@ def _scan_git_tokens(command, ps, depth=0):
                             new_keys.append(kl)
                 add(_check_env_keys(new_keys, exported_env)) if new_keys else None
                 break
-            is_wrap = at_cmd and kind == 'word' and name in ha.WRAPPER_VAL_FLAGS
+            is_wrap = at_cmd and name in ha.WRAPPER_VAL_FLAGS
             if stmt_env:
                 add(_check_env_keys(stmt_env.keys(), stmt_env, name in ('git', 'git.exe')))
                 if not is_wrap:
