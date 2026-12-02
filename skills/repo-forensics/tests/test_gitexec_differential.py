@@ -320,12 +320,12 @@ DIFFERENTIAL_CASES = [
     ("r6_npm_silent_install", "npm --silent install lodash", ALLOW, DENY),
 
     # --- gitexec7-astra.md: npm option arity & fail-closed unknown flags -----
-    ("r7_npm_heading_help", "npm --heading reports help", ALLOW, ALLOW),
+    ("r7_npm_heading_help", "npm --heading reports help", ALLOW, DENY),
     ("r7_npm_heading_install", "npm --heading reports install lodash", ALLOW, DENY),
-    ("r7_npm_retries_ls", "npm --fetch-retries 2 ls", ALLOW, ALLOW),
+    ("r7_npm_retries_ls", "npm --fetch-retries 2 ls", ALLOW, DENY),
     ("r7_npm_retries_install", "npm --fetch-retries 2 install lodash", ALLOW, DENY),
-    ("r7_npm_registry_ls", "npm --registry https://example.invalid ls", ALLOW, ALLOW),
-    ("r7_npm_unknown_help", "npm --unknown-flag foo help", ALLOW, ALLOW),
+    ("r7_npm_registry_ls", "npm --registry https://example.invalid ls", ALLOW, DENY),
+    ("r7_npm_unknown_help", "npm --unknown-flag foo help", ALLOW, DENY),
     ("r7_npm_unknown_install", "npm --unknown-flag install lodash", ALLOW, DENY),
     ("r7_pnpm_unknown_ls", "pnpm --unknown-flag ls", ALLOW, ALLOW),
     ("r7_yarn_unknown_ls", "yarn --unknown-flag ls", ALLOW, ALLOW),
@@ -419,13 +419,14 @@ _PM_GLOBAL_VAL_OPTS = {
 }
 
 for _mgr, (_ro_act, _opts) in _PM_GLOBAL_VAL_OPTS.items():
+    _ro_missing = DENY if _mgr in ("npm", "pnpm", "yarn") else ALLOW
     for _opt in _opts:
         _tag = _opt.lstrip("-").replace(".", "_")
         DIFFERENTIAL_CASES.append(
             (f"r7_{_mgr}_{_tag}_install", f"{_mgr} {_opt} val install", ALLOW, DENY)
         )
         DIFFERENTIAL_CASES.append(
-            (f"r7_{_mgr}_{_tag}_{_ro_act}", f"{_mgr} {_opt} val {_ro_act}", ALLOW, ALLOW)
+            (f"r7_{_mgr}_{_tag}_{_ro_act}", f"{_mgr} {_opt} val {_ro_act}", ALLOW, _ro_missing)
         )
 
 # Every npm boolean global option and optional-value global option, each before
@@ -455,7 +456,7 @@ DIFFERENTIAL_CASES.extend([
     ("r10_npm_versions", "npm --versions", ALLOW, ALLOW),
     ("r10_npm_color_bare_ls", "npm --color ls", ALLOW, ALLOW),
     ("r10_npm_color_bare_install", "npm --color install lodash", ALLOW, DENY),
-    ("r10_npm_color_always_ls", "npm --color always ls", ALLOW, ALLOW),
+    ("r10_npm_color_always_ls", "npm --color always ls", ALLOW, DENY),
     ("r10_npm_color_always_install", "npm --color always install lodash", ALLOW, DENY),
     ("r10_npm_color_eq_false_ls", "npm --color=false ls", ALLOW, ALLOW),
     ("r10_npm_color_eq_false_install", "npm --color=false install lodash", ALLOW, DENY),
@@ -500,8 +501,9 @@ for _opt in _NPM_BOOL_GLOBAL_OPTS:
 for _opt, _legal_vals in _NPM_OPTVAL_GLOBAL_OPTS.items():
     _tag = _opt.lstrip("-").replace("-", "_")
     for _val in _legal_vals:
+        _missing_ro = ALLOW if _val in ("true", "false", "null") else DENY
         DIFFERENTIAL_CASES.append(
-            (f"r10_npm_optval_{_tag}_{_val}_ls", f"npm {_opt} {_val} ls", ALLOW, ALLOW)
+            (f"r10_npm_optval_{_tag}_{_val}_ls", f"npm {_opt} {_val} ls", ALLOW, _missing_ro)
         )
         DIFFERENTIAL_CASES.append(
             (f"r10_npm_optval_{_tag}_{_val}_install", f"npm {_opt} {_val} install lodash", ALLOW, DENY)
@@ -570,23 +572,23 @@ def test_differential_missing_helper(monkeypatch, case_id, command, expected_ins
 @pytest.mark.parametrize(
     "command,expected_deny",
     [
-        ("npm --heading reports help", False),
+        ("npm --heading reports help", True),
         ("npm --heading reports install lodash", True),
-        ("npm --fetch-retries 2 ls", False),
+        ("npm --fetch-retries 2 ls", True),
         ("npm --fetch-retries 2 install lodash", True),
         ("npm --silent help install", True),
         ("npm --silent install lodash", True),
-        ("npm --unknown-flag reports help", False),
+        ("npm --unknown-flag reports help", True),
         ("npm --unknown-flag reports", True),
         ("npm --color ls", False),
         ("npm --color install lodash", True),
-        ("npm --color always ls", False),
+        ("npm --color always ls", True),
         ("npm --color always install lodash", True),
         ("npm --color true ls", False),
         ("npm --color false ls", False),
         ("npm --color=false ls", False),
         ("npm --color=false install lodash", True),
-        ("npm --color val ls", False),
+        ("npm --color val ls", True),
         ("npm --versions", False),
         ("npm --package-lock-only ls", False),
         ("npm --package-lock-only install lodash", True),

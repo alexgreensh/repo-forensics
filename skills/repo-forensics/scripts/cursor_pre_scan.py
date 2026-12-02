@@ -310,50 +310,117 @@ def _load_checksum_map(checksums_path):
     return flat
 
 
-# Canonical list of runtime integrity files checked by both Cursor blocking
-# wrappers (cursor_pre_scan.py and hooks/cursor/run_pre_scan.sh) and included
-# in scripts/cursor_install.py's MANIFEST_FILES.
-# Each entry is (checksums_key, plugin_root_relpath).
-# TRUST_BASE_START
-TRUST_BASE_SPEC = (
-    ("scripts/cursor_pre_scan.py", "skills/repo-forensics/scripts/cursor_pre_scan.py"),
-    ("scripts/pre_scan.py", "skills/repo-forensics/scripts/pre_scan.py"),
-    ("scripts/pre_scan_extras.py", "skills/repo-forensics/scripts/pre_scan_extras.py"),
-    ("scripts/hook_adapter.py", "skills/repo-forensics/scripts/hook_adapter.py"),
-    ("scripts/_fallback_pkg_tables.py", "skills/repo-forensics/scripts/_fallback_pkg_tables.py"),
-    ("scripts/ioc_manager.py", "skills/repo-forensics/scripts/ioc_manager.py"),
-    ("scripts/forensics_core.py", "skills/repo-forensics/scripts/forensics_core.py"),
-    ("scripts/rule_loader.py", "skills/repo-forensics/scripts/rule_loader.py"),
-    ("data/compromised_versions.json", "skills/repo-forensics/data/compromised_versions.json"),
-    ("hooks/python-launcher.sh", "hooks/python-launcher.sh"),
-)
-# TRUST_BASE_END
+def _iter_script_files(scripts_dir):
+    """Walk scripts_dir recursively, returning sorted (relpath, abspath) pairs
+    for every regular file, excluding __pycache__ directories and *.pyc files."""
+    if not os.path.isdir(scripts_dir):
+        return []
+    found = []
+    for dirpath, dirnames, filenames in os.walk(scripts_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for fn in sorted(filenames):
+            if fn.endswith(".pyc"):
+                continue
+            full = os.path.join(dirpath, fn)
+            if os.path.isfile(full):
+                rel = os.path.relpath(full, scripts_dir).replace(os.sep, "/")
+                found.append((rel, full))
+    found.sort()
+    return found
 
 
-def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
+def _load_manifest_digests(manifest_path):
+    """Return None when absent or legacy (no 'digests'), _CHECKSUMS_CORRUPT when
+    unparseable/malformed, or the {relpath: sha256} dict when present."""
+    if not manifest_path or not os.path.isfile(manifest_path):
+        return None
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return _CHECKSUMS_CORRUPT
+    if not isinstance(data, dict):
+        return _CHECKSUMS_CORRUPT
+    if "digests" not in data:
+        return None
+    digests = data["digests"]
+    if not isinstance(digests, dict) or not digests:
+        return _CHECKSUMS_CORRUPT
+    return digests
+
+
+def _safe_relpath(rel):
+    """Reject absolute paths or '..' segments in manifest keys."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/"):
+        return False
+    parts = rel.replace("\\", "/").split("/")
+    return ".." not in parts and "" not in parts
+
+
+def _critical_file_tampered(plugin_root, skill_dir, checksums_path, manifest_path=None):
     """Return a tampered/unverifiable relpath (caller DENIES); _CANNOT_VERIFY
-    when integrity cannot be established (caller decides degrade vs deny); or ""
-    when everything present verified.
+    when integrity cannot be established; or "" when everything verified.
 
-    STRICT: with checksums.json present, every PRESENT trust-base file must have
-    a listed hash AND a computed hash AND they must match. A missing key, an
-    unreadable file, or a mismatch all DENY. A trust-base file that is simply
-    ABSENT is skipped (a missing launcher is a legit python3-fallback config,
-    not tamper)."""
+    Verifies the ENTIRE skills/repo-forensics/scripts/ directory (recursive,
+    sorted, excluding __pycache__ and *.pyc) plus data/compromised_versions.json
+    and hooks/python-launcher.sh against checksums.json and, when present with
+    digests, install-manifest.json. An added .py file or deleted recorded file
+    also denies as tamper.
+    """
     checks = _load_checksum_map(checksums_path)
     if checks == _CHECKSUMS_CORRUPT:
-        return _CHECKSUMS_CORRUPT  # present-but-unusable manifest -> DENY as tamper
-    if checks is None:
+        return _CHECKSUMS_CORRUPT
+    manifest_digests = _load_manifest_digests(manifest_path)
+    if manifest_digests == _CHECKSUMS_CORRUPT:
+        return _CHECKSUMS_CORRUPT
+    if checks is None and manifest_digests is None:
         return _CANNOT_VERIFY
 
-    for key, rel in TRUST_BASE_SPEC:
-        abspath = os.path.join(plugin_root, *rel.split("/"))
-        if not os.path.isfile(abspath):
-            continue  # absent -> skipped (not tamper)
-        want = checks.get(key)
-        got = _sha256_file(abspath)
-        if not want or not got or got != want:
-            return key
+    scripts_dir = os.path.join(skill_dir, "scripts")
+    script_files = _iter_script_files(scripts_dir)
+
+    if checks is not None:
+        for rel, abspath in script_files:
+            key = "scripts/" + rel
+            want = checks.get(key)
+            got = _sha256_file(abspath)
+            if not want or not got or got != want:
+                return key
+        for key in sorted(checks):
+            if key.startswith("scripts/"):
+                abspath = os.path.join(skill_dir, *key.split("/"))
+                if not os.path.isfile(abspath):
+                    return key
+        fixed = (
+            ("data/compromised_versions.json",
+             os.path.join(skill_dir, "data", "compromised_versions.json")),
+            ("hooks/python-launcher.sh",
+             os.path.join(plugin_root, "hooks", "python-launcher.sh")),
+        )
+        for key, abspath in fixed:
+            if not os.path.isfile(abspath):
+                continue
+            want = checks.get(key)
+            got = _sha256_file(abspath)
+            if not want or not got or got != want:
+                return key
+
+    if manifest_digests is not None:
+        for rel, want in sorted(manifest_digests.items()):
+            if not _safe_relpath(rel) or not isinstance(want, str) or len(want) != 64:
+                return _CHECKSUMS_CORRUPT
+            abspath = os.path.join(plugin_root, *rel.split("/"))
+            if not os.path.isfile(abspath):
+                return rel
+            got = _sha256_file(abspath)
+            if not got or got != want:
+                return rel
+        for rel, _abspath in script_files:
+            if rel.endswith(".py"):
+                full_rel = "skills/repo-forensics/scripts/" + rel
+                if full_rel not in manifest_digests:
+                    return full_rel
+
     return ""
 
 
@@ -444,7 +511,7 @@ def main():
         _emit_verdict("allow", "")
 
     # --- (R8) present-but-modified scanner -----------------------------------
-    tampered = _critical_file_tampered(plugin_root, skill_dir, checksums)
+    tampered = _critical_file_tampered(plugin_root, skill_dir, checksums, manifest)
     if tampered == _CANNOT_VERIFY:
         _warn("[repo-forensics] WARNING: cannot verify scanner integrity "
               "(no checksums.json).")

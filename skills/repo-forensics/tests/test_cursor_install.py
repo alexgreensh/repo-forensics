@@ -290,7 +290,8 @@ class TestInstallManifest:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         for rel in payload["files"]:
             assert os.path.isfile(os.path.join(plugin_root, rel))
-        assert "ioc_manager.py" in " ".join(missing), \
+            assert rel in payload["digests"] and len(payload["digests"][rel]) == 64
+        assert "python-launcher.sh" in " ".join(missing), \
             "files absent at install time must be reported, not silently claimed"
 
     def test_manifest_claiming_absent_files_would_be_self_inflicted(self, plugin_root):

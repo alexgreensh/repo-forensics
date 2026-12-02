@@ -11,10 +11,6 @@ def _fs(words):
 
 
 JS_PKG_MANAGERS = frozenset(("npm", "yarn", "pnpm", "bun"))
-JS_MUTATING_ACTIONS = _fs(
-    "install i add ci update up exec x dlx run run-script test start publish "
-    "link rebuild prune uninstall remove rm create init pack version"
-)
 JS_READONLY_ACTIONS = _fs("ls list view info outdated why explain help")
 JS_STANDALONE_INFO_FLAGS = _fs("--version --versions -v -h --help")
 JS_IGNORE_LITERALS = _fs("true false null")
@@ -23,32 +19,45 @@ JS_IGNORE_LITERALS = _fs("true false null")
 def fallback_js_pkg_deny(tokens, start, stop, eq_glued, read_glued):
     """Conservative npm/yarn/pnpm/bun policy when pre_scan_extras is absent.
 
-    Ignores all '-' options (including attached =values) and bare true/false/null
-    literals. Denies if ANY remaining token is a mutating or code-running action.
-    Otherwise allows only when a recognized read-only action or standalone version
-    or help flag is present; fails closed on everything else.
+    Skips '-' option tokens and bare true/false/null literals. Allows ONLY when
+    the first remaining token is an exact read-only action (or standalone info
+    flags with no positional tokens; audit without fix; config with get/list).
+    Denies when an unglued pre-action option could consume the first token as
+    its value and another positional token follows.
     """
     rem, flags, k = [], [], start
+    pending_unglued, unglued_pre_flag = False, False
     while k < stop:
         w, k = read_glued(tokens, k, stop, eq_glued)
         lw = w.lower()
         if lw.startswith("-"):
             flags.append(lw)
+            if not rem:
+                if pending_unglued:
+                    unglued_pre_flag = True
+                pending_unglued = "=" not in lw
             continue
         if lw in JS_IGNORE_LITERALS:
+            if not rem and pending_unglued:
+                pending_unglued = False
             continue
+        if not rem and pending_unglued:
+            unglued_pre_flag = True
+            pending_unglued = False
         rem.append(lw)
-    if any(t in JS_MUTATING_ACTIONS for t in rem):
-        return True
     if not rem:
         return not (flags and all(f in JS_STANDALONE_INFO_FLAGS for f in flags))
-    if any(t in JS_READONLY_ACTIONS for t in rem):
+    if unglued_pre_flag and len(rem) > 1:
+        return True
+    action = rem[0]
+    if action in JS_READONLY_ACTIONS:
         return False
-    if "audit" in rem and "fix" not in rem and "--fix" not in flags:
-        return False
-    for idx in range(len(rem) - 1):
-        if rem[idx] == "config" and rem[idx + 1] == "get":
-            return any(t in ("set", "delete", "edit") for t in rem)
+    if action == "audit":
+        if "fix" in rem[1:]:
+            return True
+        return any(f == "--fix" or f.startswith("--fix=") for f in flags)
+    if action == "config":
+        return not (len(rem) >= 2 and rem[1] in ("get", "list"))
     return True
 
 

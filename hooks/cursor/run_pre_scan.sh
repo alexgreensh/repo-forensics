@@ -210,45 +210,101 @@ _resolve_hasher() {
     if command -v sha256sum >/dev/null 2>&1; then printf '%s' "$(command -v sha256sum)"; return 0; fi
     return 1
 }
+_expected_manifest_sha() {
+    [ -f "$MANIFEST" ] || return 1
+    sed -n '/"digests"/,/}/p' "$MANIFEST" 2>/dev/null \
+        | sed -n "s|.*\"$1\"[[:space:]]*:[[:space:]]*\"\([0-9a-f]\{64\}\)\".*|\1|p" \
+        | head -1
+}
 _critical_file_tampered() {
     # Prints: a tampered/unverifiable relpath (caller DENIES); __CANNOT_VERIFY__
-    # when integrity cannot be established (caller decides degrade vs deny);
-    # empty when everything verified. All present files are hashed in ONE sha256
-    # invocation (N files, one process) to stay inside the per-command latency
-    # budget; output preserves argument order so results match by line index,
-    # robust to spaces in paths.
-    [ -f "$CHECKSUMS" ] || { printf '__CANNOT_VERIFY__'; return 0; }
-    local sd="$PLUGIN_ROOT/skills/repo-forensics" spec_file k rel p
-    spec_file="$sd/scripts/cursor_pre_scan.py"
-    [ -f "$spec_file" ] || { printf 'scripts/cursor_pre_scan.py'; return 0; }
-    # Derive the trust base from cursor_pre_scan.py (single source of truth).
-    local -a keys=() abses=()
-    while IFS='|' read -r k rel; do
-        [ -n "$k" ] && [ -n "$rel" ] || continue
-        p="$PLUGIN_ROOT/$rel"
-        [ -f "$p" ] || continue
-        keys+=("$k"); abses+=("$p")
-    done < <(sed -n \
-        '/# TRUST_BASE_START/,/# TRUST_BASE_END/s/^[[:space:]]*("\([^"]*\)",[[:space:]]*"\([^"]*\)").*/\1|\2/p' \
-        "$spec_file")
-    [ "${#keys[@]}" -gt 0 ] || { printf 'scripts/cursor_pre_scan.py'; return 0; }
-    [ "${#abses[@]}" -gt 0 ] || return 0
+    # when integrity cannot be established; empty when everything verified.
+    # Walks skills/repo-forensics/scripts/ directly with find + shasum so
+    # nothing trusted comes from any unverified file.
+    local has_cs=0 has_md=0
+    [ -f "$CHECKSUMS" ] && has_cs=1
+    if [ -f "$MANIFEST" ] && grep -q '"digests"' "$MANIFEST" 2>/dev/null; then
+        has_md=1
+    fi
+    if [ "$has_cs" -eq 0 ] && [ "$has_md" -eq 0 ]; then
+        printf '__CANNOT_VERIFY__'
+        return 0
+    fi
+    local sd="$PLUGIN_ROOT/skills/repo-forensics"
+    local scripts_dir="$sd/scripts"
+    [ -d "$scripts_dir" ] || { printf 'skills/repo-forensics/scripts'; return 0; }
     local hasher; hasher="$(_resolve_hasher)" || { printf '__CANNOT_VERIFY__'; return 0; }
+
+    local -a keys=() abses=() py_rels=()
+    local p rel
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        rel="${p#"$scripts_dir"/}"
+        keys+=("scripts/$rel")
+        abses+=("$p")
+        case "$rel" in *.py) py_rels+=("skills/repo-forensics/scripts/$rel") ;; esac
+    done < <(find "$scripts_dir" -name __pycache__ -prune -o -type f ! -name '*.pyc' -print | LC_ALL=C sort)
+
+    if [ -f "$sd/data/compromised_versions.json" ]; then
+        keys+=("data/compromised_versions.json")
+        abses+=("$sd/data/compromised_versions.json")
+    fi
+    if [ -f "$LAUNCHER" ]; then
+        keys+=("hooks/python-launcher.sh")
+        abses+=("$LAUNCHER")
+    fi
+
+    [ "${#abses[@]}" -gt 0 ] || { printf 'skills/repo-forensics/scripts'; return 0; }
     local hashout; hashout="$($hasher "${abses[@]}" 2>/dev/null)"
-    # STRICT: with checksums.json present, every present critical file must have a
-    # listed hash, a computed hash, and they must match. A missing key, a missing
-    # output line (short/fake tool), or a mismatch all DENY. "verified" and
-    # "could not verify" are never collapsed once checksums.json exists.
-    local i=0 want got
-    for k in "${keys[@]}"; do
-        want="$(_expected_sha "$k")"
-        got="$(printf '%s\n' "$hashout" | awk -v n="$((i + 1))" 'NR==n{print $1; exit}')"
-        if [ -z "$want" ] || [ -z "$got" ] || [ "$got" != "$want" ]; then
-            printf '%s' "$k"
-            return 0
-        fi
-        i=$((i + 1))
-    done
+
+    if [ "$has_cs" -eq 1 ]; then
+        local i=0 k want got
+        for k in "${keys[@]}"; do
+            want="$(_expected_sha "$k")"
+            got="$(printf '%s\n' "$hashout" | awk -v n="$((i + 1))" 'NR==n{print $1; exit}')"
+            if [ -z "$want" ] || [ -z "$got" ] || [ "$got" != "$want" ]; then
+                printf '%s' "$k"
+                return 0
+            fi
+            i=$((i + 1))
+        done
+        local rec
+        while IFS= read -r rec; do
+            [ -n "$rec" ] || continue
+            [ -f "$sd/$rec" ] || { printf '%s' "$rec"; return 0; }
+        done < <(sed -n 's/^[[:space:]]*"\(scripts\/[^"]*\)"[[:space:]]*:[[:space:]]*"[0-9a-f]\{64\}".*/\1/p' \
+            "$CHECKSUMS" 2>/dev/null)
+    fi
+
+    if [ "$has_md" -eq 1 ]; then
+        local -a m_rels=() m_wants=() m_abses=()
+        local m_rel m_sha
+        while IFS='|' read -r m_rel m_sha; do
+            [ -n "$m_rel" ] && [ -n "$m_sha" ] || continue
+            [ -f "$PLUGIN_ROOT/$m_rel" ] || { printf '%s' "$m_rel"; return 0; }
+            m_rels+=("$m_rel"); m_wants+=("$m_sha"); m_abses+=("$PLUGIN_ROOT/$m_rel")
+        done < <(sed -n \
+            '/"digests"/,/}/s/^[[:space:]]*"\([^"]*\)"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1|\2/p' \
+            "$MANIFEST" 2>/dev/null)
+        [ "${#m_rels[@]}" -gt 0 ] || { printf 'install-manifest.json'; return 0; }
+        local m_out; m_out="$($hasher "${m_abses[@]}" 2>/dev/null)"
+        local j=0 m_got
+        for m_rel in "${m_rels[@]}"; do
+            m_got="$(printf '%s\n' "$m_out" | awk -v n="$((j + 1))" 'NR==n{print $1; exit}')"
+            if [ -z "$m_got" ] || [ "$m_got" != "${m_wants[$j]}" ]; then
+                printf '%s' "$m_rel"
+                return 0
+            fi
+            j=$((j + 1))
+        done
+        local pyr
+        for pyr in "${py_rels[@]}"; do
+            if [ -z "$(_expected_manifest_sha "$pyr")" ]; then
+                printf '%s' "$pyr"
+                return 0
+            fi
+        done
+    fi
     return 0
 }
 

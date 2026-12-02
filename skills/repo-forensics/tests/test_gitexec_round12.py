@@ -276,3 +276,42 @@ def test_astra11_installer_cli_works_with_gate_absent(tmp_path):
     assert p_verify.returncode in (0, 1), f"--verify crashed: {p_verify.returncode} {p_verify.stderr!r}"
     assert "ModuleNotFoundError" not in p_verify.stderr
     assert "Traceback" not in p_verify.stderr
+
+
+@pytest.mark.parametrize("wrapper", ["python", "bash"])
+def test_astra11_install_manifest_digests_catch_modify_and_add_without_checksums(tmp_path, wrapper):
+    """install-manifest.json alone (with checksums.json removed) must catch
+    both modified and newly added .py files under skills/repo-forensics/scripts/."""
+    if wrapper == "bash" and not shutil.which("bash"):
+        pytest.skip("bash not available")
+    import cursor_install
+    root = _fresh_plugin_root(tmp_path)
+    # Create a __pycache__/*.pyc that must be ignored by manifest generation.
+    pc = root / "skills" / "repo-forensics" / "scripts" / "__pycache__"
+    pc.mkdir()
+    (pc / "pre_scan.cpython-311.pyc").write_bytes(b"\x00\x00")
+    os.unlink(root / "skills" / "repo-forensics" / "checksums.json")
+
+    manifest_path, _ = cursor_install.write_install_manifest(str(root))
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert all("__pycache__" not in k and not k.endswith(".pyc") for k in data["digests"])
+    assert "skills/repo-forensics/scripts/pypi_pins.py" in data["digests"]
+    assert "skills/repo-forensics/scripts/_ed25519.py" in data["digests"]
+
+    # Clean state allows.
+    p_ok = _run_wrapper(wrapper, root, tmp_path)
+    assert p_ok.returncode == 0, f"[{wrapper}] clean manifest denied: {p_ok.stderr!r}"
+
+    # Modified pypi_pins.py denies.
+    target = root / "skills" / "repo-forensics" / "scripts" / "pypi_pins.py"
+    orig = target.read_bytes()
+    target.write_bytes(orig + b"\n# tampered\n")
+    p_mod = _run_wrapper(wrapper, root, tmp_path)
+    target.write_bytes(orig)
+    assert p_mod.returncode == 2 and "TAMPER" in p_mod.stderr
+
+    # Added .py module denies.
+    added = root / "skills" / "repo-forensics" / "scripts" / "sneaky_new.py"
+    added.write_text("# injected\n", encoding="utf-8")
+    p_add = _run_wrapper(wrapper, root, tmp_path)
+    assert p_add.returncode == 2 and "TAMPER" in p_add.stderr

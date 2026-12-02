@@ -169,13 +169,17 @@ def test_all_gate_runtime_imports_are_digest_checked_and_manifested(tmp_path):
     assert "skills/repo-forensics/scripts/hook_adapter.py" in loaded
     assert "skills/repo-forensics/scripts/pre_scan.py" in loaded
 
-    # Every runtime-imported module must be in installer manifest.
-    manifest_set = set(cursor_install.MANIFEST_FILES)
+    # Every runtime-imported module must be recorded with a digest in install-manifest.json.
+    root = _fresh_plugin_root(tmp_path)
+    manifest_path, _ = cursor_install.write_install_manifest(str(root))
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_set = set(manifest_data["files"])
+    digest_map = manifest_data["digests"]
     for rel in loaded:
-        assert rel in manifest_set, f"{rel} missing from cursor_install.MANIFEST_FILES"
+        assert rel in manifest_set, f"{rel} missing from install-manifest.json files"
+        assert rel in digest_map and len(digest_map[rel]) == 64, f"{rel} missing digest"
 
     # Every runtime-imported module must be digest-checked by cursor_pre_scan.py.
-    root = _fresh_plugin_root(tmp_path)
     skill_dir = str(root / "skills" / "repo-forensics")
     checksums_path = os.path.join(skill_dir, "checksums.json")
     assert cursor_pre_scan._critical_file_tampered(str(root), skill_dir, checksums_path) == ""
