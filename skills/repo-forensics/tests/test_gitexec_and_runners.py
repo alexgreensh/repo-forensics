@@ -481,7 +481,8 @@ def test_finding7_pre_scan_extras_in_trust_lists_and_top_import():
     assert "skills/repo-forensics/scripts/pre_scan_extras.py" in discovered
     sh_text = open(os.path.join(repo_root, "hooks", "cursor", "run_pre_scan.sh"), encoding="utf-8").read()
     assert "TRUST_BASE_START" not in sh_text
-    assert "find " in sh_text
+    assert "find " not in sh_text
+    assert "cursor_pre_scan.py" in sh_text
     sgc_lines = open(os.path.join(SCRIPTS_DIR, "scan_git_config.py"), encoding="utf-8").read().splitlines()
     top_chunk = "\n".join(sgc_lines[:120])
     assert "import pre_scan_extras" in top_chunk, "scan_git_config.py must import pre_scan_extras at module top"

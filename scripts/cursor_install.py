@@ -85,17 +85,27 @@ def _sha256_file(path):
 
 def _discover_script_files(plugin_root):
     """Return sorted plugin-root-relative POSIX paths for every regular file
-    under skills/repo-forensics/scripts/ (excluding __pycache__ and *.pyc)."""
+    under skills/repo-forensics/scripts/ (excluding real __pycache__ dirs).
+
+    Refuses symlinks (file or directory) anywhere in the scripts tree.
+    """
     scripts_dir = Path(plugin_root) / "skills" / "repo-forensics" / "scripts"
+    scripts_str = os.fspath(scripts_dir)
+    if os.path.islink(scripts_str):
+        raise ValueError(f"refusing to record symlink in scripts tree: {scripts_str}")
     if not scripts_dir.is_dir():
         return []
     found = []
-    for dirpath, dirnames, filenames in os.walk(os.fspath(scripts_dir)):
+    for dirpath, dirnames, filenames in os.walk(scripts_str, followlinks=False):
+        for d in sorted(dirnames):
+            full_d = os.path.join(dirpath, d)
+            if os.path.islink(full_d):
+                raise ValueError(f"refusing to record symlink in scripts tree: {full_d}")
         dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
         for fn in sorted(filenames):
-            if fn.endswith(".pyc"):
-                continue
             full = os.path.join(dirpath, fn)
+            if os.path.islink(full):
+                raise ValueError(f"refusing to record symlink in scripts tree: {full}")
             if os.path.isfile(full):
                 rel = os.path.relpath(full, os.fspath(plugin_root)).replace(os.sep, "/")
                 found.append(rel)
@@ -345,7 +355,13 @@ def write_install_manifest(root=None):
     control.
     """
     plugin_root = Path(root) if root else _repo_root()
-    present_fixed = [rel for rel in _FIXED_RUNTIME_FILES if (plugin_root / rel).is_file()]
+    present_fixed = []
+    for rel in _FIXED_RUNTIME_FILES:
+        full = plugin_root / rel
+        if os.path.islink(os.fspath(full)):
+            raise ValueError(f"refusing to record symlink in runtime files: {rel}")
+        if full.is_file():
+            present_fixed.append(rel)
     script_files = _discover_script_files(plugin_root)
     present = sorted(set(present_fixed) | set(script_files))
     digests = {rel: _sha256_file(plugin_root / rel) for rel in present}

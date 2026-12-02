@@ -310,23 +310,71 @@ def _load_checksum_map(checksums_path):
     return flat
 
 
+def _is_case_insensitive_dir(dirpath):
+    """Detect whether dirpath resides on a case-insensitive filesystem."""
+    try:
+        for name in os.listdir(dirpath):
+            if any(c.isalpha() for c in name):
+                swapped = name.swapcase()
+                if swapped != name:
+                    p1 = os.path.join(dirpath, name)
+                    p2 = os.path.join(dirpath, swapped)
+                    if os.path.exists(p2):
+                        try:
+                            return os.path.samefile(p1, p2)
+                        except OSError:
+                            pass
+                    return False
+    except OSError:
+        pass
+    return sys.platform in ("darwin", "win32")
+
+
 def _iter_script_files(scripts_dir):
-    """Walk scripts_dir recursively, returning sorted (relpath, abspath) pairs
-    for every regular file, excluding __pycache__ directories and *.pyc files."""
+    """Walk scripts_dir with followlinks=False.
+
+    Returns (files, symlink_or_special_err). Every regular file outside a real
+    __pycache__ directory counts regardless of extension (.py, .so, .pyd, .pth,
+    .dylib, standalone .pyc, data). Any symlink (file or directory) anywhere in
+    the tree returns (None, relpath) so the caller denies as tamper.
+    """
+    if os.path.islink(scripts_dir):
+        return None, "skills/repo-forensics/scripts"
     if not os.path.isdir(scripts_dir):
-        return []
+        return [], None
     found = []
-    for dirpath, dirnames, filenames in os.walk(scripts_dir):
+    for dirpath, dirnames, filenames in os.walk(scripts_dir, followlinks=False):
+        for d in sorted(dirnames):
+            full_d = os.path.join(dirpath, d)
+            if os.path.islink(full_d):
+                rel_d = os.path.relpath(full_d, scripts_dir).replace(os.sep, "/")
+                return None, "scripts/" + rel_d
         dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
         for fn in sorted(filenames):
-            if fn.endswith(".pyc"):
-                continue
             full = os.path.join(dirpath, fn)
-            if os.path.isfile(full):
-                rel = os.path.relpath(full, scripts_dir).replace(os.sep, "/")
-                found.append((rel, full))
+            rel = os.path.relpath(full, scripts_dir).replace(os.sep, "/")
+            if os.path.islink(full) or not os.path.isfile(full):
+                return None, "scripts/" + rel
+            found.append((rel, full))
     found.sort()
-    return found
+    return found, None
+
+
+def _build_exact_and_casefold(mapping, case_insensitive):
+    """Index a {relpath: sha256} map by exact bytes and check casefold collisions."""
+    by_bytes = {}
+    seen_cf = set()
+    for key, val in sorted(mapping.items()):
+        kb = os.fsencode(key)
+        if kb in by_bytes:
+            return None, key
+        by_bytes[kb] = val
+        if case_insensitive:
+            cf = key.casefold()
+            if cf in seen_cf:
+                return None, key
+            seen_cf.add(cf)
+    return by_bytes, None
 
 
 def _load_manifest_digests(manifest_path):
@@ -361,12 +409,17 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path, manifest_pat
     """Return a tampered/unverifiable relpath (caller DENIES); _CANNOT_VERIFY
     when integrity cannot be established; or "" when everything verified.
 
-    Verifies the ENTIRE skills/repo-forensics/scripts/ directory (recursive,
-    sorted, excluding __pycache__ and *.pyc) plus data/compromised_versions.json
-    and hooks/python-launcher.sh against checksums.json and, when present with
-    digests, install-manifest.json. An added .py file or deleted recorded file
-    also denies as tamper.
+    Verifies EVERY regular file under skills/repo-forensics/scripts/ (any
+    extension, rejecting any symlink and any casefold collision on
+    case-insensitive volumes) plus data/compromised_versions.json,
+    hooks/python-launcher.sh, and hooks/ensure_refresh_daemon.sh against
+    checksums.json and, when present with digests, install-manifest.json.
     """
+    if checksums_path and os.path.islink(checksums_path):
+        return _CHECKSUMS_CORRUPT
+    if manifest_path and os.path.islink(manifest_path):
+        return _CHECKSUMS_CORRUPT
+
     checks = _load_checksum_map(checksums_path)
     if checks == _CHECKSUMS_CORRUPT:
         return _CHECKSUMS_CORRUPT
@@ -377,27 +430,47 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path, manifest_pat
         return _CANNOT_VERIFY
 
     scripts_dir = os.path.join(skill_dir, "scripts")
-    script_files = _iter_script_files(scripts_dir)
+    script_files, tree_err = _iter_script_files(scripts_dir)
+    if tree_err is not None:
+        return tree_err
+
+    case_ins = _is_case_insensitive_dir(scripts_dir)
+    if case_ins:
+        walked_cf = set()
+        for rel, _abspath in script_files:
+            cf = rel.casefold()
+            if cf in walked_cf:
+                return "scripts/" + rel
+            walked_cf.add(cf)
 
     if checks is not None:
+        script_checks = {k: v for k, v in checks.items() if k.startswith("scripts/")}
+        script_checks_bytes, collide = _build_exact_and_casefold(script_checks, case_ins)
+        if collide is not None:
+            return collide
+        hashed_keys = set()
         for rel, abspath in script_files:
             key = "scripts/" + rel
-            want = checks.get(key)
+            kb = os.fsencode(key)
+            want = script_checks_bytes.get(kb)
             got = _sha256_file(abspath)
             if not want or not got or got != want:
                 return key
-        for key in sorted(checks):
-            if key.startswith("scripts/"):
-                abspath = os.path.join(skill_dir, *key.split("/"))
-                if not os.path.isfile(abspath):
-                    return key
+            hashed_keys.add(kb)
+        for key in sorted(script_checks):
+            if os.fsencode(key) not in hashed_keys:
+                return key
         fixed = (
             ("data/compromised_versions.json",
              os.path.join(skill_dir, "data", "compromised_versions.json")),
             ("hooks/python-launcher.sh",
              os.path.join(plugin_root, "hooks", "python-launcher.sh")),
+            ("hooks/ensure_refresh_daemon.sh",
+             os.path.join(plugin_root, "hooks", "ensure_refresh_daemon.sh")),
         )
         for key, abspath in fixed:
+            if os.path.islink(abspath):
+                return key
             if not os.path.isfile(abspath):
                 continue
             want = checks.get(key)
@@ -409,17 +482,20 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path, manifest_pat
         for rel, want in sorted(manifest_digests.items()):
             if not _safe_relpath(rel) or not isinstance(want, str) or len(want) != 64:
                 return _CHECKSUMS_CORRUPT
+        manifest_bytes, collide = _build_exact_and_casefold(manifest_digests, case_ins)
+        if collide is not None:
+            return collide
+        for rel, want in sorted(manifest_digests.items()):
             abspath = os.path.join(plugin_root, *rel.split("/"))
-            if not os.path.isfile(abspath):
+            if os.path.islink(abspath) or not os.path.isfile(abspath):
                 return rel
             got = _sha256_file(abspath)
             if not got or got != want:
                 return rel
         for rel, _abspath in script_files:
-            if rel.endswith(".py"):
-                full_rel = "skills/repo-forensics/scripts/" + rel
-                if full_rel not in manifest_digests:
-                    return full_rel
+            full_rel = "skills/repo-forensics/scripts/" + rel
+            if os.fsencode(full_rel) not in manifest_bytes:
+                return full_rel
 
     return ""
 
@@ -458,7 +534,7 @@ def _run_gate(script_path, stdin_bytes):
         return "", 127
     try:
         proc = subprocess.run(
-            interp + [script_path, "--adapter", "cursor"],
+            interp + ["-B", script_path, "--adapter", "cursor"],
             input=stdin_bytes,
             stdout=subprocess.PIPE,
             stderr=None,  # inherit: scanner diagnostics go to our stderr
@@ -480,8 +556,6 @@ def main():
     script = os.path.join(skill_dir, "scripts", "pre_scan.py")
     manifest = os.path.join(plugin_root, "install-manifest.json")
     checksums = os.path.join(skill_dir, "checksums.json")
-
-    _bootstrap_refresh(plugin_root)
 
     # --- (R8) missing scanner ------------------------------------------------
     if not os.path.isfile(script):
@@ -547,15 +621,19 @@ def main():
 
     out, rc = _run_gate(script, stdin_bytes)
 
+    perm = "<unparsed>"
+    m = re.search(r'"permission"\s*:\s*"([a-z]*)"', out)
+    if m:
+        perm = m.group(1)
+
     log_path = os.environ.get("REPO_FORENSICS_HOOK_LOG")
     if log_path:
-        perm = "<unparsed>"
-        m = re.search(r'"permission"\s*:\s*"([a-z]*)"', out)
-        if m:
-            perm = m.group(1)
         _evidence(log_path, stdin_bytes.decode("utf-8", errors="replace"), perm, rc)
 
     if rc in (0, 2) and out.strip():
+        # Launch refresh helper only after verification passed and verdict is allow.
+        if rc == 0 and perm == "allow":
+            _bootstrap_refresh(plugin_root)
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
         sys.stdout.flush()
         sys.exit(rc)
