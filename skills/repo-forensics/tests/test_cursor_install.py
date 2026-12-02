@@ -421,3 +421,13 @@ class TestShellEscaping:
         assert cursor_install.uninstall("user", root=root) == 0
         after = json.loads(cfg_path.read_text(encoding="utf-8"))
         assert after["hooks"] == {}
+
+
+def test_posix_backslash_path_is_quoted(monkeypatch):
+    """A backslash is an escape in POSIX sh, so only Windows may leave it unquoted."""
+    monkeypatch.setattr(cursor_install, "_windows_target", lambda: False)
+    assert cursor_install._quote_arg("/opt/py/bin/python3") == "/opt/py/bin/python3"
+    assert cursor_install._quote_arg("/opt/a\\b/python3") == '"/opt/a\\\\b/python3"'
+    monkeypatch.setattr(cursor_install, "_windows_target", lambda: True)
+    assert cursor_install._quote_arg("C:\\Py\\python.exe") == "C:\\Py\\python.exe"
+    assert cursor_install._quote_interpreter("C:\\Program Files\\py.exe") == "& 'C:\\Program Files\\py.exe'"

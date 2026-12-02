@@ -130,12 +130,17 @@ def _windows_target():
     return os.name == "nt"
 
 
-_SAFE_UNQUOTED = re.compile(r"\A[A-Za-z0-9_./:\\+-]+\Z")
+_SAFE_UNQUOTED = re.compile(r"\A[A-Za-z0-9_./:+-]+\Z")
+_SAFE_UNQUOTED_WIN = re.compile(r"\A[A-Za-z0-9_./:\\+-]+\Z")
 
 
 def _is_safe_unquoted(value):
-    """True when *value* needs no quoting in POSIX sh or PowerShell."""
-    return bool(_SAFE_UNQUOTED.match(str(value)))
+    """True when *value* needs no quoting in the target shell.
+
+    Backslash is a path separator only on Windows; POSIX sh treats it as an escape.
+    """
+    pattern = _SAFE_UNQUOTED_WIN if _windows_target() else _SAFE_UNQUOTED
+    return bool(pattern.match(str(value)))
 
 
 def _quote_arg(value, always_quote=False):
