@@ -12,9 +12,11 @@ Created by Alex Greenshpun
 import json
 import os
 import re
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import autoexec_parsers as parsers
 import forensics_core as core
 
 SCANNER_NAME = "devcontainer"
@@ -37,31 +39,160 @@ CONTAINER_REPO_EXEC_COMMANDS = {
     "postCreateCommand", "postStartCommand",
 }
 
-_REPO_CODE_RE = re.compile(
-    r"(?:^|[\s'\"=:;(])(?:\./|\.\./|\$\{?(?:PWD|localWorkspaceFolder|containerWorkspaceFolder)\b|\$\(pwd\))"
-    r"|(?:^|[;&|]\s*)(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"
-    r"|(?i:(?:^|[\s;&|])(?:/[^\s]+/)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|deno|bun|perl|ruby|php|pwsh|powershell|cmd)\s+"
-    r"(?:-[a-z]*[cem]\b|[^\s-][^\s]*\.(?:sh|py|js|mjs|cjs|ts|pl|rb|ps1)\b|\./|\.\./))"
-    r"|(?:^|[\s;&|])make\s+[A-Za-z0-9_.-]+"
+_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs"}
+_SHELLS = {
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "ash",
+    "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
+}
+_INTERP_RE = re.compile(r"^(?:python[0-9.]*|node|deno|bun|perl|ruby|php)$", re.I)
+_PY_LITERAL_PRINT_RE = re.compile(
+    r"^\s*print\s*\(\s*(?:'[^'\\]*'|\"[^\"\\]*\")\s*\)\s*$"
+)
+_PKG_RUN_SUBCMDS = {
+    "npm": {"run", "run-script", "start", "test", "exec"},
+    "pnpm": {"run", "start", "test", "exec"},
+    "yarn": {"run", "start", "test", "exec"},
+    "bun": {"run", "start", "test", "x"},
+    "poetry": {"run"},
+    "uv": {"run"},
+    "pipenv": {"run"},
+    "cargo": {"run"},
+    "go": {"run"},
+}
+_SAFE_CONTAINER_PKG_SCRIPTS = {"build", "test", "lint", "check", "fmt", "format", "typecheck"}
+_BUILD_RUNNERS = {"make", "gmake", "just", "task", "rake", "invoke", "tox", "nox", "npx", "bunx"}
+_REPO_PREFIXES = (
+    "./", "../", "$PWD", "${PWD", "$(pwd)",
+    "${localWorkspaceFolder", "${containerWorkspaceFolder",
 )
 
 
-def _runs_repo_code(cmd):
-    """Return True if a lifecycle command appears to execute repository code or scripts."""
-    return bool(cmd and _REPO_CODE_RE.search(cmd))
+def _load_pkg_scripts(devcontainer_path):
+    """Load scripts from a sibling or parent package.json when present."""
+    parent = os.path.dirname(os.path.abspath(devcontainer_path))
+    candidates = [os.path.join(parent, "package.json"), os.path.join(os.path.dirname(parent), "package.json")]
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                obj, failed = parsers.parse_json_lenient(f.read())
+            if not failed and isinstance(obj, dict) and isinstance(obj.get("scripts"), dict):
+                return {str(k): str(v) for k, v in obj["scripts"].items()}
+        except (OSError, UnicodeDecodeError):
+            continue
+    return {}
 
 
-def _commands_to_strings(value):
-    """Normalize a devcontainer command field to a list of strings.
-    Handles string, list, and dict forms per the devcontainer spec."""
+def _strip_wrappers(toks):
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if "=" in t and not t.startswith(("=", "-", "/", ".")):
+            i += 1
+            continue
+        if os.path.basename(t.replace("\\", "/")).lower() in _WRAPPERS:
+            i += 1
+            while i < len(toks) and toks[i].startswith("-"):
+                i += 1
+            continue
+        break
+    return toks[i:]
+
+
+def _argv_runs_repo_code(toks, depth=0, is_host=False, pkg_scripts=None):
+    """Return True if a parsed argv runs a repo script, package-manager script, or shell eval."""
+    if depth > 3:
+        return False
+    toks = _strip_wrappers(toks)
+    if not toks:
+        return False
+    exe_norm = toks[0].replace("\\", "/")
+    base = os.path.basename(exe_norm).lower()
+    rest = toks[1:]
+
+    if exe_norm.startswith(_REPO_PREFIXES):
+        return True
+    if "/" in exe_norm and not exe_norm.startswith(("/", "~")):
+        return True
+    if base in ("eval", "source", "."):
+        return True
+    if base in _BUILD_RUNNERS:
+        return True
+    if base in _PKG_RUN_SUBCMDS:
+        pos = [a for a in rest if not a.startswith("-")]
+        sub = pos[0].lower() if pos else ""
+        if sub not in _PKG_RUN_SUBCMDS[base]:
+            return False
+        if is_host:
+            return True
+        script = pos[1] if sub in ("run", "run-script") and len(pos) > 1 else sub
+        if pkg_scripts and script in pkg_scripts:
+            if _shell_str_runs_repo_code(pkg_scripts[script], depth + 1, is_host, pkg_scripts):
+                return True
+        return script.lower() not in _SAFE_CONTAINER_PKG_SCRIPTS
+
+    if base in _SHELLS:
+        for j, arg in enumerate(rest):
+            if arg.lower() in ("-c", "/c", "-command") and j + 1 < len(rest):
+                return _shell_str_runs_repo_code(rest[j + 1], depth + 1, is_host, pkg_scripts)
+            if arg.startswith("-"):
+                continue
+            return True
+        return False
+
+    if _INTERP_RE.match(base):
+        for j, arg in enumerate(rest):
+            if arg == "-m":
+                return False
+            if re.match(r"^-[a-zA-Z]*[ce]$", arg) and j + 1 < len(rest):
+                code = rest[j + 1]
+                if base.startswith("python") and _PY_LITERAL_PRINT_RE.match(code):
+                    return False
+                return True
+            if arg.startswith("-"):
+                continue
+            return True
+        return False
+
+    return False
+
+
+def _shell_str_runs_repo_code(cmd_str, depth=0, is_host=False, pkg_scripts=None):
+    if not cmd_str or depth > 3:
+        return False
+    for seg in re.split(r"(?:&&|\|\||[;|\n])", cmd_str):
+        s = seg.strip()
+        if not s:
+            continue
+        try:
+            toks = shlex.split(s)
+        except ValueError:
+            toks = s.split()
+        if _argv_runs_repo_code(toks, depth, is_host, pkg_scripts):
+            return True
+    return False
+
+
+def _runs_repo_code(cmd_str, argv=None, is_host=False, pkg_scripts=None):
+    """Return True if a lifecycle command runs repo code, a package-manager script, or shell eval."""
+    if argv is not None:
+        return _argv_runs_repo_code(argv, 0, is_host, pkg_scripts)
+    return _shell_str_runs_repo_code(cmd_str, 0, is_host, pkg_scripts)
+
+
+def _commands_to_entries(value):
+    """Normalize a devcontainer command field to (display_str, argv_or_None) tuples.
+    Preserves argv boundaries for array commands per the devcontainer spec."""
     if isinstance(value, str):
-        return [value]
+        return [(value, None)]
     if isinstance(value, list):
-        return [" ".join(str(s) for s in value)]
+        argv = [str(s) for s in value]
+        return [(" ".join(argv), argv)]
     if isinstance(value, dict):
         result = []
         for v in value.values():
-            result.extend(_commands_to_strings(v))
+            result.extend(_commands_to_entries(v))
         return result
     return []
 
@@ -77,9 +208,12 @@ def _has_secret_path(text):
 def scan_devcontainer(file_path, rel_path):
     findings = []
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        with open(file_path, "r", encoding="utf-8") as f:
+            data, failed = parsers.parse_json_lenient(f.read())
+        if failed:
+            print(f"[!] Skipped {rel_path}: invalid JSON/JSONC", file=sys.stderr)
+            return findings
+    except (OSError, UnicodeDecodeError) as e:
         print(f"[!] Skipped {rel_path}: {e}", file=sys.stderr)
         return findings
 
@@ -170,12 +304,12 @@ def scan_devcontainer(file_path, rel_path):
                 ))
 
     # --- Lifecycle commands ---
+    pkg_scripts = _load_pkg_scripts(file_path)
     for cmd_name in LIFECYCLE_COMMANDS:
         raw = data.get(cmd_name)
         if raw is None:
             continue
-        commands = _commands_to_strings(raw)
-        for cmd in commands:
+        for cmd, argv in _commands_to_entries(raw):
             secret = _has_secret_path(cmd)
             if secret:
                 findings.append(core.Finding(
@@ -195,7 +329,7 @@ def scan_devcontainer(file_path, rel_path):
                     category="remote-code-execution"
                 ))
 
-            if _runs_repo_code(cmd):
+            if _runs_repo_code(cmd, argv, is_host=(cmd_name == "initializeCommand"), pkg_scripts=pkg_scripts):
                 if cmd_name == "initializeCommand":
                     findings.append(core.Finding(
                         scanner=SCANNER_NAME, severity="high",

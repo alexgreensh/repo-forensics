@@ -70,17 +70,25 @@ _DECODE_TOK_RE = re.compile(
     r"|\bpowershell(?:\.exe)?\b[^\n]{0,200}-(?:enc|encodedcommand)\b)"
 )
 _PIPE_SHELL_RE = re.compile(r"(?i)(?:^|[^|])\|&?\s*" + _WRAPPER_S + r"[\"']?" + _INTERP_S + r"[\"']?(?:\s|$|[;&|)`\"'])")
+_CMD_POS = r"(?:^|[;&|(`]\s*|\$\(\s*)" + _WRAPPER_S
 _SAME_SEG_DL_EXEC_RE = re.compile(
-    r"(?i)(?:\b(?:eval|exec|source|Function|iex|invoke-expression)\b|(?<!\S)\.\s+|<\(\s*(?:curl|wget)\b"
-    r"|(?:^|[\s;&|])" + _WRAPPER_S + r"[\"']?" + _INTERP_S + r"[\"']?\s+-[a-z]*[cem]\b)"
+    r"(?i)(?:" + _CMD_POS + r"(?:(?:eval|exec|source|iex|invoke-expression)(?:\s|$)|(?<!\S)\.\s+"
+    r"|[\"']?" + _INTERP_S + r"[\"']?\s+-[a-z]*[cem]\b)"
+    r"|<\(\s*(?:curl|wget)\b|\bFunction\s*\()"
 )
 _DL_OUT_RE = re.compile(
-    r"(?:(?:^|\s)(?:-o|--output|-O|--output-document)(?:=|\s+)|(?:^|[^0-9])>>?\s*|\|\s*tee\s+(?:-[a-zA-Z]+\s+)*)"
-    r"[\"']?([^\s\"'&;|<>]+)[\"']?"
+    r"(?:(?:^|\s)(?:(?:--output|--output-document)(?:=|\s+)|-[oO](?:=|\s*))"
+    r"|(?:^|[^0-9])>>?\s*|\|\s*tee\s+(?:-[a-zA-Z]+\s+)*)[\"']?([^\s\"'&;|<>]+)[\"']?"
 )
 _DL_VAR_RE = re.compile(r"(?:^|[\s;&|])(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\"?\$\(|`)")
 _DL_EXEC_KW_RE = re.compile(
     r"(?i)(?:^|[;&|]\s*)" + _WRAPPER_S + r"(?:eval|exec|source|\.|[\"']?" + _INTERP_S + r"[\"']?)(?:\s|$)"
+)
+_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs"}
+_INTERP_BASE_RE = re.compile(
+    r"^(?:sh|bash|zsh|dash|ksh|csh|tcsh|fish|ash|python[0-9.]*|node|deno|bun|"
+    r"perl|ruby|php|lua|osascript|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|\$\{?shell\}?)$",
+    re.I,
 )
 _DECODE_RUN_RE = re.compile(
     r"(?i)(?:\b(?:base64\s+(?:-d|--decode)|openssl\s+enc\s+-d)\b[^;\n]*\|&?\s*" + _WRAPPER_S + _INTERP_S + r"\b"
@@ -167,28 +175,89 @@ def _record_dl_targets(seg, dl_paths, dl_vars):
     found_path = False
     for m in _DL_OUT_RE.finditer(seg):
         p = m.group(1).strip("\"'")
-        if p and not p.startswith("-"):
+        if p and not p.startswith("-") and not p.lower().startswith(("http://", "https://")):
             dl_paths.add(p)
             found_path = True
     if not found_path and (re.search(r"(?i)\bwget\b", seg) or re.search(r"(?:^|\s)-[A-Za-z]*O(?:\s|$)", seg)):
         for u in _URL_RE.findall(_HDR_ARG_RE.sub(" ", seg)):
-            base = os.path.basename(urlparse(u).path.rstrip("/"))
+            try:
+                path = urlparse(u).path
+            except ValueError:
+                continue
+            base = os.path.basename(path.rstrip("/"))
             if base:
                 dl_paths.add(base)
     vm = _DL_VAR_RE.search(seg)
     if vm:
         dl_vars.add(vm.group(1))
+def _matches_dl_path(tok, path):
+    t = tok.strip("\"'")
+    if t == path:
+        return True
+    return not path.startswith(("/", "./", "../", "$")) and t == "./" + path
+def _tokens_exec_dl_path(toks, path):
+    """Return True only when tokens execute path as the program/script, not as a data argument."""
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if "=" in t and not t.startswith(("=", "-", "/", ".")):
+            i += 1
+            continue
+        base = os.path.basename(t.replace("\\", "/")).lower()
+        if base in _WRAPPERS:
+            i += 1
+            while i < len(toks) and toks[i].startswith("-"):
+                i += 1
+            continue
+        break
+    if i >= len(toks):
+        return False
+    cmd, rest = toks[i], toks[i + 1:]
+    base = os.path.basename(cmd.replace("\\", "/")).lower()
+    if _matches_dl_path(cmd, path):
+        return True
+    if base in ("source", ".", "exec"):
+        return any(_matches_dl_path(a, path) for a in rest if not a.startswith("-"))
+    if base == "eval":
+        return any(path in a for a in rest)
+    if _INTERP_BASE_RE.match(base):
+        j = 0
+        while j < len(rest):
+            arg = rest[j]
+            if arg == "--":
+                j += 1
+                break
+            if arg == "-m":
+                # python -m <module> <data_args...>: only the module is executed, not later file args.
+                return j + 1 < len(rest) and _matches_dl_path(rest[j + 1], path)
+            if re.match(r"^-[a-zA-Z]*[ce]$", arg):
+                return j + 1 < len(rest) and path in rest[j + 1]
+            if arg.startswith("-"):
+                j += 1
+                continue
+            return _matches_dl_path(arg, path)
+        if j < len(rest):
+            return _matches_dl_path(rest[j], path)
+    return False
 def _seg_execs_dl(seg, dl_paths, dl_vars):
     """Return True only when seg executes a previously downloaded path or evaluates a downloaded variable."""
     s = seg.strip()
-    if not s: return False
+    if not s:
+        return False
+    try:
+        toks = shlex.split(s)
+    except ValueError:
+        toks = s.split()
     for p in dl_paths:
-        if p not in s: continue
+        if p not in s:
+            continue
+        if _tokens_exec_dl_path(toks, p):
+            return True
         esc = re.escape(p)
         pfx = "" if p.startswith(("/", "./", "../", "$")) else r"(?:\./)?"
-        if re.search(r"(?:^|[;&|]\s*)" + _WRAPPER_S + r"[\"']?" + pfx + esc + r"[\"']?(?:\s|$|[;&|)])", s):
+        if _PIPE_SHELL_RE.search(s) and re.search(r"(?:^|[\s\"'=/])" + pfx + esc + r"(?:$|[\s\"';&|)])", s):
             return True
-        if (_DL_EXEC_KW_RE.search(s) or _PIPE_SHELL_RE.search(s)) and re.search(r"(?:^|[\s\"'=/])" + pfx + esc + r"(?:$|[\s\"';&|)])", s):
+        if _DL_EXEC_KW_RE.search(s) and re.search(r"<\s*[\"']?" + pfx + esc + r"[\"']?(?:$|[\s;&|)])", s):
             return True
     for v in dl_vars:
         if re.search(r"\$\{?" + re.escape(v) + r"\b", s) and (_DL_EXEC_KW_RE.search(s) or _PIPE_SHELL_RE.search(s)):
@@ -211,7 +280,14 @@ def _is_critical_cmd(cmd):
     return False
 def _is_repo_exec_cmd(cmd):
     s = (cmd or "")[:parsers.MAX_LINE_LEN]
-    return bool(s and (_REPO_PATH_RE.search(s) or _INTERP_EXEC_RE.search(s) or re.search(r"(?:^|[\s;&|])make\s+[A-Za-z0-9_.-]+", s)))
+    if not s:
+        return False
+    if re.match(r"^(?:/[^\s]+/)?python[0-9.]*\s+-m\s+json\.tool(?:\s|$)", s.strip(), re.I):
+        return False
+    return bool(
+        _REPO_PATH_RE.search(s) or _INTERP_EXEC_RE.search(s)
+        or re.search(r"(?:^|[\s;&|])make\s+[A-Za-z0-9_.-]+", s)
+    )
 def _path_has_repo_segment(val):
     return any(s and (s.startswith(("./", "../", "$PWD", "${PWD", "$(pwd)")) or not s.startswith(("/", "$", "~")))
                for s in (p.strip() for p in val.strip().strip("\"'").split(":")))
@@ -493,7 +569,8 @@ def scan_precommit_config(text, rel):
                         lang = hits[j][2].strip().strip("\"'").lower()
                     j += step
             v = anchors[v[1:]] if (v.startswith("*") and v[1:] in anchors) else v
-            comb = f"{v} {re.sub(r'[\\[\\]\"\\x27,]+', ' ', extra).strip()}".strip()
+            cleaned_extra = re.sub(r'[\[\]"\',]+', " ", extra).strip()
+            comb = f"{v} {cleaned_extra}".strip()
             toks = comb.split()
             exe = toks[0].lower() if toks else ""
             if _is_critical_cmd(comb) or _PIPE_SHELL_RE.search(comb):
