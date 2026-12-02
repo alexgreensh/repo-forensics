@@ -41,6 +41,8 @@ _PS_BIN = "/bin/ps" if os.path.isfile("/bin/ps") else (
 )
 _LIBSYSTEM = None
 _LIBSYSTEM_INIT = False
+_LIBSYSTEM_LOCK = threading.Lock()
+_LIBSYSTEM_LOCK_OWNER = None
 _PROC_PIDTBSDINFO = 3
 _PROC_BSDINFO_SIZE = 136
 _SZOMB = 5
@@ -48,15 +50,27 @@ _SZOMB = 5
 
 def _get_libsystem():
     """Lazy-load macOS libSystem.B.dylib so module import stays zero-I/O."""
-    global _LIBSYSTEM, _LIBSYSTEM_INIT
-    if not _LIBSYSTEM_INIT:
-        _LIBSYSTEM_INIT = True
-        if sys.platform == "darwin":
+    global _LIBSYSTEM, _LIBSYSTEM_INIT, _LIBSYSTEM_LOCK_OWNER
+    if _LIBSYSTEM_INIT:
+        return _LIBSYSTEM
+    tid = threading.get_ident()
+    if _LIBSYSTEM_LOCK_OWNER == tid:
+        return _LIBSYSTEM
+    with _LIBSYSTEM_LOCK:
+        if not _LIBSYSTEM_INIT:
+            _LIBSYSTEM_LOCK_OWNER = tid
             try:
-                import ctypes
-                _LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-            except (ImportError, OSError):
-                _LIBSYSTEM = None
+                lib = None
+                if sys.platform == "darwin":
+                    try:
+                        import ctypes
+                        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+                    except (ImportError, OSError):
+                        lib = None
+                _LIBSYSTEM = lib
+                _LIBSYSTEM_INIT = True
+            finally:
+                _LIBSYSTEM_LOCK_OWNER = None
     return _LIBSYSTEM
 
 
@@ -328,6 +342,13 @@ def _verify_pid_ownership(proc, expected_identity):
     if exp_start is None and exp_pgid is None:
         return True
     cur_start, cur_pgid = get_process_identity(proc.pid)
+    # On macOS proc_pidinfo returns 0 for an unreaped zombie leader; POSIX
+    # guarantees the PID cannot be reused while still unreaped, so allow
+    # phase-2 group SIGKILL to reach any surviving grandchildren.
+    if cur_start is None and leader_exited_no_reap(proc):
+        if exp_pgid is not None and cur_pgid is not None and cur_pgid != exp_pgid:
+            return False
+        return True
     if exp_start is not None and cur_start != exp_start:
         return False
     if exp_pgid is not None and cur_pgid != exp_pgid:
@@ -590,6 +611,8 @@ def install_signal_handlers():
         return
     if threading.current_thread() is not threading.main_thread():
         return
+    # Warm libSystem before any signal handler or worker thread runs.
+    _get_libsystem()
     for sig in _term_signals():
         try:
             signal.signal(sig, _handle_termination_signal)

@@ -898,3 +898,62 @@ def test_r5_6_cursor_blocking_command_executes_in_pwsh(tmp_path):
     )
     assert res_bad.returncode == 2, f"pwsh deny failed: rc={res_bad.returncode} out={res_bad.stdout!r}"
     assert json.loads(res_bad.stdout.strip())["permission"] == "deny"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process identity")
+def test_r6_concurrent_libsystem_init_preserves_owned_child_teardown(tmp_path):
+    """Round 6b: concurrent worker spawns during lazy libSystem init must still kill all owned children."""
+    import concurrent.futures
+    import ctypes
+    import _proc_group
+
+    real_cdll = ctypes.CDLL
+    orig_lib = _proc_group._LIBSYSTEM
+    orig_init = _proc_group._LIBSYSTEM_INIT
+    procs = []
+    procs_lock = threading.Lock()
+
+    def _slow_cdll(*args, **kwargs):
+        time.sleep(0.08)
+        return real_cdll(*args, **kwargs)
+
+    def _spawn_and_register():
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            start_new_session=True,
+        )
+        pgid = _proc_group.get_process_group_id(proc)
+        with procs_lock:
+            procs.append(proc)
+        _proc_group.register_child(pgid, proc)
+        return proc
+
+    try:
+        _proc_group._LIBSYSTEM = None
+        _proc_group._LIBSYSTEM_INIT = False
+        # Simulate a host where /bin/ps works: if a racing thread skips CDLL and
+        # falls back to ps lstart while teardown uses libproc, teardown would
+        # misidentify the owned child as a reused PID and leave it alive.
+        with mock.patch.object(ctypes, "CDLL", side_effect=_slow_cdll), \
+             mock.patch.object(_proc_group, "_run_ps", return_value="Wed Dec  2 12:36:38 2026\n"):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                futs = [ex.submit(_spawn_and_register), ex.submit(_spawn_and_register)]
+                spawned = [f.result(timeout=10) for f in futs]
+
+        stopped = _proc_group.kill_registered_children(grace=0.5, reap_budget=1.0)
+        assert stopped == 2, f"Expected both owned children to be signalled, stopped={stopped}"
+        for proc in spawned:
+            assert proc.poll() is not None, f"Owned child pid={proc.pid} survived teardown"
+    finally:
+        _proc_group._LIBSYSTEM = orig_lib
+        _proc_group._LIBSYSTEM_INIT = orig_init
+        for proc in procs:
+            _proc_group.unregister_child(proc)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=3)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
