@@ -51,6 +51,8 @@ _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+import safe_cache
+
 # ---- Hardcoded feed endpoints (NO user override at public API) ------------
 KEV_FEED_URL = (
     "https://www.cisa.gov/sites/default/files/feeds/"
@@ -81,7 +83,7 @@ _ECOSYSTEM_ALLOW = {
 }
 _PKG_NAME_RE = re.compile(r"^[A-Za-z0-9@/._+-]{1,214}$")
 _VERSION_RE = re.compile(r"^[A-Za-z0-9._+\-:~^]{1,64}$")
-_CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,19}$", re.IGNORECASE)
+_CVE_ID_RE = re.compile(r"\ACVE-\d{4}-\d{4,19}\Z", re.IGNORECASE | re.ASCII)
 
 # Strip control chars (0x00-0x1F except \t, plus 0x7F) and BIDI overrides.
 # B2 fix: also strip C1 control range (0x80-0x9F); U+009B is the single-byte
@@ -133,6 +135,8 @@ def _cache_path(filename, cache_dir=None):
 def _atomic_write(path, data):
     """Write JSON atomically with mode 0o600. Delegates to the shared helper
     in forensics_core for consistent semantics across all cache writers."""
+    if safe_cache.should_skip_root_write(path):
+        raise PermissionError("skipping cache write as root in non-root directory")
     import forensics_core
     forensics_core.atomic_write_json(path, data, mode=0o600)
 
@@ -141,41 +145,51 @@ _CACHE_FILE_MAX_BYTES = 50 * 1024 * 1024  # hard ceiling for any cache read
 
 
 def _load_cache(path, max_age_hours):
-    if not os.path.exists(path):
+    data = safe_cache.read_json_cache_file(path, _CACHE_FILE_MAX_BYTES)
+    if not isinstance(data, dict):
         return None
-    try:
-        st = os.stat(path)
-        if st.st_size > _CACHE_FILE_MAX_BYTES:
-            return None
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        cached_at = data.get("_cached_at", 0)
-        if not isinstance(cached_at, (int, float)):
-            return None
-        now = time.time()
-        # Reject future-dated timestamps (clock skew attack -> eternal cache).
-        if cached_at > now + 300:
-            return None
-        age_hours = (now - cached_at) / 3600
-        if age_hours > max_age_hours:
-            return None
-        return data
-    except (OSError, json.JSONDecodeError, ValueError):
+    cached_at = data.get("_cached_at")
+    now = time.time()
+    # Last resort waives age limit and tolerates a modest backward clock step (1h).
+    max_future = 3600 if max_age_hours is None else 300
+    if not safe_cache.is_valid_cached_at(cached_at, now, max_future=max_future):
         return None
+    if max_age_hours is not None and cached_at < now - max_age_hours * 3600:
+        return None
+    return data
 
 
 def cache_freshness(path, max_age_hours, now=None):
     """Describe cache age without treating unavailable evidence as clean."""
     now = time.time() if now is None else now
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        checked_at = float(data.get("_cached_at", 0))
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    data = safe_cache.read_json_cache_file(path, _CACHE_FILE_MAX_BYTES)
+    if not isinstance(data, dict):
         return {"status": "RECHECK_REQUIRED", "checked_at": None}
+    base = os.path.basename(path)
+    if base == KEV_CACHE_FILENAME or "cve_ids" in data:
+        if not _kev_cache_passes_floor(data):
+            return {"status": "RECHECK_REQUIRED", "checked_at": None}
+    if base == OSV_CACHE_FILENAME and "_cached_at" not in data:
+        # OSV cache stores timestamps per entry rather than at top level.
+        entry_ts = [
+            e.get("_cached_at")
+            for e in data.values()
+            if isinstance(e, dict)
+            and safe_cache.is_valid_cached_at(e.get("_cached_at"), now)
+        ]
+        if not entry_ts:
+            return {"status": "RECHECK_REQUIRED", "checked_at": None}
+        cached_at = max(entry_ts)
+    else:
+        cached_at = data.get("_cached_at")
+        if not safe_cache.is_valid_cached_at(cached_at, now):
+            return {"status": "RECHECK_REQUIRED", "checked_at": None}
+    checked_at = float(cached_at)
     age = max(0.0, now - checked_at)
+    abs_path = os.path.abspath(path)
+    stale = age > max_age_hours * 3600 or any(p == abs_path for p, _ in _OSV_STALE_WARNED)
     return {
-        "status": "FRESH" if age <= max_age_hours * 3600 else "STALE",
+        "status": "STALE" if stale else "FRESH",
         "checked_at": checked_at,
         "age_seconds": age,
     }
@@ -240,7 +254,7 @@ def fetch_kev():
     try:
         raw = _https_fetch(KEV_FEED_URL, KEV_MAX_BYTES)
         data = json.loads(raw.decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError) as e:
+    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError, RecursionError) as e:
         print(f"[!] KEV fetch failed: {e}", file=sys.stderr)
         return None
     if not isinstance(data, dict):
@@ -251,17 +265,17 @@ def fetch_kev():
     return data
 
 
-def update_kev_cache(cache_dir=None):
-    """Pull KEV catalog and write to cache. Returns (success, message)."""
+def _update_kev_cache(cache_dir=None):
+    """Pull KEV catalog and write to cache. Returns (success, message, cve_ids_or_None)."""
     data = fetch_kev()
     if data is None:
-        return False, "KEV fetch failed (scanner will use stale cache if present)"
+        return False, "KEV fetch failed (scanner will use stale cache if present)", None
     cve_ids = []
     for v in data.get("vulnerabilities", []):
         if not isinstance(v, dict):
             continue
         cid = v.get("cveID")
-        if isinstance(cid, str) and _CVE_ID_RE.match(cid):
+        if isinstance(cid, str) and _CVE_ID_RE.fullmatch(cid):
             cve_ids.append(cid.upper())
     cve_ids = sorted(set(cve_ids))
     # Producer and consumer must share the same acceptance invariant.  The
@@ -269,7 +283,7 @@ def update_kev_cache(cache_dir=None):
     # poisoned data and must never replace the last known-good cache.
     if len(cve_ids) < 100:
         return False, (f"KEV catalog rejected as truncated/poisoned: "
-                       f"{len(cve_ids)} valid CVEs (last known-good cache preserved)")
+                       f"{len(cve_ids)} valid CVEs (last known-good cache preserved)"), None
     payload = {
         "_cached_at": time.time(),
         "catalogVersion": data.get("catalogVersion"),
@@ -277,8 +291,42 @@ def update_kev_cache(cache_dir=None):
         "count": len(cve_ids),
         "cve_ids": cve_ids,
     }
-    _atomic_write(_cache_path(KEV_CACHE_FILENAME, cache_dir), payload)
-    return True, f"KEV catalog cached: {len(cve_ids)} CVEs (v{payload['catalogVersion']})"
+    fetched = set(cve_ids)
+    try:
+        _atomic_write(_cache_path(KEV_CACHE_FILENAME, cache_dir), payload)
+    except OSError as e:
+        return False, f"KEV cache write failed: {e}", fetched
+    return True, f"KEV catalog cached: {len(cve_ids)} CVEs (v{payload['catalogVersion']})", fetched
+
+
+def update_kev_cache(cache_dir=None):
+    """Pull KEV catalog and write to cache. Returns (success, message)."""
+    ok, msg, _fetched = _update_kev_cache(cache_dir)
+    return ok, msg
+
+
+def _extract_valid_kev_cves(cached):
+    """Return the set of distinct well-formed CVE IDs from a KEV cache dict,
+    or None if cve_ids is missing or contains any non-string item."""
+    ids = cached.get("cve_ids")
+    if not isinstance(ids, list):
+        return None
+    valid = set()
+    for cid in ids:
+        if not isinstance(cid, str):
+            return None
+        if _CVE_ID_RE.fullmatch(cid):
+            valid.add(cid.upper())
+    return valid
+
+
+def _kev_cache_passes_floor(cached):
+    """Consumer-side mirror of update_kev_cache's acceptance invariant: the
+    public KEV catalog has 1000+ entries, so fewer than 100 distinct
+    well-formed CVE IDs (or non-string items) means truncated or poisoned
+    data and must never be trusted."""
+    valid = _extract_valid_kev_cves(cached)
+    return valid is not None and len(valid) >= 100
 
 
 def get_kev_cves(cache_dir=None, offline=False):
@@ -290,28 +338,36 @@ def get_kev_cves(cache_dir=None, offline=False):
     """
     path = _cache_path(KEV_CACHE_FILENAME, cache_dir)
     cached = _load_cache(path, KEV_CACHE_MAX_AGE_HOURS)
-    # Sanity floor: real KEV catalog has 1000+ CVEs. A cache with <100 entries
-    # is almost certainly poisoned or truncated — treat as miss and refresh.
-    if cached is not None and len(cached.get("cve_ids") or []) < 100:
-        print("[!] KEV cache appears truncated/poisoned; refreshing",
+    # Sanity floor: real KEV catalog has 1000+ CVEs. A cache with <100 distinct
+    # well-formed entries is almost certainly poisoned or truncated.
+    if cached is not None and not _kev_cache_passes_floor(cached):
+        print("[!] KEV cache appears truncated/poisoned; "
+              + ("refreshing" if not offline else "ignoring"),
               file=sys.stderr)
         cached = None
     if cached is None and not offline:
-        ok, _msg = update_kev_cache(cache_dir)
+        ok, msg, fetched = _update_kev_cache(cache_dir)
+        if not ok and fetched is not None:
+            safe_cache._warn_once(path, "kev_write", f"[!] {msg}")
+        if fetched is not None:
+            return fetched
         if ok:
             cached = _load_cache(path, KEV_CACHE_MAX_AGE_HOURS)
+            if cached is not None and not _kev_cache_passes_floor(cached):
+                cached = None
     if cached is None:
-        # Try stale cache as last resort
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    cached = json.load(f)
-            except (OSError, json.JSONDecodeError):
-                return set()
+        # Stale cache as last resort: the age limit is waived, but every
+        # other content gate still holds (size cap, regular file, JSON object
+        # shape, valid _cached_at, and >=100 distinct well-formed CVEs).
+        # A cache rejected above must not be resurrected here when the
+        # refresh is unavailable (offline or fetch failure).
+        candidate = _load_cache(path, None)
+        if candidate is not None and _kev_cache_passes_floor(candidate):
+            cached = candidate
         else:
             return set()
-    ids = cached.get("cve_ids", [])
-    return {c.upper() for c in ids if isinstance(c, str) and _CVE_ID_RE.match(c)}
+    valid = _extract_valid_kev_cves(cached)
+    return valid if valid is not None and len(valid) >= 100 else set()
 
 
 # ========================================================================
@@ -337,6 +393,17 @@ def _osv_cache_key(ecosystem, name, version):
 # when OSV is briefly rate-limiting (429) or down (5xx). Not persisted.
 _OSV_DEGRADED = {}
 _OSV_DEGRADED_TTL_SEC = 60
+_OSV_STALE_WARNED = set()
+
+
+def _osv_note_stale_hit(ecosystem, cache_dir=None):
+    key = (os.path.abspath(_cache_path(OSV_CACHE_FILENAME, cache_dir)), ecosystem)
+    if key not in _OSV_STALE_WARNED:
+        _OSV_STALE_WARNED.add(key)
+        print(
+            f"[!] OSV cache has expired entries for {ecosystem} (offline); results may be incomplete",
+            file=sys.stderr,
+        )
 
 
 def _osv_is_degraded(ecosystem):
@@ -350,20 +417,45 @@ def _osv_mark_degraded(ecosystem):
 
 def _load_osv_cache(cache_dir=None):
     path = _cache_path(OSV_CACHE_FILENAME, cache_dir)
-    if not os.path.exists(path):
+    data = safe_cache.read_json_cache_file(path, _CACHE_FILE_MAX_BYTES)
+    if not isinstance(data, dict):
         return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return {}
-        return data
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return data
 
 
 def _save_osv_cache(cache, cache_dir=None):
     _atomic_write(_cache_path(OSV_CACHE_FILENAME, cache_dir), cache)
+
+
+def _is_valid_cached_osv_vuln(v):
+    """Validate inner field types of a cached OSV vulnerability entry."""
+    if not isinstance(v, dict):
+        return False
+    if "id" in v and not isinstance(v["id"], str):
+        return False
+    aliases = v.get("aliases")
+    if aliases is not None and (
+        not isinstance(aliases, list)
+        or not all(isinstance(a, str) for a in aliases)
+    ):
+        return False
+    fixed_in = v.get("fixed_in")
+    if fixed_in is not None and (
+        not isinstance(fixed_in, list)
+        or not all(isinstance(f, str) for f in fixed_in)
+    ):
+        return False
+    summary = v.get("summary")
+    if summary is not None and not isinstance(summary, str):
+        return False
+    sev = v.get("severity")
+    if sev is not None:
+        if not isinstance(sev, dict):
+            return False
+        for k in ("type", "score"):
+            if k in sev and sev[k] is not None and not isinstance(sev[k], str):
+                return False
+    return True
 
 
 def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
@@ -382,12 +474,25 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     cache = _load_osv_cache(cache_dir)
     key = _osv_cache_key(ecosystem, name, version)
     entry = cache.get(key)
-    if isinstance(entry, dict):
-        cached_at = entry.get("_cached_at", 0)
-        if isinstance(cached_at, (int, float)):
-            age_h = (time.time() - cached_at) / 3600
-            if age_h <= OSV_CACHE_MAX_AGE_HOURS:
-                return entry.get("vulns", [])
+    now = time.time()
+    if entry is not None:
+        cached_at = entry.get("_cached_at") if isinstance(entry, dict) else None
+        vulns_cached = entry.get("vulns") if isinstance(entry, dict) else None
+        if (safe_cache.is_valid_cached_at(cached_at, now)
+                and isinstance(vulns_cached, list)
+                and all(_is_valid_cached_osv_vuln(v) for v in vulns_cached)):
+            if (now - cached_at) / 3600 <= OSV_CACHE_MAX_AGE_HOURS:
+                return vulns_cached
+            if offline:
+                _osv_note_stale_hit(ecosystem, cache_dir)
+        else:
+            safe_cache._warn_once(
+                _cache_path(OSV_CACHE_FILENAME, cache_dir),
+                ("osv_reject", ecosystem),
+                f"[!] OSV cache entry rejected for {ecosystem}/{name}@{version}",
+            )
+            if offline:
+                _osv_mark_degraded(ecosystem)
 
     if offline:
         return []
@@ -401,7 +506,7 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     try:
         raw = _https_fetch(OSV_QUERY_URL, OSV_RESPONSE_MAX_BYTES, body=body)
         data = json.loads(raw.decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError) as e:
+    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError, RecursionError) as e:
         print(f"[!] OSV query failed for {ecosystem}/{name}@{version}: {e}",
               file=sys.stderr)
         _osv_mark_degraded(ecosystem)
@@ -412,15 +517,22 @@ def query_osv(ecosystem, name, version, cache_dir=None, offline=False):
     # Guard against unbounded cache growth
     if len(cache) > 5000:
         # Drop oldest entries (rough LRU by cached_at)
-        items = sorted(
-            cache.items(),
-            key=lambda kv: kv[1].get("_cached_at", 0) if isinstance(kv[1], dict) else 0
-        )
+        def _entry_ts(kv):
+            if isinstance(kv[1], dict):
+                ts = kv[1].get("_cached_at")
+                if safe_cache.is_valid_cached_at(ts, now):
+                    return float(ts)
+            return 0.0
+        items = sorted(cache.items(), key=_entry_ts)
         cache = dict(items[-4000:])
     try:
         _save_osv_cache(cache, cache_dir)
     except OSError as e:
-        print(f"[!] OSV cache write failed: {e}", file=sys.stderr)
+        safe_cache._warn_once(
+            _cache_path(OSV_CACHE_FILENAME, cache_dir),
+            "osv_write",
+            f"[!] OSV cache write failed: {e}",
+        )
     return vulns
 
 
@@ -505,7 +617,12 @@ def check_package_vulnerabilities(ecosystem, name, version,
     kev = kev_set if kev_set is not None else set()
     out = []
     for v in vulns:
-        cves = [a.upper() for a in v.get("aliases", []) if _CVE_ID_RE.match(a)]
+        if not isinstance(v, dict):
+            continue
+        aliases = v.get("aliases", [])
+        if not isinstance(aliases, list):
+            aliases = []
+        cves = [a.upper() for a in aliases if isinstance(a, str) and _CVE_ID_RE.fullmatch(a)]
         in_kev = any(c in kev for c in cves)
         out.append({
             **v,
@@ -527,7 +644,9 @@ def _suggest_severity(vuln, in_kev):
     """Map OSV severity + KEV presence to our scanner's severity tiers."""
     if in_kev:
         return "critical"
-    sev = vuln.get("severity") or {}
+    sev = vuln.get("severity")
+    if not isinstance(sev, dict):
+        sev = {}
     score_str = sev.get("score", "")
     # OSV sometimes returns a plain label ("CRITICAL") instead of a CVSS vector.
     label = _SEVERITY_LABEL_MAP.get(score_str.upper() if isinstance(score_str, str) else "")
@@ -619,7 +738,7 @@ def fetch_npm_freshness(name, version, cache_dir=None, offline=False):
     try:
         raw = _https_fetch(url, NPM_REGISTRY_MAX_BYTES)
         data = json.loads(raw.decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError) as e:
+    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError, RecursionError) as e:
         print(f"[!] npm freshness fetch failed for {name}@{version}: {e}",
               file=sys.stderr)
         return None
@@ -715,7 +834,7 @@ def fetch_pypi_freshness(name, version, cache_dir=None, offline=False):
     try:
         raw = _https_fetch(url, PYPI_REGISTRY_MAX_BYTES)
         data = json.loads(raw.decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError) as e:
+    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError, RecursionError) as e:
         print(f"[!] PyPI freshness fetch failed for {name}@{version}: {e}",
               file=sys.stderr)
         return None
@@ -804,24 +923,23 @@ def main():
 
     if args.show:
         path = _cache_path(KEV_CACHE_FILENAME, args.cache_dir)
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                age = (time.time() - data.get("_cached_at", 0)) / 3600
+        if os.path.lexists(path):
+            data = safe_cache.read_json_cache_file(path, _CACHE_FILE_MAX_BYTES)
+            now = time.time()
+            if isinstance(data, dict) and safe_cache.is_valid_cached_at(data.get("_cached_at"), now):
+                age = (now - data["_cached_at"]) / 3600
                 print(f"KEV cache: {data.get('count', 0)} CVEs, "
                       f"v{data.get('catalogVersion')}, age {age:.1f}h")
-            except (OSError, json.JSONDecodeError) as e:
-                print(f"KEV cache: unreadable ({e})")
+            else:
+                print("KEV cache: unreadable")
         else:
             print("KEV cache: none")
         opath = _cache_path(OSV_CACHE_FILENAME, args.cache_dir)
-        if os.path.exists(opath):
-            try:
-                with open(opath, "r", encoding="utf-8") as f:
-                    ocache = json.load(f)
+        if os.path.lexists(opath):
+            ocache = safe_cache.read_json_cache_file(opath, _CACHE_FILE_MAX_BYTES)
+            if isinstance(ocache, dict):
                 print(f"OSV cache: {len(ocache)} package queries")
-            except (OSError, json.JSONDecodeError):
+            else:
                 print("OSV cache: unreadable")
         else:
             print("OSV cache: none")

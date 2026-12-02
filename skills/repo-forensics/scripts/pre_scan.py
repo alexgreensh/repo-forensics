@@ -2966,7 +2966,7 @@ def _decide(command):
         # Any failure loading IOCs must fail OPEN cleanly (the checkers re-load and
         # also fail open). Catch broadly so an unexpected error never crashes the
         # hook without emitting the approve JSON the PreToolUse contract requires.
-        shared_iocs = None
+        print("[repo-forensics] WARNING: ioc_manager unavailable; package blocking is off. Reinstall repo-forensics.", file=sys.stderr)
 
     blocked_packages = check_ioc_packages(package_names, iocs=shared_iocs)
     if blocked_packages:
@@ -2994,8 +2994,7 @@ def _decide(command):
 
 
 def _registry_ask_reason(risk):
-    return (f"[repo-forensics] REVIEW: {risk}. Approve only if you recognise "
-            f"this index as your own.")
+    return f"[repo-forensics] REVIEW: {risk}. Approve only if you recognise this index as your own."
 
 
 def _main(argv=None):
@@ -3006,8 +3005,7 @@ def _main(argv=None):
         # A typo in our own installed hook command must not brick every shell
         # command, so this warns and runs the fail-open adapter. Anyone who can
         # edit the hook command line could equally have deleted the hook.
-        print(f"[repo-forensics] WARNING: {adapter_error}; falling back to "
-              f"'{hook_adapter.ADAPTER_CLAUDE}'", file=sys.stderr)
+        print(f"[repo-forensics] WARNING: {adapter_error}; falling back to '{hook_adapter.ADAPTER_CLAUDE}'", file=sys.stderr)
 
     fail_closed = adapter in hook_adapter.FAIL_CLOSED_ADAPTERS
 
