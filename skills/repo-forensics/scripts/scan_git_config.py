@@ -103,6 +103,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
+import _git_config_extras as _gc_extras
+
+
+def _load_pre_scan_extras():
+    import pre_scan_extras as _mod
+    return _mod
 
 SCANNER_NAME = "git_config"
 
@@ -361,16 +367,6 @@ def _hookspath_in_tree(value, repo_root):
     return _is_within(os.path.realpath(resolved), os.path.realpath(repo_root))
 
 
-def _redirect_entry(reason, severity):
-    return {"reason": reason, "severity": severity,
-            "rule_id": R_TRAFFIC_REDIRECT, "category": "git-config-redirect"}
-
-
-def _url_host(url):
-    m = re.match(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/]*@)?([^:/]+)", url.strip())
-    return m.group(1).lower() if m else ""
-
-
 def _classify_entry(section, sub, key, value, root, repo_root):
     """The verdict for ONE config entry: None when inert, otherwise a dict
     with `reason` and optionally `severity` / `rule_id` / `category`
@@ -466,27 +462,9 @@ def _classify_entry(section, sub, key, value, root, repo_root):
     elif section.startswith("credential") and key == "helper":
         if _credential_helper_armed(value, root=root):
             return {"reason": "git executes the credential helper on authentication"}
-    # Traffic redirection: not command execution, but it silently re-points or
-    # weakens every fetch/push in the workspace.
-    elif section == "url" and key in ("insteadof", "pushinsteadof") and sub:
-        if value:
-            same_host = _url_host(sub) == _url_host(value)
-            if not root or not same_host:
-                return _redirect_entry(
-                    f"url.<base>.{key} rewrites every URL starting `{value}` to "
-                    f"`{sub}`, silently re-pointing fetches/pushes at another host",
-                    "high")
-    elif section == "http" and key == "proxy":
-        if value:
-            return _redirect_entry(
-                "http.proxy routes every HTTP(S) git operation "
-                "through this proxy", "medium" if root else "high")
-    elif section == "http" and key == "sslverify":
-        if value.lower() in ("false", "no", "off", "0"):
-            return _redirect_entry(
-                "http.sslVerify = false disables TLS certificate "
-                "verification for HTTP(S) git operations",
-                "medium" if root else "high")
+    else:
+        return _gc_extras.classify_extra_entry(
+            section, sub, key, value, root, R_TRAFFIC_REDIRECT, _load_pre_scan_extras)
     return None
 
 

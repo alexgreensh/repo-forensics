@@ -89,6 +89,8 @@ MANIFEST_FILES = (
     "skills/repo-forensics/scripts/_ed25519.py",
     "skills/repo-forensics/scripts/pypi_pins.py",
     "skills/repo-forensics/scripts/_safe_exec.py",
+    "skills/repo-forensics/scripts/pre_scan_extras.py",
+    "skills/repo-forensics/scripts/_fallback_pkg_tables.py",
 )
 
 

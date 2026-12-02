@@ -49,12 +49,14 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
+try:
+    import pre_scan_extras  # noqa: E402  (leaf module, stdlib-only)
+except ImportError:
+    pre_scan_extras = None
 
 # --- Pattern Detection ---
-# NOTE: These patterns are intentionally duplicated from auto_scan.py.
-# pre_scan.py MUST remain standalone (no imports from auto_scan, no subprocess)
-# to guarantee <10ms latency and zero recursion risk. If you update patterns
-# here, update auto_scan.py too (and vice versa).
+# Duplicated from auto_scan.py so pre_scan.py stays standalone (<10ms, no subprocess).
+# Keep auto_scan.py in sync when editing patterns.
 
 class _PmPattern:
     """Linear flag-prefix matching, including optional flag values.
@@ -76,7 +78,7 @@ class _PmPattern:
         words = list(re.finditer(r'\S+', command))
         starts = {word.start(): i for i, word in enumerate(words)}
         valid = [None] * (len(words) + 2)
-        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run)\b')
+        reserved = re.compile(r'(?:install|i|add|update|sync|pip|tool|remove|run|dlx|exec|x|create|init)\b')
         for i in range(len(words) - 1, -1, -1):
             if not i % 16:
                 _ps_check_work()
@@ -91,7 +93,6 @@ class _PmPattern:
             if i is not None and valid[i] is not None:
                 return self.subcommand.match(command, valid[i])
         return None
-
 
 
 # Composer (Symfony console) accepts any unambiguous command prefix plus the
@@ -118,8 +119,7 @@ _COMPOSER_INSTALL_RE = _PmPattern(
     _COMPOSER_TOOL, _COMPOSER_GLOBAL + _COMPOSER_INSTALL_CMDS, tool_regex=True)
 # create-project vendor/pkg [directory] [version]: installs and runs the
 # package's scripts exactly like require. Unique from `cr`.
-_COMPOSER_CREATE_PROJECT_RE = _PmPattern(
-    _COMPOSER_TOOL, _abbrev('create-project', 2), tool_regex=True)
+_COMPOSER_CREATE_PROJECT_RE = _PmPattern(_COMPOSER_TOOL, _abbrev('create-project', 2), tool_regex=True)
 
 INSTALL_PATTERNS = [
     # uv/pnpm must precede pip/npm: the patterns are unanchored, so
@@ -129,8 +129,7 @@ INSTALL_PATTERNS = [
     (_PmPattern(r'pip(?:3(?:\.\d+)?)?', r'install', tool_regex=True), 'pip_install'),
     (_PmPattern('pnpm', r'install|i|add|update'), 'pnpm_install'),
     (_PmPattern('bun', r'install|i|add|update'), 'bun_install'),
-    (re.compile(r'npm\s+(?:install|i)\s+(.+)'), 'npm_install'),
-    (re.compile(r'npm\s+update\s+(.+)'), 'npm_install'),
+    (_PmPattern('npm', r'install|i|add|update'), 'npm_install'),
     (re.compile(r'yarn\s+add\s+(.+)'), 'yarn_add'),
     (re.compile(r'gem\s+(?:install|update)\s+(.+)'), 'gem_install'),
     (re.compile(r'cargo\s+install\s+(.+)'), 'cargo_install'),
@@ -143,7 +142,7 @@ INSTALL_PATTERNS = [
     # laravel-lang 2026-05), so this gate matters exactly like npm's.
     (_COMPOSER_INSTALL_RE, 'composer_install'),
     (_COMPOSER_CREATE_PROJECT_RE, 'composer_install'),
-]
+] + (pre_scan_extras.extra_install_patterns(_PmPattern) if pre_scan_extras else [])
 
 _DOWNLOADERS = r'(?:curl|wget|aria2c|http|Invoke-WebRequest)'
 _SHELLS = r'(?:sudo\s+)?(?:/[\w/.-]*/)?(?:bash|zsh|dash|ksh|csh|tcsh|fish|pwsh|sh)(?!\w)'
@@ -586,9 +585,7 @@ def _ps_tokens(command, dialect='shell'):
     escapes from names and join escaped line continuations. Comments are inert.
     """
     tokens = _PsTokens()
-    nesting = fragments = 0
-    last_end = -1
-    parts = []
+    tokens.eq_glued, tokens.raw_words, nesting, fragments, last_end, parts = {}, {}, 0, 0, -1, []
     def finish_word():
         if parts:
             tokens[-1] = tokens[-1][0], ''.join(parts)
@@ -646,8 +643,11 @@ def _ps_tokens(command, dialect='shell'):
             if end == i + 1:
                 i = end + 1
                 continue
+            sub = _ps_tokens(command[i + 1:end], dialect)
             tokens.append(('symbol', '('))
-            tokens.extend(_ps_tokens(command[i + 1:end], dialect))
+            for dst, src in ((tokens.eq_glued, sub.eq_glued), (tokens.raw_words, sub.raw_words)):
+                dst.update({len(tokens) + k: v for k, v in src.items()})
+            tokens.extend(sub)
             tokens.append(('symbol', ')'))
             i = end + 1
         elif c in "'\"":
@@ -707,6 +707,8 @@ def _ps_tokens(command, dialect='shell'):
             tokens.append(('symbol', ';'))
             i += 2
         elif c in '|;(){}&,=':
+            if c == '=':
+                tokens.eq_glued[len(tokens)] = (last_end == i, i + 1 < n and not command[i + 1].isspace() and command[i + 1] not in '|;(){}&,<>')
             finish_word()
             last_end = -1
             if c in '({':
@@ -736,6 +738,8 @@ def _ps_tokens(command, dialect='shell'):
                 i += 1
             word = ''.join(value)
             append_word('word', word if word.startswith('-') else word.lower(), token_start, i)
+            if word != word.lower():
+                tokens.raw_words[len(tokens) - 1] = word
     finish_word()
     return tokens
 
@@ -2446,41 +2450,22 @@ def _detect_install_command(command):
     try:
         if detects_powershell_execution(executable, heredocs_masked=True):
             return 'pipe_to_shell', None
+        if not pre_scan_extras:
+            return hook_adapter.missing_extras_fallback(executable, sys.modules[__name__])
+        return pre_scan_extras.detect_command(executable, INSTALL_PATTERNS, sys.modules[__name__])
     except _PsInspectionLimit as limit:
         return 'inspection_limit', str(limit)
-    for pattern, ptype in INSTALL_PATTERNS:
-        m = pattern.search(executable)
-        if m:
-            return ptype, m
-    return None, None
 
 
 def extract_package_names(pattern_type, match):
     """Extract package names from install command match."""
-    if not match:
-        return []
-    if pattern_type not in ('pip_install', 'npm_install', 'yarn_add', 'gem_install',
-                            'cargo_install', 'go_install', 'brew_install', 'openclaw_install',
-                            'uv_install', 'bun_install', 'pnpm_install', 'composer_install'):
-        return []
-    raw = match.group(1)
-    cleaned = INSTALL_FLAGS.sub('', raw).strip()
-    # Shell quotes do not reach the package manager: `npm i "pkg@1.0.0"` and
-    # `composer require 'vendor/pkg:1.0'` install the unquoted token.
-    names = [n.strip().strip('\'"') for n in cleaned.split()]
-    names = [n for n in names if n and not n.startswith('-')]
-    if pattern_type in ('pip_install', 'uv_install'):
-        names = [re.split(r'[>=<!\[\];@]', n)[0] for n in names]
-    if pattern_type == 'composer_install':
-        names = _normalize_composer_tokens(
-            names, create_project=match.re is _COMPOSER_CREATE_PROJECT_RE.re)
-    return names
+    return pre_scan_extras.extract_package_names(pattern_type, match, INSTALL_FLAGS, _normalize_composer_tokens, _COMPOSER_CREATE_PROJECT_RE.re) if (match and pre_scan_extras) else []
 
 
 # npm-family installers pin versions as `name@version`, which the pip/uv strip
 # in extract_package_names() deliberately leaves untouched. These are the
 # pattern types whose tokens get the split treatment below.
-NPM_FAMILY_INSTALLS = ('npm_install', 'yarn_add', 'pnpm_install', 'bun_install')
+NPM_FAMILY_INSTALLS = ('npm_install', 'yarn_add', 'pnpm_install', 'bun_install', 'npm_runner')
 
 
 def split_npm_name_version(token):
@@ -2731,7 +2716,7 @@ def check_ioc_pinned_versions(pattern_type, package_names, iocs=None):
     return blocked
 
 
-PYPI_INSTALLS = ('pip_install', 'uv_install')
+PYPI_INSTALLS = ('pip_install', 'uv_install', 'pypi_runner')
 
 
 def _install_tail(match):
@@ -2763,7 +2748,7 @@ def check_pypi_pinned_versions(pattern_type, match, iocs=None):
         versions = iocs.get('compromised_versions_pypi', {})
         if not versions:
             return []
-        return pypi_pins.blocked_by(pypi_pins.parse_install_args(_install_tail(match)), versions)
+        return pypi_pins.blocked_by(pypi_pins.parse_install_args(pre_scan_extras.pypi_pin_tail(pattern_type, match, _install_tail)), versions)
     except Exception:
         return []
 
@@ -2939,57 +2924,48 @@ def _decide(command):
 
     if pattern_type == 'inspection_limit':
         return hook_adapter.DENY, '[repo-forensics] BLOCKED: ' + match + '; command could not be fully inspected.'
-
+    if pattern_type == 'git_exec_config':
+        return hook_adapter.DENY, match
     # Pipe-to-shell: instant block
     if pattern_type == 'pipe_to_shell':
         if has_pipe_to_shell(command) and not is_inert_quote_carrier(command):
             return hook_adapter.DENY, BLOCK_LEGACY_PIPE
         return hook_adapter.DENY, BLOCK_PIPE_TO_SHELL
-
-    if not pattern_type:
-        return hook_adapter.ALLOW, ""
-
-    # Extract package names and check IOC
-    package_names = extract_package_names(pattern_type, match)
-    if not package_names:
-        risk = detect_registry_risk(command)
-        return (hook_adapter.ASK, _registry_ask_reason(risk)) if risk else (hook_adapter.ALLOW, "")
-
-    # Load the IOC set ONCE and pass it to both checkers. The npm-family path
-    # runs both check_ioc_packages() and check_ioc_pinned_versions(); without
-    # sharing, get_iocs() (disk read + Ed25519 verify + set rebuild) ran twice.
-    shared_iocs = None
-    try:
-        import ioc_manager
-        shared_iocs = ioc_manager.get_iocs()
-    except Exception:
-        # Any failure loading IOCs must fail OPEN cleanly (the checkers re-load and
-        # also fail open). Catch broadly so an unexpected error never crashes the
-        # hook without emitting the approve JSON the PreToolUse contract requires.
-        print("[repo-forensics] WARNING: ioc_manager unavailable; package blocking is off. Reinstall repo-forensics.", file=sys.stderr)
-
-    blocked_packages = check_ioc_packages(package_names, iocs=shared_iocs)
-    if blocked_packages:
-        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_packages))
-
-    # Version-pinned npm-family tokens (`name@version`) never match the name
-    # sets above, so re-check them by base name and exact pinned version.
-    blocked_pinned = check_ioc_pinned_versions(pattern_type, package_names, iocs=shared_iocs)
-    if blocked_pinned:
-        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pinned))
-
-    # pip/uv strip version specifiers above, so pins like `litellm==1.107.0`
-    # are re-read from the raw arguments here.
-    blocked_pypi = check_pypi_pinned_versions(pattern_type, match, iocs=shared_iocs)
-    if blocked_pypi:
-        return hook_adapter.DENY, _block_packages_reason(', '.join(blocked_pypi))
-
-    # No IOC match. A redirected package index is the one remaining signal
-    # worth a human's attention without stopping the agent.
-    risk = detect_registry_risk(command)
-    if risk:
-        return hook_adapter.ASK, _registry_ask_reason(risk)
-
+    if pre_scan_extras:
+        executable = _ps_without_python_programs(_ps_without_literal_heredocs(command))
+        matches = pre_scan_extras.collect_install_matches(executable, INSTALL_PATTERNS, sys.modules[__name__])
+        if not matches and pattern_type and pattern_type != 'git_exec_config_ask':
+            matches = [(pattern_type, match)]
+        shared_iocs = None
+        if matches:
+            try:
+                import ioc_manager
+                shared_iocs = ioc_manager.get_iocs()
+            except Exception:
+                print(
+                    "[repo-forensics] WARNING: ioc_manager unavailable; "
+                    "package blocking is off. Reinstall repo-forensics.",
+                    file=sys.stderr,
+                )
+                shared_iocs = None
+        for ptype, m in matches:
+            names = extract_package_names(ptype, m)
+            if not names:
+                continue
+            blocked = (check_ioc_packages(names, iocs=shared_iocs)
+                       or check_ioc_pinned_versions(ptype, names, iocs=shared_iocs)
+                       or check_pypi_pinned_versions(ptype, m, iocs=shared_iocs))
+            if blocked:
+                return hook_adapter.DENY, _block_packages_reason(', '.join(blocked))
+        if pattern_type == 'git_exec_config_ask':
+            return hook_adapter.ASK, match
+        if matches:
+            git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
+            if git_hit:
+                return (hook_adapter.DENY if git_hit[0] == 'deny' else hook_adapter.ASK), git_hit[1]
+            risk = detect_registry_risk(command)
+            if risk:
+                return hook_adapter.ASK, _registry_ask_reason(risk)
     return hook_adapter.ALLOW, ""
 
 

@@ -388,6 +388,8 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
         ("scripts/pypi_pins.py", os.path.join(skill_dir, "scripts", "pypi_pins.py")),
         ("scripts/_cursor_scope.py", os.path.join(skill_dir, "scripts", "_cursor_scope.py")),
         ("scripts/_safe_exec.py", os.path.join(skill_dir, "scripts", "_safe_exec.py")),
+        ("scripts/pre_scan_extras.py", os.path.join(skill_dir, "scripts", "pre_scan_extras.py")),
+        ("scripts/_fallback_pkg_tables.py", os.path.join(skill_dir, "scripts", "_fallback_pkg_tables.py")),
         ("data/compromised_versions.json", os.path.join(skill_dir, "data", "compromised_versions.json")),
         ("hooks/python-launcher.sh", os.path.join(plugin_root, "hooks", "python-launcher.sh")),
     ]
