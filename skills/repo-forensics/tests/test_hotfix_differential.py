@@ -863,7 +863,10 @@ def test_r5_6_cursor_hooks_follow_documented_schema_and_portable_command(tmp_pat
     stub_root = _make_stub_cursor_plugin_root(tmp_path)
     managed = cursor_install._managed_hooks(root=stub_root)
     cmd = managed["beforeShellExecution"][0]["command"]
-    first_tok = _first_exec_token(cmd, posix=(os.name != "nt"))
+    toks = shlex.split(cmd, posix=(os.name != "nt"))
+    if toks and toks[0] == "&":  # only the PowerShell call operator may precede the executable
+        toks = toks[1:]
+    first_tok = toks[0] if toks else ""
     assert "=" not in first_tok, (
         f"cursor_install blocking command starts with POSIX env assignment: {cmd!r}"
     )

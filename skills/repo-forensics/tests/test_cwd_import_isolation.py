@@ -820,3 +820,18 @@ def test_proc_group_cleans_up_stub_group_on_sighup(tmp_path):
             except OSError:
                 pass
         _kill_pgroup(os.getpgid(proc.pid) if proc.poll() is None else None, proc)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="checks that POSIX ignores a caller-set OSTYPE")
+@pytest.mark.parametrize("value", ["C:/iocs.txt", "C:\\iocs.txt"])
+def test_drive_style_package_list_rejected_on_posix_even_with_spoofed_ostype(tmp_path, value):
+    # A drive-style name is relative on POSIX; OSTYPE comes from the caller, so it must not unlock it.
+    (tmp_path / "C:").mkdir()
+    (tmp_path / "C:" / "iocs.txt").write_text("evil-pkg==1.0.0\n", encoding="utf-8")
+    env = _isolated_env(tmp_path, {"OSTYPE": "msys"})
+    result = subprocess.run(
+        sh_argv(RUN_FORENSICS, ".", "--offline", "--package-list=" + value),
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 1
+    assert "--package-list must be an absolute path" in result.stdout + result.stderr
