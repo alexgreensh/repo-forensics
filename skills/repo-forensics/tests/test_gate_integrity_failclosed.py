@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="runs hooks via /bin/bash with cwd=/")
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BAD_NPM = "npm install @addai/node"
 OK_CMD = "echo hi"

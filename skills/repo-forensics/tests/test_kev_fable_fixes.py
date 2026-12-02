@@ -20,6 +20,23 @@ import scan_dependencies
 import vuln_feed
 
 
+class _ModuleOs(type(os)):
+    """Per-test stand-in for safe_cache.os that falls through to the real os.
+
+    Patching safe_cache.os.<name> directly patches the process-wide os module,
+    so a fake fstat raising KeyboardInterrupt also hit pytest's own capture and
+    aborted the whole run. Patches now land on this proxy only.
+    """
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_safe_cache_os(monkeypatch):
+    monkeypatch.setattr(safe_cache, "os", _ModuleOs("os"))
+
+
 def _valid_kev_payload(cached_at=None, count=150):
     return {
         "_cached_at": time.time() if cached_at is None else cached_at,

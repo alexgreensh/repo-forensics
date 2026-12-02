@@ -686,6 +686,9 @@ EXTRA_FILES = {
 
 @pytest.mark.parametrize("case_id,rel_path,content,expected", DIFFERENTIAL_CASES)
 def test_autoexec_differential_table(tmp_path, case_id, rel_path, content, expected):
+    if os.name == "nt" and any(v[0] == "exec" for v in EXTRA_FILES.get(case_id, {}).values()
+                               if isinstance(v, tuple)):
+        pytest.skip("executable-bit fixture is POSIX-only")
     case_dir = tmp_path / case_id / "repo"
     case_dir.mkdir(parents=True, exist_ok=True)
     findings = _scan_case(case_dir, rel_path, content, extra_files=EXTRA_FILES.get(case_id))

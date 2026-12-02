@@ -543,12 +543,23 @@ def test_finding9_shared_key_table_and_auto_scan_sync():
 
 def test_finding10_exports_linear_not_quadratic():
     import time
-    cmd = "; ".join(f"export VAR_{i}=val" for i in range(4000)) + "; git status"
-    t0 = time.process_time()
-    ptype, msg = pre_scan.detect_install_command(cmd)
-    elapsed = time.process_time() - t0
-    assert ptype is None, f"expected None, got {ptype} ({msg})"
-    assert elapsed < 0.15, f"4000 exports took {elapsed:.3f}s CPU (quadratic)"
+
+    def cpu(n):
+        cmd = "; ".join(f"export VAR_{i}=val" for i in range(n)) + "; git status"
+        best = None
+        for _ in range(3):  # best of 3 damps shared-runner noise
+            t0 = time.process_time()
+            ptype, msg = pre_scan.detect_install_command(cmd)
+            took = time.process_time() - t0
+            best = took if best is None else min(best, took)
+        assert ptype is None, f"expected None, got {ptype} ({msg})"
+        return best
+
+    small, big = cpu(1000), cpu(4000)
+    # 4x the input: linear is ~4x the time, quadratic ~16x. A ratio holds on slow CI machines
+    # where a fixed wall-clock budget does not.
+    assert big < 1.0, f"4000 exports took {big:.3f}s CPU"
+    assert big <= max(small, 0.005) * 9, f"1000 exports {small:.4f}s, 4000 exports {big:.4f}s (quadratic)"
 
 
 def test_finding12_no_semicolon_squeezing_and_size_targets():
@@ -707,7 +718,7 @@ def _run_hook_in_pgroup(script_path, payload, env, timeout=10):
         return proc.returncode, stdout, stderr
     finally:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL) if hasattr(os, "killpg") else proc.kill()
         except OSError:
             pass
 
@@ -946,7 +957,7 @@ def test_round2_finding_f_missing_extras_does_not_brick_non_git_on_claude(tmp_pa
             return proc.returncode, out, err
         finally:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                os.killpg(proc.pid, signal.SIGKILL) if hasattr(os, "killpg") else proc.kill()
             except OSError:
                 pass
 
