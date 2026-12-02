@@ -488,56 +488,130 @@ def check_install_integrity(root, required_rel=PRE_SCAN_REL):
 # --- Missing pre_scan_extras.py fallback ------------------------------------
 
 _FALLBACK_DENY_PROGS = frozenset(("git", "git.exe", "gh", "gh.exe"))
+def _fs(words):
+    return frozenset(words.split())
+
+
 # Explicit per-package-manager table for missing-helper mode:
-#   tool -> (global_value_flags, deny_sub1_or_None_for_always, deny_sub2_pairs)
+#   tool -> (global_value_flags, global_bool_flags, deny_sub1_or_None, deny_sub2_pairs)
 _FALLBACK_PKG_TABLE = {
-    "npx": (frozenset(), None, ()),
-    "bunx": (frozenset(), None, ()),
-    "uvx": (frozenset(), None, ()),
+    "npx": (frozenset(), frozenset(), None, ()),
+    "bunx": (frozenset(), frozenset(), None, ()),
+    "uvx": (frozenset(), frozenset(), None, ()),
     "npm": (
-        frozenset(("-C", "--prefix", "--cache", "--registry", "--userconfig",
-                   "--globalconfig", "--loglevel", "-w", "--workspace", "--script-shell", "--shell")),
-        frozenset(("install", "i", "add", "update", "exec", "x", "create", "init")),
+        _fs(
+            "--_auth --access --also --audit-level --auth-type --before --browser --ca --cache "
+            "--cache-max --cache-min --cafile --call --cert --cidr --color --cpu --depth --diff "
+            "--diff-dst-prefix --diff-src-prefix --diff-unified --editor --enjoy-by "
+            "--expect-result-count --fetch-retries --fetch-retry-factor --fetch-retry-maxtimeout "
+            "--fetch-retry-mintimeout --fetch-timeout --git --globalconfig --heading --https-proxy "
+            "--include --init-author-email --init-author-name --init-author-url --init-license "
+            "--init-module --init-type --init-version --init.author.email --init.author.name "
+            "--init.author.url --init.license --init.module --init.version --install-strategy "
+            "--key --libc --local-address --location --lockfile-version --loglevel --logs-dir "
+            "--logs-max --maxsockets --message --node-gyp --node-options --noproxy --omit --only "
+            "--os --otp --pack-destination --package --prefix --preid --provenance-file --proxy "
+            "--reg --registry --replace-registry-host --save-prefix --sbom-format --sbom-type "
+            "--scope --script-shell --searchexclude --searchlimit --searchopts --searchstaleness "
+            "--shell --tag --tag-version-prefix --umask --user-agent --userconfig --viewer "
+            "--which --workspace -C -L -c -m -w"
+        ),
+        _fs(
+            "-h -H -? -v -s -q -d -dd -ddd -a -f -g -l -p -S -B -D -E -O -P -y -n --help --usage "
+            "--version --silent --quiet --verbose --json --long --parseable --porcelain --global "
+            "--local --force --yes --no --all --offline --prefer-offline --prefer-online --dry-run "
+            "--workspaces --ws --include-workspace-root --iwr --no-color --audit --fund --progress "
+            "--update-notifier --save --package-lock --strict-ssl --unicode --timing "
+            "--foreground-scripts --ignore-scripts --production --dev --optional --peer --readonly --desc"
+        ),
+        _fs("install i add update exec x create init"),
         (),
     ),
     "pnpm": (
-        frozenset(("-C", "--dir", "-F", "--filter", "--config", "--store-dir", "--registry", "--loglevel")),
-        frozenset(("install", "i", "add", "update", "dlx", "create")),
+        _fs(
+            "-C --dir -F --filter --filter-prod --test-pattern --changed-files-ignore-pattern "
+            "--config --store-dir --virtual-store-dir --modules-dir --cache-dir --state-dir "
+            "--registry --loglevel --reporter --color --workspace-concurrency --network-concurrency "
+            "--fetch-retries --fetch-retry-factor --fetch-retry-mintimeout --fetch-retry-maxtimeout "
+            "--fetch-timeout --npm-path --use-node-version --node-linker "
+            "--shamefully-hoist-pattern --public-hoist-pattern --hoist-pattern --prefix "
+            "--userconfig --globalconfig"
+        ),
+        _fs(
+            "-h --help -v --version -r --recursive -w --workspace-root -s --silent "
+            "--aggregate-output --stream --offline --prefer-offline --frozen-lockfile "
+            "--ignore-scripts --no-color --use-stderr --workspace-packages --fail-if-no-match"
+        ),
+        _fs("install i add update dlx create"),
         (),
     ),
     "bun": (
-        frozenset(("--cwd", "-c", "--config", "--env-file")),
-        frozenset(("install", "i", "add", "update", "x")),
+        _fs("--cwd -c --config --env-file"),
+        _fs("-h --help -v --version --revision --silent --no-env-file"),
+        _fs("install i add update x"),
         (),
     ),
     "yarn": (
-        frozenset(("--cwd", "--cache-folder", "--modules-folder", "--registry", "--network-timeout")),
-        frozenset(("add", "dlx", "create")),
+        _fs(
+            "--cwd --cache-folder --global-folder --modules-folder --preferred-cache-folder "
+            "--registry --network-timeout --network-concurrency --mutex --proxy --https-proxy "
+            "--cafile --otp --emoji --link-folder --scripts-prepend-node-path --use-yarnrc "
+            "--enable-pnp-mode --mode"
+        ),
+        _fs(
+            "-h --help -v --version -s --silent --verbose --json --offline --prefer-offline "
+            "--frozen-lockfile --ignore-engines --ignore-optional --ignore-platform --ignore-scripts "
+            "--no-bin-links --no-default-rc --no-emoji --no-lockfile --no-node-version-check "
+            "--no-progress --non-interactive --production --prod --pure-lockfile --strict-semver "
+            "--check-files --flat --force --har --immutable --no-color"
+        ),
+        _fs("install add dlx create"),
         (),
     ),
     "pip": (
-        frozenset(("--python", "--log", "--proxy", "--retries", "--timeout", "--exists-action",
-                   "--trusted-host", "--cert", "--client-cert", "--cache-dir", "--keyring-provider")),
-        frozenset(("install",)),
+        _fs(
+            "--python --log --log-file --proxy --retries --timeout --default-timeout "
+            "--exists-action --trusted-host --cert --client-cert --cache-dir --keyring-provider "
+            "--use-feature --use-deprecated --resume-retries"
+        ),
+        _fs(
+            "-h --help --debug --isolated --require-virtualenv -v -vv -vvv --verbose -V --version "
+            "-q -qq -qqq --quiet --no-input --no-proxy-env --no-cache-dir "
+            "--disable-pip-version-check --no-color --no-python-version-warning"
+        ),
+        _fs("install"),
         (),
     ),
-    "pipx": (frozenset(), frozenset(("install", "run")), ()),
+    "pipx": (frozenset(), _fs("-h --help --version -q --quiet -v --verbose --global"), _fs("install run"), ()),
     "uv": (
-        frozenset(("--directory", "--project", "--config-file", "--cache-dir", "-p", "--python", "--color")),
-        frozenset(("add", "run")),
+        _fs("--directory --project --config-file --cache-dir -p --python --color"),
+        _fs("-h --help -V --version -q --quiet -v --verbose -n --no-cache --offline --no-config --no-progress"),
+        _fs("add run"),
         frozenset((("pip", "install"), ("tool", "install"), ("tool", "run"))),
     ),
-    "gem": (frozenset(("--config-file", "-s", "--source")), frozenset(("install", "update")), ()),
-    "cargo": (frozenset(("-C", "--config", "--color", "-Z")), frozenset(("install",)), ()),
-    "go": (frozenset(("-C",)), frozenset(("get", "install")), ()),
-    "brew": (frozenset(), frozenset(("install", "upgrade")), ()),
-    "clawhub": (frozenset(("--registry", "--dir")), frozenset(("install", "publish")), ()),
+    "gem": (_fs("--config-file -s --source"), _fs("-h --help -v --version -q --quiet -V --verbose --debug"),
+            _fs("install update"), ()),
+    "cargo": (_fs("-C --config --color -Z"),
+              _fs("-h --help -V --version -q --quiet -v -vv --verbose --offline --frozen --locked --list"),
+              _fs("install"), ()),
+    "go": (_fs("-C"), _fs("-h --help"), _fs("get install"), ()),
+    "brew": (frozenset(), _fs("-h --help -v --version -q --quiet -d --debug"), _fs("install upgrade"), ()),
+    "clawhub": (_fs("--registry --dir"), _fs("-h --help -v --version -q --quiet"), _fs("install publish"), ()),
     "openclaw": (
-        frozenset(("--config", "--profile")),
+        _fs("--config --profile"),
+        _fs("-h --help -v --version -q --quiet"),
         frozenset(),
         frozenset((("skills", "install"), ("skills", "update"), ("plugins", "install"), ("plugins", "update"))),
     ),
-    "composer": (frozenset(("-d", "--working-dir")), frozenset(), ()),
+    "composer": (
+        _fs("-d --working-dir"),
+        _fs(
+            "-h --help -q --quiet -V --version --ansi --no-ansi -n --no-interaction --profile "
+            "--no-plugins --no-scripts --no-cache -v -vv -vvv --verbose"
+        ),
+        frozenset(),
+        (),
+    ),
 }
 _FALLBACK_PIP_RE = re.compile(r"^pip(?:3(?:\.\d+)?)?(?:\.exe)?$")
 _FALLBACK_PYTHON_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$")
@@ -573,6 +647,8 @@ WRAPPER_VAL_FLAGS = {
     "command": frozenset(),
     "builtin": frozenset(),
     "nohup": frozenset(),
+    "type": frozenset(),
+    "which": frozenset(),
 }
 _FALLBACK_KEYWORDS = frozenset(("if", "then", "elif", "else", "do", "while", "until", "for", "!", "time", "coproc"))
 _FALLBACK_ENV_VARS = frozenset(("EDITOR", "VISUAL", "PAGER", "SSH_ASKPASS"))
@@ -600,6 +676,9 @@ def skip_wrapper_opts(base, tokens, start, stop, eq_glued):
 
     Returns (next_index, split_string_args) for any `env -S` payloads.
     """
+    if base in ("type", "which"):
+        # Lookup builtins/utilities only inspect names; they never execute them.
+        return stop, []
     val_flags = WRAPPER_VAL_FLAGS.get(base, ())
     k, split_args = start, []
     while k < stop and tokens[k][1].startswith("-"):
@@ -607,6 +686,9 @@ def skip_wrapper_opts(base, tokens, start, stop, eq_glued):
         if w == "--":
             break
         flag = w.split("=", 1)[0]
+        if base == "command" and not flag.startswith("--") and ("v" in flag[1:] or "V" in flag[1:]):
+            # command -v / -V only looks up names; it never executes them.
+            return stop, split_args
         if base == "env" and (flag in ("-S", "--split-string") or (flag.startswith("-S") and len(flag) > 2)):
             if len(flag) > 2 and flag[1] == "S":
                 rhs = w[2:]
@@ -639,22 +721,52 @@ def _fallback_pkg_key(base):
     return base
 
 
-def _fallback_collect_pos(val_flags, tokens, start, stop, eq_glued):
-    """Collect positional args after a tool, skipping flags and known value args."""
-    pos, k = [], start
-    while k < stop:
+def _fallback_is_known_bool(flag, bool_flags):
+    return flag in bool_flags or (flag.startswith("--no-") and ("--" + flag[5:]) in bool_flags)
+
+
+def _fallback_collect_pos(tool, tokens, start, stop, eq_glued):
+    """Parse global options fail-closed until the action positional(s) are found.
+
+    Returns (pos_list, ok). Any unknown global option before the action returns
+    ([], False) so the caller denies instead of guessing.
+    """
+    val_flags, bool_flags, _, sub2_set = _FALLBACK_PKG_TABLE[tool]
+    sub2_heads = frozenset(p[0] for p in sub2_set)
+    pos, k, need = [], start, 1
+    while k < stop and len(pos) < need:
         w, k = _fallback_read_glued(tokens, k, stop, eq_glued)
         if w == "--":
-            while k < stop:
+            while k < stop and len(pos) < need:
                 pw, k = _fallback_read_glued(tokens, k, stop, eq_glued)
                 pos.append(pw.lower())
+                if len(pos) == 1 and (
+                    pos[0] in sub2_heads or (tool == "composer" and _FALLBACK_COMPOSER_GLOBAL_RE.match(pos[0]))
+                ):
+                    need = 2
             break
         if w.startswith("-"):
-            if "=" not in w and w in val_flags and k < stop:
+            flag = w.split("=", 1)[0]
+            if "=" in w:
+                if flag in val_flags or _fallback_is_known_bool(flag, bool_flags):
+                    continue
+                return [], False
+            if w in val_flags:
+                if k >= stop:
+                    return [], False
                 _, k = _fallback_read_glued(tokens, k, stop, eq_glued)
-            continue
+                continue
+            if len(w) > 2 and w[1] != "-" and w[:2] in val_flags:
+                continue
+            if _fallback_is_known_bool(w, bool_flags):
+                continue
+            return [], False
         pos.append(w.lower())
-    return pos
+        if len(pos) == 1 and (
+            pos[0] in sub2_heads or (tool == "composer" and _FALLBACK_COMPOSER_GLOBAL_RE.match(pos[0]))
+        ):
+            need = 2
+    return pos, True
 
 
 def _fallback_pkg_deny(base, tokens, start, stop, eq_glued):
@@ -663,10 +775,12 @@ def _fallback_pkg_deny(base, tokens, start, stop, eq_glued):
     spec = _FALLBACK_PKG_TABLE.get(tool)
     if spec is None:
         return False
-    val_flags, sub1_set, sub2_set = spec
+    _, _, sub1_set, sub2_set = spec
     if sub1_set is None:
         return True
-    pos = _fallback_collect_pos(val_flags, tokens, start, stop, eq_glued)
+    pos, ok = _fallback_collect_pos(tool, tokens, start, stop, eq_glued)
+    if not ok:
+        return True
     sub1 = pos[0] if pos else ""
     sub2 = pos[1] if len(pos) > 1 else ""
     if not sub1:
