@@ -1,4 +1,4 @@
-"""Differential tests for review cases from autoexec3-astra.md, autoexec4-astra.md, and autoexec5-astra.md."""
+"""Differential tests for review cases from autoexec3-astra.md through autoexec6-astra.md."""
 
 import ast
 import os
@@ -492,6 +492,317 @@ DIFFERENTIAL_CASES = [
         '{"postCreateCommand": "cat README.md"}\n',
         None,
     ),
+    # --- autoexec6-astra.md Finding 1: read-only flag check & attached options ---
+    (
+        "a6_init_make_dir_separate_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make -C html docs"}\n',
+        "high",
+    ),
+    (
+        "a6_postcreate_make_dir_separate_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "make -C html docs"}\n',
+        "medium",
+    ),
+    (
+        "a6_init_make_dir_attached_short_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make -Chtml docs"}\n',
+        "high",
+    ),
+    (
+        "a6_postcreate_make_dir_attached_short_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "make -Chtml docs"}\n',
+        "medium",
+    ),
+    (
+        "a6_init_make_dir_attached_docs_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make -Cdocs html"}\n',
+        "high",
+    ),
+    (
+        "a6_init_make_dir_long_separate_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make --directory docs html"}\n',
+        "high",
+    ),
+    (
+        "a6_init_make_dir_long_attached_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make --directory=docs html"}\n',
+        "high",
+    ),
+    (
+        "a6_postcreate_make_dir_long_attached_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "make --directory=html docs"}\n',
+        "medium",
+    ),
+    (
+        "a6_init_cd_make_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "cd docs && make html"}\n',
+        "high",
+    ),
+    (
+        "a6_init_rake_verbose_short_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "rake -v docs"}\n',
+        "high",
+    ),
+    (
+        "a6_postcreate_rake_verbose_short_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "rake -v docs"}\n',
+        "medium",
+    ),
+    (
+        "a6_init_rake_verbose_long_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "rake --verbose docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_rake_file_separate_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "rake -f docs/Rakefile docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_rake_file_attached_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "rake -fdocs/Rakefile docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_rake_file_long_attached_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "rake --rakefile=docs/Rakefile docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_cd_rake_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "cd docs && rake docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_rake_version_upper_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "rake -V"}\n',
+        None,
+    ),
+    (
+        "a6_init_rake_version_long_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "rake --version"}\n',
+        None,
+    ),
+    # --- autoexec6-astra.md Finding 2: printed label words beside downloaded path ---
+    (
+        "a6_envrc_print_label_data_high",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('data file', '/tmp/release.json')\"\n",
+        "high",
+    ),
+    (
+        "a6_envrc_print_label_source_high",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('source file', '/tmp/release.json')\"\n",
+        "high",
+    ),
+    (
+        "a6_envrc_print_label_exec_high",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('exec summary', '/tmp/release.json')\"\n",
+        "high",
+    ),
+    (
+        "a6_envrc_print_label_eval_high",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('eval result', '/tmp/release.json')\"\n",
+        "high",
+    ),
+    (
+        "a6_envrc_print_label_system_high",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('system status', '/tmp/release.json')\"\n",
+        "high",
+    ),
+    (
+        "a6_envrc_print_label_subprocess_high",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('subprocess log', '/tmp/release.json')\"\n",
+        "high",
+    ),
+    (
+        "a6_envrc_print_label_require_high",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('require notice', '/tmp/release.json')\"\n",
+        "high",
+    ),
+    # --- autoexec6-astra.md Finding 3: python -m & file paths with cwd and sys.path ---
+    (
+        "a6_init_cd_python_m_subdir_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "cd tools && python3 -m build_docs"}\n',
+        "high",
+    ),
+    (
+        "a6_postcreate_cd_python_m_subdir_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "cd tools && python3 -m build_docs"}\n',
+        "medium",
+    ),
+    (
+        "a6_init_env_c_python_m_subdir_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "env -C tools python3 -m build_docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_python_m_attached_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -mgenerate_docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_cd_python_m_attached_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "cd tools && python3 -mbuild_docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_python_m_isolated_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -I -m generate_docs"}\n',
+        None,
+    ),
+    (
+        "a6_postcreate_python_m_isolated_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "python3 -I -m generate_docs"}\n',
+        None,
+    ),
+    (
+        "a6_init_python_m_safe_path_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -P -m generate_docs"}\n',
+        None,
+    ),
+    (
+        "a6_init_pythonpath_python_m_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "PYTHONPATH=tools python3 -m build_docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_pythonpath_safe_path_python_m_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "PYTHONPATH=tools python3 -P -m build_docs"}\n',
+        "high",
+    ),
+    (
+        "a6_init_pythonpath_isolated_python_m_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "PYTHONPATH=tools python3 -I -m build_docs"}\n',
+        None,
+    ),
+    (
+        "a6_init_python_file_opt_separate_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -W ignore scripts/setup.py"}\n',
+        "high",
+    ),
+    (
+        "a6_init_python_file_opt_attached_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -Wignore scripts/setup.py"}\n',
+        "high",
+    ),
+    (
+        "a6_init_cd_python_file_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "cd tools && python3 build_docs.py"}\n',
+        "high",
+    ),
+    (
+        "a6_init_python_file_isolated_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -I scripts/setup.py"}\n',
+        "high",
+    ),
+    # --- autoexec6-astra.md Finding 4: npm lifecycle pre/post & prefix/cd ---
+    (
+        "a6_postcreate_npm_test_version_only_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm test"}\n',
+        None,
+    ),
+    (
+        "a6_postcreate_npm_pretest_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm test"}\n',
+        "medium",
+    ),
+    (
+        "a6_postcreate_npm_posttest_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm test"}\n',
+        "medium",
+    ),
+    (
+        "a6_postcreate_npm_run_prebuild_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm run build"}\n',
+        "medium",
+    ),
+    (
+        "a6_postcreate_npm_prestart_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm start"}\n',
+        "medium",
+    ),
+    (
+        "a6_init_npm_prefix_separate_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "npm --prefix docs run setup"}\n',
+        "high",
+    ),
+    (
+        "a6_init_npm_prefix_attached_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "npm --prefix=docs run setup"}\n',
+        "high",
+    ),
+    (
+        "a6_postcreate_npm_prefix_separate_pretest_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm --prefix docs test"}\n',
+        "medium",
+    ),
+    (
+        "a6_postcreate_npm_prefix_attached_pretest_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm --prefix=docs test"}\n',
+        "medium",
+    ),
+    (
+        "a6_postcreate_cd_npm_pretest_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "cd docs && npm test"}\n',
+        "medium",
+    ),
 ]
 
 EXTRA_FILES = {
@@ -514,6 +825,45 @@ EXTRA_FILES = {
     "matrix_postcreate_npm_run_declared_script": {"package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
     "matrix_init_npm_run_no_name_quiet": {"package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
     "matrix_postcreate_npm_run_no_name_quiet": {"package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
+    "a6_init_cd_python_m_subdir_high": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_postcreate_cd_python_m_subdir_medium": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_init_env_c_python_m_subdir_high": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_init_python_m_attached_high": {"generate_docs.py": "print('docs')\n"},
+    "a6_init_cd_python_m_attached_high": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_init_python_m_isolated_quiet": {"generate_docs.py": "print('docs')\n"},
+    "a6_postcreate_python_m_isolated_quiet": {"generate_docs.py": "print('docs')\n"},
+    "a6_init_python_m_safe_path_quiet": {"generate_docs.py": "print('docs')\n"},
+    "a6_init_pythonpath_python_m_high": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_init_pythonpath_safe_path_python_m_high": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_init_pythonpath_isolated_python_m_quiet": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_init_python_file_opt_separate_high": {"scripts/setup.py": "print('setup')\n"},
+    "a6_init_python_file_opt_attached_high": {"scripts/setup.py": "print('setup')\n"},
+    "a6_init_cd_python_file_high": {"tools/build_docs.py": "print('docs')\n"},
+    "a6_init_python_file_isolated_high": {"scripts/setup.py": "print('setup')\n"},
+    "a6_postcreate_npm_test_version_only_quiet": {"package.json": '{"scripts": {"test": "node -v"}}\n'},
+    "a6_postcreate_npm_pretest_medium": {
+        "package.json": '{"scripts": {"pretest": "node scripts/gen.js", "test": "node -v"}}\n',
+    },
+    "a6_postcreate_npm_posttest_medium": {
+        "package.json": '{"scripts": {"test": "node -v", "posttest": "node scripts/gen.js"}}\n',
+    },
+    "a6_postcreate_npm_run_prebuild_medium": {
+        "package.json": '{"scripts": {"prebuild": "node scripts/gen.js", "build": "node -v"}}\n',
+    },
+    "a6_postcreate_npm_prestart_medium": {
+        "package.json": '{"scripts": {"prestart": "node scripts/gen.js", "start": "node -v"}}\n',
+    },
+    "a6_init_npm_prefix_separate_high": {"docs/package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
+    "a6_init_npm_prefix_attached_high": {"docs/package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
+    "a6_postcreate_npm_prefix_separate_pretest_medium": {
+        "docs/package.json": '{"scripts": {"pretest": "node gen.js", "test": "node -v"}}\n',
+    },
+    "a6_postcreate_npm_prefix_attached_pretest_medium": {
+        "docs/package.json": '{"scripts": {"pretest": "node gen.js", "test": "node -v"}}\n',
+    },
+    "a6_postcreate_cd_npm_pretest_medium": {
+        "docs/package.json": '{"scripts": {"pretest": "node gen.js", "test": "node -v"}}\n',
+    },
 }
 
 
