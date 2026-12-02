@@ -505,24 +505,48 @@ _FALLBACK_SUB2 = {
     "uv": frozenset((("pip", "install"), ("tool", "install"), ("tool", "run"))),
     "openclaw": frozenset((("skills", "install"), ("skills", "update"), ("plugins", "install"), ("plugins", "update"))),
 }
-_FALLBACK_PIP_RE = re.compile(r"^pip(?:3(?:\.\d+)?)?$")
+_FALLBACK_PIP_RE = re.compile(r"^pip(?:3(?:\.\d+)?)?(?:\.exe)?$")
+_FALLBACK_PYTHON_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$")
 _FALLBACK_COMPOSER_GLOBAL_RE = re.compile(r"^g(?:l(?:o(?:b(?:a(?:l)?)?)?)?)?$")
 _FALLBACK_COMPOSER_INSTALL_RE = re.compile(
     r"^(?:r|req(?:u(?:i(?:r(?:e)?)?)?)?|i|ins(?:t(?:a(?:l(?:l)?)?)?)?"
-    r"|u|up(?:d(?:a(?:t(?:e)?)?)?|g(?:r(?:a(?:d(?:e)?)?)?)?)?|cr)"
+    r"|u|up(?:d(?:a(?:t(?:e)?)?)?|g(?:r(?:a(?:d(?:e)?)?)?)?)?"
+    r"|cr(?:e(?:a(?:t(?:e(?:-(?:p(?:r(?:o(?:j(?:e(?:c(?:t)?)?)?)?)?)?)?)?)?)?)?)?)$"
 )
 _FALLBACK_STMT_SEPS = frozenset((";", "|", "&", "(", ")", "{", "}"))
-_FALLBACK_ENV_WRAPPERS = frozenset(("env", "sudo"))
-_FALLBACK_OTHER_WRAPPERS = frozenset((
-    "doas", "command", "builtin", "nohup", "nice", "exec",
-    "xargs", "timeout", "gtimeout", "stdbuf", "caffeinate", "xcrun", "arch",
-))
-_FALLBACK_WRAP_VAL_FLAGS = frozenset(("-u", "--unset", "-C", "--chdir", "-g", "-D", "-h", "-p", "-r", "-t", "-U", "-n"))
+WRAPPER_ENV = frozenset(("env", "sudo"))
+WRAPPER_VAL_FLAGS = {
+    "env": frozenset(("-u", "--unset", "-C", "--chdir")),
+    "sudo": frozenset((
+        "-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
+        "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type",
+        "-U", "--other-user", "-T", "--command-timeout", "-R", "--chroot",
+    )),
+    "nice": frozenset(("-n", "--adjustment")),
+    "timeout": frozenset(("-k", "--kill-after", "-s", "--signal")),
+    "gtimeout": frozenset(("-k", "--kill-after", "-s", "--signal")),
+    "stdbuf": frozenset(("-i", "--input", "-o", "--output", "-e", "--error")),
+    "xargs": frozenset((
+        "-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--arg-file",
+        "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines",
+        "--max-procs", "--replace", "--process-slot-var",
+    )),
+    "doas": frozenset(("-u", "-C")),
+    "exec": frozenset(("-a",)),
+    "caffeinate": frozenset(("-t", "-w")),
+    "xcrun": frozenset(("--sdk", "--toolchain")),
+    "arch": frozenset(("-arch",)),
+    "command": frozenset(),
+    "builtin": frozenset(),
+    "nohup": frozenset(),
+}
 _FALLBACK_KEYWORDS = frozenset(("if", "then", "elif", "else", "do", "while", "until", "for", "!", "time", "coproc"))
 _FALLBACK_ENV_VARS = frozenset(("EDITOR", "VISUAL", "PAGER", "SSH_ASKPASS"))
 _FALLBACK_ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _FALLBACK_LINE_CONT_RE = re.compile(r"\\\r?\n")
 _FALLBACK_BACKTICK_RE = re.compile(r"(?<!\\)`([^`]+)`")
+_FALLBACK_WIN_PATH_RE = re.compile(r"^(?:[A-Za-z]:\\|\\\\[^\\]+\\|\.\.?\\)|\\[^\\]+\.(?:exe|cmd|bat)$", re.I)
+_FALLBACK_BS_UNESC_RE = re.compile(r"\\(.)")
 _FALLBACK_MSG = "[repo-forensics] BLOCKED: pre_scan_extras.py is missing; cannot verify command safely."
 
 
@@ -537,10 +561,106 @@ def _fallback_read_glued(tokens, idx, stop, eq_glued):
     return "".join(parts), cur
 
 
+def skip_wrapper_opts(base, tokens, start, stop, eq_glued):
+    """Advance past a wrapper's options (and timeout duration) using per-wrapper arity.
+
+    Returns (next_index, split_string_args) for any `env -S` payloads.
+    """
+    val_flags = WRAPPER_VAL_FLAGS.get(base, ())
+    k, split_args = start, []
+    while k < stop and tokens[k][1].startswith("-"):
+        w, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+        if w == "--":
+            break
+        flag = w.split("=", 1)[0]
+        if base == "env" and (flag in ("-S", "--split-string") or (flag.startswith("-S") and len(flag) > 2)):
+            if len(flag) > 2 and flag[1] == "S":
+                rhs = w[2:]
+            elif "=" in w:
+                rhs = w.split("=", 1)[1]
+            elif k < stop:
+                rhs, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+            else:
+                rhs = ""
+            if rhs:
+                split_args.append(rhs)
+        elif "=" not in w and flag in val_flags and k < stop:
+            _, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+    if base in ("timeout", "gtimeout") and k < stop and re.match(r"^\d", tokens[k][1]):
+        k += 1
+    return k, split_args
+
+
+def _fallback_norm_base(kind, val):
+    if kind == "word" and "\\" in val:
+        val = val.replace("\\", "/") if _FALLBACK_WIN_PATH_RE.search(val) else _FALLBACK_BS_UNESC_RE.sub(r"\1", val)
+    return val.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _fallback_is_subcmd_word(base, word):
+    w = word.lower()
+    if w in _FALLBACK_SUB1.get(base, ()):
+        return True
+    if any(w == p[0] for p in _FALLBACK_SUB2.get(base, ())):
+        return True
+    if _FALLBACK_PIP_RE.match(base) and w == "install":
+        return True
+    if base in ("composer", "composer.phar"):
+        return bool(_FALLBACK_COMPOSER_GLOBAL_RE.match(w) or _FALLBACK_COMPOSER_INSTALL_RE.match(w))
+    return False
+
+
+def _fallback_collect_pos(base, tokens, start, stop, eq_glued):
+    """Collect positional args after a tool, skipping flags and their option values."""
+    pos, k = [], start
+    while k < stop:
+        w, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+        if w == "--":
+            while k < stop:
+                pw, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+                pos.append(pw.lower())
+            break
+        if w.startswith("-"):
+            # Before any positional subcommand, a flag without `=` may take a
+            # value argument unless the next token is a recognised subcommand.
+            if not pos and "=" not in w and k < stop and not tokens[k][1].startswith("-"):
+                nxt_w, nxt_k = _fallback_read_glued(tokens, k, stop, eq_glued)
+                if not _fallback_is_subcmd_word(base, nxt_w):
+                    k = nxt_k
+            continue
+        pos.append(w.lower())
+    return pos
+
+
 def _fallback_is_sensitive_env(raw_name):
     return bool(_FALLBACK_ENV_RE.match(raw_name)) and (
         raw_name.startswith("GIT_") or raw_name in _FALLBACK_ENV_VARS
     )
+
+
+def _fallback_check_python_pip(tokens, start, stop, eq_glued):
+    """Detect `python -m pip install ...` (and python3/py variants)."""
+    k = start
+    while k < stop:
+        w, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+        if w == "-c" or w.startswith("-c"):
+            return False
+        if w == "-m" and k < stop:
+            mod, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+            if _FALLBACK_PIP_RE.match(mod.lower()):
+                pos = _fallback_collect_pos("pip", tokens, k, stop, eq_glued)
+                return bool(pos and pos[0] == "install")
+            return False
+        if w.startswith("-m") and len(w) > 2:
+            if _FALLBACK_PIP_RE.match(w[2:].lower()):
+                pos = _fallback_collect_pos("pip", tokens, k, stop, eq_glued)
+                return bool(pos and pos[0] == "install")
+            return False
+        if not w.startswith("-"):
+            return False
+        if w in ("-W", "-X") and k < stop:
+            _, k = _fallback_read_glued(tokens, k, stop, eq_glued)
+    return False
 
 
 def missing_extras_fallback(executable, ps=None, depth=0):
@@ -559,6 +679,7 @@ def missing_extras_fallback(executable, ps=None, depth=0):
     tokens = ps._ps_tokens(text, "shell")
     eq_glued = getattr(tokens, "eq_glued", {})
     raw_words = getattr(tokens, "raw_words", {})
+    shell_vars = {}
     n, stmt_start = len(tokens), 0
     while stmt_start < n:
         stmt_end = stmt_start
@@ -576,7 +697,7 @@ def missing_extras_fallback(executable, ps=None, depth=0):
                     hit = missing_extras_fallback(sub, ps, depth + 1)
                     if hit[0]:
                         return hit
-        i, allow_env = stmt_start, True
+        i, allow_env, local_assigns = stmt_start, True, {}
         while i < stmt_end:
             kind, val = tokens[i]
             if kind == "symbol":
@@ -603,9 +724,15 @@ def missing_extras_fallback(executable, ps=None, depth=0):
                 if _FALLBACK_ENV_RE.match(raw_name):
                     if _fallback_is_sensitive_env(raw_name):
                         return "git_exec_config", _FALLBACK_MSG
-                    _, i = _fallback_read_glued(tokens, i, stmt_end, eq_glued)
+                    word, i = _fallback_read_glued(tokens, i, stmt_end, eq_glued)
+                    local_assigns[raw_name] = word.split("=", 1)[1]
                     continue
-            base = val.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            base = _fallback_norm_base(kind, val)
+            if kind in ("word", "double") and val.startswith("$"):
+                rv = raw_words.get(i, val)
+                var = rv[2:-1] if rv.startswith("${") and rv.endswith("}") else rv[1:]
+                if var in shell_vars:
+                    base = _fallback_norm_base("word", shell_vars[var])
             if kind == "word" and base in ("export", "declare", "typeset"):
                 k = i + 1
                 while k < stmt_end:
@@ -617,25 +744,13 @@ def missing_extras_fallback(executable, ps=None, depth=0):
                         return "git_exec_config", _FALLBACK_MSG
                     _, k = _fallback_read_glued(tokens, k, stmt_end, eq_glued)
                 break
-            if kind == "word" and (base in _FALLBACK_ENV_WRAPPERS or base in _FALLBACK_OTHER_WRAPPERS):
-                allow_env = base in _FALLBACK_ENV_WRAPPERS
-                k = i + 1
-                while k < stmt_end and tokens[k][1].startswith("-"):
-                    w, k = _fallback_read_glued(tokens, k, stmt_end, eq_glued)
-                    flag = w.split("=", 1)[0]
-                    if base == "env" and (flag in ("-S", "--split-string") or (flag.startswith("-S") and len(flag) > 2)):
-                        rhs = w[2:] if (len(flag) > 2 and flag[1] == "S") else (
-                            w.split("=", 1)[1] if "=" in w else (tokens[k][1] if k < stmt_end else ""))
-                        if "=" not in w and not (len(flag) > 2 and flag[1] == "S") and k < stmt_end:
-                            k += 1
-                        hit = missing_extras_fallback(rhs, ps, depth + 1)
-                        if hit[0]:
-                            return hit
-                    elif "=" not in w and flag in _FALLBACK_WRAP_VAL_FLAGS and k < stmt_end:
-                        k += 1
-                if base in ("timeout", "gtimeout") and k < stmt_end and re.match(r"^\d", tokens[k][1]):
-                    k += 1
-                i = k
+            if kind == "word" and base in WRAPPER_VAL_FLAGS:
+                allow_env = base in WRAPPER_ENV
+                i, split_args = skip_wrapper_opts(base, tokens, i + 1, stmt_end, eq_glued)
+                for rhs in split_args:
+                    hit = missing_extras_fallback(rhs, ps, depth + 1)
+                    if hit[0]:
+                        return hit
                 continue
             if kind == "word" and base == "eval":
                 hit = missing_extras_fallback(" ".join(v for _, v in tokens[i + 1:stmt_end]), ps, depth + 1)
@@ -652,12 +767,9 @@ def missing_extras_fallback(executable, ps=None, depth=0):
                 break
             if base in _FALLBACK_DENY_PROGS:
                 return "git_exec_config", _FALLBACK_MSG
-            pos = []
-            k = i + 1
-            while k < stmt_end:
-                w, k = _fallback_read_glued(tokens, k, stmt_end, eq_glued)
-                if not w.startswith("-"):
-                    pos.append(w.lower())
+            if _FALLBACK_PYTHON_RE.match(base) and _fallback_check_python_pip(tokens, i + 1, stmt_end, eq_glued):
+                return "git_exec_config", _FALLBACK_MSG
+            pos = _fallback_collect_pos(base, tokens, i + 1, stmt_end, eq_glued)
             sub1 = pos[0] if pos else ""
             sub2 = pos[1] if len(pos) > 1 else ""
             if sub1 and sub1 in _FALLBACK_SUB1.get(base, ()):
@@ -670,6 +782,13 @@ def missing_extras_fallback(executable, ps=None, depth=0):
                 csub = sub2 if (sub2 and _FALLBACK_COMPOSER_GLOBAL_RE.match(sub1)) else sub1
                 if _FALLBACK_COMPOSER_INSTALL_RE.match(csub):
                     return "git_exec_config", _FALLBACK_MSG
+            if kind == "word" and hasattr(ps, "_ps_embedded_programs"):
+                for sub, _ in ps._ps_embedded_programs(tokens, i, stmt_end):
+                    hit = missing_extras_fallback(sub, ps, depth + 1)
+                    if hit[0]:
+                        return hit
             break
+        if i >= stmt_end and local_assigns:
+            shell_vars.update(local_assigns)
         stmt_start = stmt_end + 1
     return None, None

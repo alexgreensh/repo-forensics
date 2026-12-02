@@ -25,11 +25,14 @@ def _split_shell_stmts(text):
     stmts, cur = [], []
     for tok in tokens:
         if tok == '\n' or (tok and set(tok) <= {';', '&', '|'}):
-            stmts.append(cur) if cur else None
-            cur = []
+            if cur:
+                stmts.append(cur)
+                cur = []
         else:
             cur.append(tok)
-    return stmts + ([cur] if cur else [])
+    if cur:
+        stmts.append(cur)
+    return stmts
 def _runner_stmt_pkgs(ptype, tokens, only_flags):
     is_npm = ptype == 'npm_runner'
     pkg_f, val_f = (('-p', '--package'), _NPM_VAL) if is_npm else (_PYPI_PKG, _PYPI_VAL)
@@ -276,8 +279,6 @@ _GIT_ENV_TO_KEY = dict(p.split(':') for p in (
     'GIT_PROXY_COMMAND:core.gitproxy GIT_TEMPLATE_DIR:init.templatedir').split())
 _HINT_VARS = '|'.join(sorted(k for k in _GIT_ENV_TO_KEY if 'GIT' not in k))
 _PREFIX_KW = _fs('if then elif else do while until ! time coproc')
-_WRAP_KEEP = _fs('command builtin exec nohup nice doas timeout gtimeout stdbuf caffeinate xcrun arch')
-_WRAP_VAL_F = _fs('-u --unset -C --chdir -g -D -h -p -r -t -U')
 _GIT_HINT_RE = re.compile(rf'g[\'"\\]*i[\'"\\]*t|\bgh(?:\.exe)?\b|\b(?:{_HINT_VARS})\b', re.I)
 _GIT_GLOBAL_VAL = _fs('-C --git-dir --work-tree --namespace --super-prefix --attr-source')
 _GIT_NON_CFG_SUBS = _fs('log show diff-tree whatchanged commit grep')
@@ -301,10 +302,16 @@ def _norm_word(val, glued_eq=False):
         return _BS_UNESC_RE.sub(r'\1', val + '=')[:-1]
     return _BS_UNESC_RE.sub(r'\1', val) if '\\' in val else val
 def _norm_tokens(tokens, eq_glued):
-    n = len(tokens)
-    return [(k, _norm_word(v, i + 1 < n and tokens[i + 1] == ('symbol', '=') and eq_glued.get(i + 1, (0,))[0]))
-            if k == 'word' else (k, v.replace('\\', '/') if k != 'symbol' and _WIN_PATH_RE.search(v) else v)
-            for i, (k, v) in enumerate(tokens)]
+    out, n = [], len(tokens)
+    for i, (k, v) in enumerate(tokens):
+        if k == 'word':
+            glued = i + 1 < n and tokens[i + 1] == ('symbol', '=') and eq_glued.get(i + 1, (False, False))[0]
+            out.append((k, _norm_word(v, glued)))
+        elif k in ('string', 'double') and _WIN_PATH_RE.search(v):
+            out.append((k, v.replace('\\', '/')))
+        else:
+            out.append((k, v))
+    return out
 def _hit(verdict, key, source='-c'):
     return (verdict, f"[repo-forensics] {'BLOCKED' if verdict == 'deny' else 'REVIEW'}: "
             f"git {source} {key}=... overrides an executable git config key.") if verdict else None
@@ -425,17 +432,18 @@ def _scan_git_tokens(command, ps, depth=0):
                 subs = list(ps._ps_subexpressions(v)) if '$(' in v else []
                 for sub in subs + (_BACKTICK_RE.findall(v) if '`' in v else []):
                     add(sub_scan(sub))
-        stmt_env, local_assigns, checked_emb, in_prefix, cur = {}, {}, False, True, stmt_start
+        stmt_env, local_assigns, checked_emb, at_cmd, allow_env, cur = {}, {}, False, True, True, stmt_start
+        ha = ps.hook_adapter
         while cur < stmt_end:
             kind, val = tokens[cur]
-            if kind == 'symbol' or (in_prefix and kind == 'word' and val in _PREFIX_KW):
+            if kind == 'symbol' or (at_cmd and kind == 'word' and val in _PREFIX_KW):
                 cur += 1
                 continue
             if kind == 'word' and val == '<<<' and cur + 1 < stmt_end:
                 add(sub_scan(tokens[cur + 1][1]))
                 cur += 2
                 continue
-            if (in_prefix and kind == 'word' and cur + 1 < stmt_end and tokens[cur + 1] == ('symbol', '=')
+            if (allow_env and kind == 'word' and cur + 1 < stmt_end and tokens[cur + 1] == ('symbol', '=')
                     and eq_glued.get(cur + 1, (False, False))[0] and _ENV_NAME_RE.match(val)):
                 kl, (word, cur) = raw_words.get(cur, val), _read_glued(tokens, cur, stmt_end, eq_glued)
                 stmt_env[kl] = local_assigns[kl] = rhs = word.split('=', 1)[1]
@@ -468,24 +476,18 @@ def _scan_git_tokens(command, ps, depth=0):
                             new_keys.append(kl)
                 add(_check_env_keys(new_keys, exported_env)) if new_keys else None
                 break
+            is_wrap = at_cmd and kind == 'word' and name in ha.WRAPPER_VAL_FLAGS
             if stmt_env:
                 add(_check_env_keys(stmt_env.keys(), stmt_env, name in ('git', 'git.exe')))
-                if not (in_prefix and kind == 'word' and (name in ('env', 'sudo') or name in _WRAP_KEEP)):
+                if not is_wrap:
                     stmt_env.clear()
-            if in_prefix and kind == 'word' and name in ('env', 'sudo'):
-                k = cur + 1
-                while k < stmt_end and tokens[k][1].startswith('-'):
-                    w, k = _read_glued(tokens, k, stmt_end, eq_glued)
-                    t = w.split('=', 1)[0]
-                    if name == 'env' and (t in ('-S', '--split-string') or (t.startswith('-S') and len(t) > 2)):
-                        rhs, k = ((w[2:], k) if len(t) > 2 and t[1] == 'S'
-                                  else _flag_rhs(w, tokens, k, stmt_end, eq_glued))
-                        add(sub_scan(rhs))
-                    elif '=' not in w and t in _WRAP_VAL_F and k < stmt_end:
-                        k += 1
-                cur = k
+            if is_wrap:
+                cur, split_args = ha.skip_wrapper_opts(name, tokens, cur + 1, stmt_end, eq_glued)
+                for rhs in split_args:
+                    add(sub_scan(rhs))
+                allow_env = name in ha.WRAPPER_ENV
                 continue
-            in_prefix = False
+            at_cmd = allow_env = False
             if kind == 'word' and name in ('trap', 'eval'):
                 add(sub_scan(' '.join(v for _, v in tokens[cur + 1:stmt_end]) if name == 'eval' else
                              next((v for _, v in tokens[cur + 1:stmt_end] if not v.startswith('-')), '')))
