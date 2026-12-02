@@ -118,16 +118,37 @@ def _gate_interpreter():
     return sys.executable
 
 
-def _quote_interpreter(path):
-    """Quote the interpreter for the shell Cursor runs the command in, always.
+def _windows_target():
+    """True when Cursor runs hook commands through PowerShell (native Windows)."""
+    return os.name == "nt"
+
+
+def _quote_arg(value):
+    """Quote one argument for the shell Cursor runs the command in, always.
 
     POSIX sh: double quotes with \\ " $ ` escaped, so (, ), ;, &, | and spaces are
-    inert. Windows PowerShell: the call operator with a single-quoted literal,
-    where only ' needs doubling and $ or ` are never expanded.
+    inert. Windows PowerShell: a single-quoted literal, where only ' needs
+    doubling and $ or ` are never expanded.
     """
-    if os.name == "nt":
-        return "& '" + str(path).replace("'", "''") + "'"
-    return '"' + _dq(path) + '"'
+    if _windows_target():
+        return "'" + str(value).replace("'", "''") + "'"
+    return '"' + _dq(value) + '"'
+
+
+def _quote_interpreter(path):
+    """The interpreter, quoted; PowerShell needs the call operator to run a quoted path."""
+    return ("& " if _windows_target() else "") + _quote_arg(path)
+
+
+def _root_arg(root):
+    """The authoritative CLAUDE_PLUGIN_ROOT=<root> argument, quoted for the target shell.
+
+    POSIX keeps the historical NAME="value" spelling (same argv after the shell
+    joins it), which the ownership fallback and older tests recognise.
+    """
+    if _windows_target():
+        return _quote_arg(f"CLAUDE_PLUGIN_ROOT={root}")
+    return f'CLAUDE_PLUGIN_ROOT={_quote_arg(root)}'
 
 
 def _managed_hooks(root=None):
@@ -138,16 +159,15 @@ def _managed_hooks(root=None):
     arguments. No POSIX env assignment and no bash.
     """
     raw_root = _repo_root() if root is None else Path(root)
-    quoted = _dq(raw_root)
     exe = _quote_interpreter(_gate_interpreter())
     hooks = {}
     for event, script, timeout, blocking in HOOK_EVENTS:
         if blocking:
-            target = f'"{quoted}/{CURSOR_GATE_REL}"'
+            target = _quote_arg(f"{raw_root}/{CURSOR_GATE_REL}")
         else:
-            target = f'"{quoted}/{CURSOR_HOOK_REL}" {CURSOR_HOOK_EVENTS[script]}'
-        command = (f'{exe} -I {target} '
-                   f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}"')
+            target = (_quote_arg(f"{raw_root}/{CURSOR_HOOK_REL}") + " "
+                      + CURSOR_HOOK_EVENTS[script])
+        command = f'{exe} -I {target} {OWNERSHIP_MARKER} {_root_arg(raw_root)}'
         entry = {"command": command, "timeout": timeout}
         if blocking:
             entry["failClosed"] = True
@@ -312,22 +332,81 @@ def _atomic_write_config(path, config):
 
 # --- install manifest (R8) --------------------------------------------------
 
-def write_install_manifest(root=None):
+def _scope_key(config_path):
+    return os.path.realpath(os.fspath(config_path))
+
+
+def _manifest_owners(manifest_path):
+    """Return (owning hooks.json paths, untracked) for an existing manifest.
+
+    untracked is True when some owners cannot be known: a manifest from a release
+    that did not record them, an unreadable one, or one upgraded from either.
+    """
+    if not os.path.exists(manifest_path):
+        return [], False
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return [], True
+    scopes = data.get("scopes") if isinstance(data, dict) else None
+    if not isinstance(scopes, list):
+        return [], True
+    return [s for s in scopes if isinstance(s, str)], bool(data.get("untracked_owners"))
+
+
+def _manifest_files(manifest_path):
+    """The claim list of an existing manifest, or None if it cannot be read."""
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as handle:
+            files = json.load(handle).get("files")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return files if isinstance(files, list) else None
+
+
+def _config_owns_root(config_path, root):
+    """True if *config_path* still carries one of our hooks baked with *root*.
+
+    An unreadable config is treated as an owner: keeping a manifest is harmless,
+    deleting one a live gate needs is an outage (O7).
+    """
+    if not os.path.exists(config_path):
+        return False
+    try:
+        hooks = _load_config(Path(config_path)).get("hooks", {})
+    except ValueError:
+        return True
+    token = _root_arg(root)
+    for entries in (hooks.values() if isinstance(hooks, dict) else ()):
+        for entry in entries if isinstance(entries, list) else ():
+            if _entry_is_ours(entry) and token in entry.get("command", ""):
+                return True
+    return False
+
+
+def write_install_manifest(root=None, scopes=None, untracked=False, files=None):
     """Record which files the installed hooks expect to find at runtime.
 
     Only files that actually exist are recorded. A manifest that claims a file
     the installer never shipped would turn every subsequent command into a
     tamper denial, which is a self-inflicted outage rather than a security
-    control.
+    control. *scopes* lists the hooks.json files that own this manifest (O7).
+    *files* keeps an existing claim list as is: changing owners must never
+    re-scan, or a file deleted since install would silently leave the oracle.
     """
     plugin_root = Path(root) if root else _repo_root()
-    present = [rel for rel in MANIFEST_FILES if (plugin_root / rel).is_file()]
+    present = (list(files) if files is not None
+               else [rel for rel in MANIFEST_FILES if (plugin_root / rel).is_file()])
     payload = {
         "schema_version": "1.0",
         "plugin": "repo-forensics",
         "adapter": "cursor",
         "files": present,
+        "scopes": sorted(set(scopes or ())),
     }
+    if untracked:
+        payload["untracked_owners"] = True
     manifest_path = plugin_root / INSTALL_MANIFEST_NAME
     fd, tmp = tempfile.mkstemp(prefix=".repo-forensics.", dir=os.fspath(plugin_root))
     try:
@@ -370,7 +449,9 @@ def install(scope="user", root=None):
 
     backup = _atomic_write_config(path, config)
 
-    manifest_path, missing = write_install_manifest(root)
+    plugin_root = Path(root) if root else _repo_root()
+    owners, untracked = _manifest_owners(plugin_root / INSTALL_MANIFEST_NAME)
+    manifest_path, missing = write_install_manifest(root, owners + [_scope_key(path)], untracked)
 
     print(f"[repo-forensics] Hooks installed to {path}")
     print("[repo-forensics] 3 hooks active: beforeShellExecution (IOC gate, blocking), "
@@ -399,19 +480,46 @@ def uninstall(scope="user", root=None):
     config.setdefault("version", HOOKS_SCHEMA_VERSION)
 
     _atomic_write_config(path, config)
-
-    manifest_path = (Path(root) if root else _repo_root()) / INSTALL_MANIFEST_NAME
-    if manifest_path.exists():
-        try:
-            manifest_path.unlink()
-        except OSError as exc:
-            print(f"[repo-forensics] WARNING: could not remove {manifest_path}: {exc}",
-                  file=sys.stderr)
+    _release_manifest(path, root)
 
     remaining = sum(len(v) for v in config["hooks"].values() if isinstance(v, list))
     print(f"[repo-forensics] repo-forensics hooks removed from {path}")
     print(f"[repo-forensics] {remaining} non-repo-forensics hook(s) preserved")
     return 0
+
+
+def _release_manifest(config_path, root=None):
+    """Drop *config_path* as an owner; delete the manifest only when no owner remains.
+
+    The manifest is shared by every scope installed from this plugin root, and
+    the gate denies without it, so one scope's uninstall must not remove it from
+    under another (O7). Recorded owners whose config no longer carries our hooks
+    for this root are pruned. The user-scope config is always re-checked. A
+    manifest from an older release has no owner list, so it is kept: another
+    project scope may still need it, and a leftover file is harmless.
+    """
+    plugin_root = Path(root) if root else _repo_root()
+    manifest_path = plugin_root / INSTALL_MANIFEST_NAME
+    if not manifest_path.exists():
+        return
+    me = _scope_key(config_path)
+    recorded, untracked = _manifest_owners(manifest_path)
+    candidates = set(recorded)
+    candidates.add(_scope_key(_cursor_config_path("user")))
+    candidates.discard(me)
+    owners = sorted(c for c in candidates if _config_owns_root(c, plugin_root))
+    try:
+        if owners or untracked:
+            files = _manifest_files(manifest_path)
+            if files is not None:  # unreadable: leave it exactly as it is
+                write_install_manifest(root, owners, untracked, files)
+            print(f"[repo-forensics] Install manifest kept for {len(owners)} other scope(s)"
+                  + (" and owners recorded by an older release" if untracked else ""))
+        else:
+            manifest_path.unlink()
+    except OSError as exc:
+        print(f"[repo-forensics] WARNING: could not update {manifest_path}: {exc}",
+              file=sys.stderr)
 
 
 def _verify_config(config, root=None):

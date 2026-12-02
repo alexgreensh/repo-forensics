@@ -115,15 +115,22 @@ def _bootstrap_refresh(plugin_root):
     try:
         if _safe_exec.is_relative_home(os.environ.get("HOME", "")):
             return
+        # Kill switch: stay inert rather than start a controller that would
+        # touch the user's scheduler (same values refresh_controller honours).
+        if os.environ.get("REPO_FORENSICS_DISABLE_REFRESH", "").strip().lower() in (
+                "1", "true", "yes", "on"):
+            return
         ensure = os.path.join(plugin_root, "hooks", "ensure_refresh_daemon.sh")
         if not os.path.isfile(ensure):
             return
         # HOME may be unset; fall back to a temp dir so the non-critical latch
         # never crashes the wrapper before it can emit a verdict.
         cache_base = os.environ.get("XDG_CACHE_HOME", "")
-        if not _safe_exec._is_abs_any_os(cache_base):
+        # _is_abs_any_os was renamed _is_native_abs; the stale name raised inside
+        # the blanket except below and silently disabled this bootstrap.
+        if not _safe_exec._is_native_abs(cache_base):
             home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
-            if not _safe_exec._is_abs_any_os(home or ""):
+            if not _safe_exec._is_native_abs(home or ""):
                 return
             cache_base = os.path.join(home, ".cache")
         latch_dir = os.path.join(cache_base, "repo-forensics")
@@ -146,12 +153,18 @@ def _bootstrap_refresh(plugin_root):
         # port removes); we only use an interpreter-free spawn when a POSIX shell
         # is the platform default. On Windows this stays a no-op.
         if os.name != "nt":
+            # O8: the child runs the root this hook selected. The shell script
+            # prefers an inherited CLAUDE_PLUGIN_ROOT/KIMI_PLUGIN_ROOT, so set ours
+            # and drop the other.
+            env = _safe_exec.sanitize_child_env()
+            env.pop("KIMI_PLUGIN_ROOT", None)
+            env["CLAUDE_PLUGIN_ROOT"] = plugin_root
             try:
                 subprocess.Popen(
                     ["/bin/sh", ensure],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL, start_new_session=True,
-                    env=_safe_exec.sanitize_child_env(),
+                    env=env,
                 )
             except OSError:
                 return

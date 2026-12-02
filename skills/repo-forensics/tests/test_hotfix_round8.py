@@ -116,6 +116,22 @@ def test_r7_1_legacy_manifest_without_scopes_survives_project_uninstall(tmp_path
     assert (_verdict(res), res.returncode) == ("allow", 0), (res.stdout, res.stderr)
 
 
+@POSIX_ONLY
+def test_r7_1_owner_release_never_drops_a_tampered_file_from_the_claims(tmp_path):
+    root = _installed_root(tmp_path, manifest=False)
+    project = tmp_path / "project"
+    project.mkdir()
+    _install(tmp_path, root, "user", project)
+    _install(tmp_path, root, "project", project)
+    claimed = root / "skills" / "repo-forensics" / "scripts" / "pre_scan.py"
+    claimed.unlink()  # tamper after install
+    _install(tmp_path, root, "project", project, "--uninstall")
+    data = json.loads((root / "install-manifest.json").read_text(encoding="utf-8"))
+    assert "skills/repo-forensics/scripts/pre_scan.py" in data["files"], data
+    res = _run_gate(tmp_path, _user_gate(tmp_path))
+    assert (_verdict(res), res.returncode) == ("deny", 2), "tamper laundered by an uninstall"
+
+
 # --------------------------------------------------------------------------- #
 # Finding 2: watchdog deadline with process identity unavailable
 # --------------------------------------------------------------------------- #
@@ -205,7 +221,8 @@ def _driver(tmp_path, name, body):
         "import _proc_group as pg\n"
         "pg.install_signal_handlers()\n"
         "proc, pgid = pg.launch_tracked_subprocess(lambda: subprocess.Popen(\n"
-        "    [sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True))\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True,\n"
+        "    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))\n"
         f"open({str(tmp_path / 'child.pid')!r}, 'w').write(str(proc.pid))\n"
         + body,
         encoding="utf-8")
@@ -453,6 +470,7 @@ def test_r7_6_session_hook_refresh_uses_selected_root_not_inherited(tmp_path):
     installed, installed_rec = _refresh_root(tmp_path, "installed")
     stale, stale_rec = _refresh_root(tmp_path, "stale")
     env = _lane_env(tmp_path, {"CLAUDE_PLUGIN_ROOT": str(stale), "KIMI_PLUGIN_ROOT": str(stale)})
+    env.pop("REPO_FORENSICS_DISABLE_REFRESH", None)  # both roots carry stub launchers only
     hook = installed / "skills" / "repo-forensics" / "scripts" / "cursor_hook.py"
     res = _run_pg([sys.executable, "-I", str(hook), "session", "REPO_FORENSICS_MANAGED=1",
                    f"CLAUDE_PLUGIN_ROOT={installed}"], tmp_path, env, input_text="{}")
@@ -482,11 +500,18 @@ def test_r7_6_refresh_child_env_carries_selected_root(tmp_path, monkeypatch):
     env = _lane_env(tmp_path, {"CLAUDE_PLUGIN_ROOT": "/stale", "KIMI_PLUGIN_ROOT": "/stale"})
     for k, v in env.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.delenv("REPO_FORENSICS_DISABLE_REFRESH", raising=False)
     monkeypatch.setattr(cursor_pre_scan.subprocess, "Popen", FakePopen)
     cursor_pre_scan._bootstrap_refresh(str(root))
     assert seen, "bootstrap did not start"
     assert seen["env"].get("CLAUDE_PLUGIN_ROOT") == str(root)
     assert "KIMI_PLUGIN_ROOT" not in seen["env"]
+    # The kill switch keeps the bootstrap inert (no controller, no scheduler calls).
+    seen.clear()
+    (Path(env["XDG_CACHE_HOME"]) / "repo-forensics" / "cursor-session.latch").unlink()
+    monkeypatch.setenv("REPO_FORENSICS_DISABLE_REFRESH", "1")
+    cursor_pre_scan._bootstrap_refresh(str(root))
+    assert seen == {}, "bootstrap ran despite REPO_FORENSICS_DISABLE_REFRESH=1"
 
 
 # --------------------------------------------------------------------------- #

@@ -316,74 +316,73 @@ exit($?&127?128+($?&127):$?>>8)
 ' "$_secs" "$@"
 }
 _rf_bash_timeout() {
-    local _secs="$1"
-    shift
-    local _cmd_pid="" _killer_pid="" _rc=0 _timed_out=0 _flag="" _cg="" _cl=""
-    local _mk="${_RF_MKTEMP_CMD:-/usr/bin/mktemp}" _rm="${_RF_RM_CMD:-/bin/rm}"
-    local _slp="${_RF_SLEEP_CMD:-/bin/sleep}"
+    # O6: the deadline never depends on ps. The timer flags expiry and pokes this shell with SIGURG
+    # (ignored by default, so a stray poke is harmless); this shell stops its own $! while bash still
+    # lists the job as running (unreaped: the PID cannot be reused). Identity only vetoes a mismatch.
+    local _secs="$1"; shift
+    local _cmd_pid="" _killer_pid="" _rc=0 _flag="" _cg="" _cl="" _self="${BASHPID:-}" _due=0 _stop=0
+    local _mk="${_RF_MKTEMP_CMD:-/usr/bin/mktemp}" _rm="${_RF_RM_CMD:-/bin/rm}" _slp="${_RF_SLEEP_CMD:-/bin/sleep}"
     _flag=$("$_mk" "${TMPDIR:-/tmp}/rf-to.XXXXXX" 2>/dev/null || true)
     [ -n "$_flag" ] && "$_rm" -f "$_flag" 2>/dev/null || true
+    [ -n "$_self" ] || _self=$(exec /bin/sh -c 'echo "$PPID"' 2>/dev/null) || _self=""
+    _rf_bt_running() { local _j; for _j in $(jobs -pr); do [ "$_j" = "$1" ] && return 0; done; return 1; }
+    _rf_bt_signal() {
+        local _o=0
+        _rf_bt_running "$_cmd_pid" || return 0
+        _rf_pid_still_owned "$_cmd_pid" "$_cg" "$_cl" || _o=$?
+        [ "$_o" -ne 1 ] || return 1
+        kill "-$1" "$_cmd_pid" 2>/dev/null || true
+    }
     _rf_bt_stop_cmd() {
-        # Identity is re-checked before each signal; an unknown or reused PID is left alone.
-        _rf_pid_still_owned "$_cmd_pid" "$_cg" "$_cl" || return 0
-        kill -TERM "$_cmd_pid" 2>/dev/null || true
-        "$_slp" "$1" 2>/dev/null || true
-        if _rf_pid_still_owned "$_cmd_pid" "$_cg" "$_cl"; then kill -KILL "$_cmd_pid" 2>/dev/null || true; fi
+        local _n=0
+        _rf_bt_signal TERM || return 1
+        while [ "$_n" -lt "$1" ] && _rf_bt_running "$_cmd_pid"; do "$_slp" 0.1 || break; _n=$((_n + 1)); done
+        _rf_bt_signal KILL
     }
-    _rf_bt_abort() {
-        trap - TERM INT HUP
-        if [ -n "$_killer_pid" ]; then
-            kill -TERM "$_killer_pid" 2>/dev/null || true
-            wait "$_killer_pid" 2>/dev/null || true
-        fi
-        _rf_bt_stop_cmd 0.2
+    _rf_bt_end() {
+        trap - TERM INT HUP URG
+        if [ -n "$_killer_pid" ]; then kill -TERM "$_killer_pid" 2>/dev/null || true; wait "$_killer_pid" || true; fi
         [ -n "$_flag" ] && "$_rm" -f "$_flag" 2>/dev/null || true
-        exit 143
     }
+    _rf_bt_abort() { _rf_bt_end; _rf_bt_stop_cmd 2 || true; exit 143; }
     trap _rf_bt_abort TERM INT HUP
-    "$@" &
-    _cmd_pid=$!
+    trap '{ [ -z "$_flag" ] || [ -f "$_flag" ]; } && _due=1 || true' URG
+    "$@" & _cmd_pid=$!
     if _rf_pid_meta "$_cmd_pid" || _rf_pid_meta "$_cmd_pid"; then _cg="$_RF_META_PGID"; _cl="$_RF_META_LSTART"; fi
-    if [ -x "$_slp" ]; then
+    if [ -x "$_slp" ] && [ -n "$_self" ]; then
         (
-            _spid="" _sg="" _sl="" _timer_active=0 _tdone=0
+            _spid="" _timer_active=0 _tdone=0 _n=0
             _wd_stop() {
                 trap - TERM
-                # A reaped timer no longer matches its recorded identity, so a trap landing
-                # between the timer wait and the flag clear cannot signal a reused PID.
-                if [ "$_timer_active" -eq 1 ] && _rf_pid_still_owned "$_spid" "$_sg" "$_sl"; then
+                # Only our own still-running sleep: a reaped timer is gone from the job table.
+                if [ "$_timer_active" -eq 1 ] && _rf_bt_running "$_spid"; then
                     kill -KILL "$_spid" 2>/dev/null || true
                     wait "$_spid" 2>/dev/null || true
                 fi
                 exit 0
             }
             trap _wd_stop TERM
-            "$_slp" "$_secs" 2>/dev/null &
-            _spid=$!
-            if _rf_pid_meta "$_spid"; then _sg="$_RF_META_PGID"; _sl="$_RF_META_LSTART"; fi
-            _timer_active=1
+            "$_slp" "$_secs" 2>/dev/null & _spid=$!; _timer_active=1
             wait "$_spid" 2>/dev/null && _tdone=1; _timer_active=0
             [ "$_tdone" -eq 1 ] || exit 0
-            if _rf_pid_still_owned "$_cmd_pid" "$_cg" "$_cl"; then
-                [ -n "$_flag" ] && : > "$_flag" 2>/dev/null || true
-                _rf_bt_stop_cmd 1
-            fi
-        ) </dev/null >/dev/null 2>&1 &
-        _killer_pid=$!
+            [ -n "$_flag" ] && : > "$_flag" 2>/dev/null || true
+            # Re-poke until the launching shell stops us, in case a poke lands before its wait.
+            while [ "$_n" -lt 60 ] && kill -URG "$_self" 2>/dev/null; do
+                "$_slp" 0.5 & _spid=$!; _timer_active=1; wait "$_spid" || true; _timer_active=0; _n=$((_n + 1))
+            done
+        ) </dev/null >/dev/null 2>&1 & _killer_pid=$!
     fi
-    wait "$_cmd_pid" 2>/dev/null || _rc=$?
-    trap - TERM INT HUP
-    if [ -n "$_killer_pid" ]; then
-        kill -TERM "$_killer_pid" 2>/dev/null || true
-        wait "$_killer_pid" 2>/dev/null || true
-    fi
-    if [ -n "$_flag" ] && [ -f "$_flag" ]; then
-        _timed_out=1
-        "$_rm" -f "$_flag" 2>/dev/null || true
-    fi
-    if [ "$_timed_out" -eq 1 ] && { [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; }; then
-        return 124
-    fi
+    while :; do
+        if [ "$_due" -eq 1 ] && [ "$_stop" -eq 0 ]; then
+            _stop=1
+            _rf_bt_stop_cmd 10 || { echo "[repo-forensics] timeout: command $_cmd_pid changed identity;" \
+                "not signalled, cleanup incomplete" >&2; _rc=124; break; }
+        fi
+        _rc=0; wait "$_cmd_pid" 2>/dev/null || _rc=$?
+        { [ "$_due" -eq 1 ] && [ "$_stop" -eq 0 ]; } || _rf_bt_running "$_cmd_pid" || break
+    done
+    _rf_bt_end
+    if [ "$_stop" -eq 1 ] && { [ "$_rc" -eq 124 ] || [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; }; then return 124; fi
     return "$_rc"
 }
 _rf_bounded() {

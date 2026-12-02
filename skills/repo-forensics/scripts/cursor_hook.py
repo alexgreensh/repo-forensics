@@ -47,9 +47,39 @@ def _int_env(name, default):
         return default
 
 
+def _on_windows():
+    return os.name == "nt"
+
+
+def _windows_pid_alive(pid):
+    """True/False from OpenProcess + GetExitCodeProcess; None when unknown.
+
+    Read-only: os.kill(pid, 0) would terminate the process on Windows.
+    """
+    try:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = k32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            err = ctypes.get_last_error()
+            return False if err == 87 else (True if err == 5 else None)  # INVALID_PARAMETER / DENIED
+        try:
+            code = ctypes.c_ulong(0)
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(handle)
+    except (AttributeError, ImportError, OSError, ValueError):
+        return None
+
+
 def _holder_alive(pid):
-    if os.name == "nt" or pid <= 0:
-        return True  # os.kill(pid, 0) terminates on Windows; rely on age alone
+    if pid <= 0:
+        return True
+    if _on_windows():
+        alive = _windows_pid_alive(pid)
+        return True if alive is None else alive  # unknown keeps the age rule
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

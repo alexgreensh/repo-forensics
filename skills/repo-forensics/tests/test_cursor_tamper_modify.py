@@ -66,7 +66,10 @@ def _plugin_root(tmp_path):
 def _base_env(root):
     return {"PATH": os.environ.get("PATH", ""),
             "HOME": os.environ.get("HOME", "/tmp"),
-            "CLAUDE_PLUGIN_ROOT": str(root)}
+            "CLAUDE_PLUGIN_ROOT": str(root),
+            # The copied root has the real refresh controller; keep the gate's
+            # bootstrap from scheduling a real launchd/systemd job from a test.
+            "REPO_FORENSICS_DISABLE_REFRESH": "1"}
 
 
 def _run_wrapper(root, env, payload=BENIGN):
