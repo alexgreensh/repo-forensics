@@ -121,7 +121,8 @@ class TestMergeSafety:
         # rewritten as C:\\Users\\... inside the double-quoted command. The
         # invariant is "the absolute root is baked in", not "the string survives
         # byte-for-byte".
-        assert f'CLAUDE_PLUGIN_ROOT="{cursor_install._dq(plugin_root)}"' in command
+        assert (f'CLAUDE_PLUGIN_ROOT={plugin_root}' in command
+                or f'CLAUDE_PLUGIN_ROOT="{cursor_install._dq(plugin_root)}"' in command), command
         assert os.path.isabs(plugin_root)
 
     def test_blocking_gate_launches_via_baked_absolute_interpreter(
@@ -142,10 +143,13 @@ class TestMergeSafety:
         command = entry["command"]
         # Launches the shipped Python gate via the baked absolute interpreter.
         interp_q = cursor_install._dq(sys.executable)
-        script_q = (f'"{cursor_install._dq(plugin_root)}/'
-                    f'skills/repo-forensics/scripts/cursor_pre_scan.py"')
-        assert (f'{interp_q} -I {script_q}' in command
-                or f'"{interp_q}" -I {script_q}' in command), command
+        script_raw = f"{plugin_root}/skills/repo-forensics/scripts/cursor_pre_scan.py"
+        script_q = f'"{cursor_install._dq(script_raw)}"'
+        assert any(
+            f'{ip} -I {sp}' in command
+            for ip in (sys.executable, interp_q, f'"{interp_q}"')
+            for sp in (script_raw, script_q)
+        ), command
         assert os.path.isabs(sys.executable)
         # NOT the un-baked literal `python3` launcher, and NOT bash.
         assert 'python3 "${CLAUDE_PLUGIN_ROOT}' not in command
@@ -361,3 +365,59 @@ class TestShellEscaping:
         # And the command must still be one well-formed shell token per field:
         # an unbalanced quote is exactly how an injected root breaks out.
         assert command.count('"') % 2 == 0, f"unbalanced quoting: {command!r}"
+
+    def test_safe_and_unsafe_paths_valid_for_sh_and_pwsh(self, monkeypatch, tmp_path):
+        """Safe paths emit unquoted (valid in sh and pwsh); unsafe paths quote
+        (with '& ' on Windows)."""
+        import shlex
+
+        safe_root = Path("/opt/repo-forensics/v2.14+1")
+        monkeypatch.setattr(cursor_install, "_gate_interpreter", lambda: "/usr/bin/python3")
+        for is_win in (False, True):
+            monkeypatch.setattr(cursor_install, "_windows_target", lambda w=is_win: w)
+            cmd = cursor_install._managed_hooks(safe_root)["beforeShellExecution"][0]["command"]
+            tokens = shlex.split(cmd, posix=True)
+            assert tokens[0] == "/usr/bin/python3" and not cmd.startswith(('"', "'", "& "))
+            assert tokens[1] == "-I"
+            assert tokens[2] == f"{safe_root}/{cursor_install.CURSOR_GATE_REL}"
+            assert tokens[-1] == f"CLAUDE_PLUGIN_ROOT={safe_root}"
+
+        unsafe_root = tmp_path / "my plugin"
+        monkeypatch.setattr(cursor_install, "_gate_interpreter", lambda: "/opt/my py/python3")
+        monkeypatch.setattr(cursor_install, "_windows_target", lambda: False)
+        posix_cmd = cursor_install._managed_hooks(unsafe_root)["beforeShellExecution"][0]["command"]
+        assert posix_cmd.startswith('"/opt/my py/python3" -I "')
+        assert shlex.split(posix_cmd, posix=True)[0] == "/opt/my py/python3"
+
+        monkeypatch.setattr(cursor_install, "_gate_interpreter", lambda: r"C:\My Py\python.exe")
+        monkeypatch.setattr(cursor_install, "_windows_target", lambda: True)
+        win_cmd = cursor_install._managed_hooks(unsafe_root)["beforeShellExecution"][0]["command"]
+        assert win_cmd.startswith("& 'C:\\My Py\\python.exe' -I '")
+
+    def test_verify_migrate_uninstall_recognise_previous_quoted_form(self, monkeypatch, tmp_path):
+        """Existing installs with always-quoted commands still pass verify, migrate, and uninstall."""
+        home = tmp_path / "home"
+        cursor_home = home / ".cursor"
+        cursor_home.mkdir(parents=True)
+        root = tmp_path / "plugin"
+        for rel in cursor_install.MANIFEST_FILES:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("# stub\n", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("CURSOR_HOME", str(cursor_home))
+        monkeypatch.setattr(cursor_install, "_gate_interpreter", lambda: "/usr/bin/python3")
+
+        prev_hooks = cursor_install._managed_hooks(root, scope_id="user", always_quote=True)
+        cfg_path = cursor_home / "hooks.json"
+        cfg_path.write_text(json.dumps({"version": 1, "hooks": prev_hooks}), encoding="utf-8")
+        cursor_install.write_install_manifest(root, scope_id="user")
+
+        assert cursor_install.verify("user", root=root) == 0
+        assert cursor_install.install("user", root=root) == 0
+        migrated = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert migrated["hooks"]["beforeShellExecution"][0]["command"].startswith("/usr/bin/python3 -I ")
+        assert cursor_install.verify("user", root=root) == 0
+        assert cursor_install.uninstall("user", root=root) == 0
+        after = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert after["hooks"] == {}

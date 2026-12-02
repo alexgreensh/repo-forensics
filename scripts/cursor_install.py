@@ -32,6 +32,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -129,53 +130,77 @@ def _windows_target():
     return os.name == "nt"
 
 
-def _quote_arg(value):
-    """Quote one argument for the shell Cursor runs the command in, always.
+_SAFE_UNQUOTED = re.compile(r"\A[A-Za-z0-9_./:\\+-]+\Z")
 
+
+def _is_safe_unquoted(value):
+    """True when *value* needs no quoting in POSIX sh or PowerShell."""
+    return bool(_SAFE_UNQUOTED.match(str(value)))
+
+
+def _quote_arg(value, always_quote=False):
+    """Quote one argument for the shell Cursor runs the command in when needed.
+
+    Paths containing only [A-Za-z0-9_./:\\+-] are emitted unquoted so the same
+    command parses in both POSIX sh and PowerShell. Otherwise:
     POSIX sh: double quotes with \\ " $ ` escaped, so (, ), ;, &, | and spaces are
     inert. Windows PowerShell: a single-quoted literal, where only ' needs
     doubling and $ or ` are never expanded.
     """
+    text = str(value)
+    if not always_quote and _is_safe_unquoted(text):
+        return text
     if _windows_target():
-        return "'" + str(value).replace("'", "''") + "'"
-    return '"' + _dq(value) + '"'
+        return "'" + text.replace("'", "''") + "'"
+    return '"' + _dq(text) + '"'
 
 
-def _quote_interpreter(path):
-    """The interpreter, quoted; PowerShell needs the call operator to run a quoted path."""
-    return ("& " if _windows_target() else "") + _quote_arg(path)
+def _quote_interpreter(path, always_quote=False):
+    """The interpreter; unquoted when safe, else quoted (with '& ' on Windows)."""
+    text = str(path)
+    if not always_quote and _is_safe_unquoted(text):
+        return text
+    return ("& " if _windows_target() else "") + _quote_arg(text, always_quote=True)
 
 
-def _root_arg(root):
-    """The authoritative CLAUDE_PLUGIN_ROOT=<root> argument, quoted for the target shell.
+def _root_arg(root, always_quote=False):
+    """The authoritative CLAUDE_PLUGIN_ROOT=<root> argument, quoted when needed.
 
-    POSIX keeps the historical NAME="value" spelling (same argv after the shell
-    joins it), which the ownership fallback and older tests recognise.
+    POSIX keeps the historical NAME="value" spelling when quoting is required
+    (same argv after the shell joins it), which older installs and tests use.
     """
+    text = str(root)
+    if not always_quote and _is_safe_unquoted(text):
+        return f"CLAUDE_PLUGIN_ROOT={text}"
     if _windows_target():
-        return _quote_arg(f"CLAUDE_PLUGIN_ROOT={root}")
-    return f'CLAUDE_PLUGIN_ROOT={_quote_arg(root)}'
+        return _quote_arg(f"CLAUDE_PLUGIN_ROOT={text}", always_quote=True)
+    return f'CLAUDE_PLUGIN_ROOT={_quote_arg(text, always_quote=True)}'
 
 
-def _managed_hooks(root=None, scope_id=None):
+def _managed_hooks(root=None, scope_id=None, always_quote=False):
     """The hook entries this installer owns, with the plugin root baked in.
 
     Each entry carries the interpreter, isolated-mode flag, Python entrypoint,
     ownership marker, scope and plugin root. An absent scope selects the legacy format.
     """
     raw_root = _repo_root() if root is None else Path(root)
-    exe = _quote_interpreter(_gate_interpreter())
+    exe = _quote_interpreter(_gate_interpreter(), always_quote=always_quote)
     hooks = {}
     for event, script, timeout, blocking in HOOK_EVENTS:
         if blocking:
-            target = _quote_arg(f"{raw_root}/{CURSOR_GATE_REL}")
+            target = _quote_arg(f"{raw_root}/{CURSOR_GATE_REL}", always_quote=always_quote)
         else:
-            target = (_quote_arg(f"{raw_root}/{CURSOR_HOOK_REL}") + " "
+            target = (_quote_arg(f"{raw_root}/{CURSOR_HOOK_REL}", always_quote=always_quote) + " "
                       + CURSOR_HOOK_EVENTS[script])
         scope = f" {SCOPE_ARG}{scope_id}" if scope_id else ""
         if scope_id == "user":
-            scope += " " + _quote_arg(f"{HOME_ARG}{os.path.abspath(config_dir('user'))}")
-        command = f'{exe} -I {target} {OWNERSHIP_MARKER}{scope} {_root_arg(raw_root)}'
+            home_path = os.path.abspath(config_dir("user"))
+            if not always_quote and _is_safe_unquoted(home_path):
+                scope += f" {HOME_ARG}{home_path}"
+            else:
+                scope += " " + _quote_arg(f"{HOME_ARG}{home_path}", always_quote=True)
+        command = (f'{exe} -I {target} {OWNERSHIP_MARKER}{scope} '
+                   f'{_root_arg(raw_root, always_quote=always_quote)}')
         entry = {"command": command, "timeout": timeout}
         if blocking:
             entry["failClosed"] = True
@@ -461,14 +486,23 @@ def _verify_config(config, root=None, scope="user"):
         return errors
 
     selector = scope
-    for previous in tuple(_old_ids(hooks, scope)) + (old_scope_id(scope), None):
-        entry = _managed_hooks(root, previous)["beforeShellExecution"][0]
-        actual = hooks.get("beforeShellExecution")
-        if isinstance(actual, list) and any(isinstance(e, dict) and e.get("command") == entry["command"]
-                                            for e in actual):
-            selector = previous
-            break
-    managed = _managed_hooks(root, selector)
+    always_quote = False
+    actual_before = hooks.get("beforeShellExecution")
+    candidates = [scope] + list(_old_ids(hooks, scope)) + [old_scope_id(scope), None]
+    if isinstance(actual_before, list):
+        actual_cmds = {e.get("command") for e in actual_before if isinstance(e, dict)}
+        matched = False
+        for cand in candidates:
+            for prev_quote in (False, True):
+                entry = _managed_hooks(root, cand, always_quote=prev_quote)["beforeShellExecution"][0]
+                if entry["command"] in actual_cmds:
+                    selector = cand
+                    always_quote = prev_quote
+                    matched = True
+                    break
+            if matched:
+                break
+    managed = _managed_hooks(root, selector, always_quote=always_quote)
     for event, entries in managed.items():
         actual_entries = hooks.get(event)
         if not isinstance(actual_entries, list):
