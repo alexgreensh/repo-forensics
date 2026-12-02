@@ -89,23 +89,55 @@ _SHELL_BASES = {
     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash",
     "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
 }
-_INTERP_BASE_RE = re.compile(
-    r"^(?:sh|bash|zsh|dash|ksh|csh|tcsh|fish|ash|python[0-9.]*|node|deno|bun|"
-    r"perl|ruby|php|lua|osascript|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|\$\{?shell\}?)$",
-    re.I,
-)
-_INLINE_INTERP_RE = re.compile(r"^(?:python[0-9.]*|node|ruby|perl)$", re.I)
-_INLINE_LOADER_RE = re.compile(
-    r"(?:\b(?:exec|eval|compile|require|load)\s*\("
-    r"|\b(?:runpy|importlib)\b"
-    r"|(?:^|[;\s])(?:require|load|do)\s+[\"'])"
-)
-_INLINE_DYN_IMPORT_RE = re.compile(r"\b__import__\s*\(\s*([^)]*)\)")
-_INLINE_OPEN_READ_RE = re.compile(r"\bopen\s*\([^)]*\)\s*\.\s*read\s*\(")
-_INLINE_PRINT_ONLY_RE = re.compile(r"^\s*(?:print|console\.log|puts)\s*\([^;]*\)\s*$")
-_DANGEROUS_IMPORT_MODS = {
-    "os", "subprocess", "runpy", "importlib", "pty", "ctypes", "builtins", "shutil", "posix", "nt",
+# Per-interpreter inline flags and loader regex templates ({T} = path literal or var assigned it).
+_INTERP_LOADERS = {
+    "shell": (("-c", "/c", "-command"), ()),
+    "python": (
+        ("c",),
+        (
+            r"\bexec\s*\(\s*(?:compile\s*\(\s*)?(?:open\s*\(\s*{T}|Path\s*\(\s*{T}\s*\)\s*\.\s*read_text\s*\()",
+            r"\bcompile\s*\(\s*open\s*\(\s*{T}",
+            r"\brunpy\s*\.\s*run_path\s*\(\s*{T}",
+            r"\b(?:spec_from_file_location|SourceFileLoader)\s*\([^,)]*,\s*{T}",
+        ),
+    ),
+    "node": (
+        ("e", "--eval"),
+        (
+            r"(?<![.\w])require\s*\(\s*{T}\s*\)",
+            r"(?<![.\w])import\s*\(\s*{T}\s*\)",
+        ),
+    ),
+    "ruby": (
+        ("e",),
+        (
+            r"(?<![.\w])(?:load|require|require_relative)\s*(?:\(\s*{T}\s*[,)]|\s+{T})",
+            r"(?<![.\w])eval\s*\(\s*File\.read\s*\(\s*{T}",
+        ),
+    ),
+    "perl": (
+        ("e", "E"),
+        (
+            r"(?<![.\w])(?:do|require)\s*(?:\(\s*{T}\s*\)|\s+{T})",
+        ),
+    ),
+    "php": (
+        ("r",),
+        (
+            r"(?<![.\w])(?:include|include_once|require|require_once)\s*(?:\(\s*{T}\s*\)|\s+{T})",
+        ),
+    ),
+    "lua": (
+        ("e",),
+        (
+            r"(?<![.\w])(?:dofile|loadfile)\s*(?:\(\s*{T}\s*\)|\s+{T})",
+        ),
+    ),
+    "osascript": (("e",), ()),
 }
+_SHELL_PATH_ASSIGN_RE = re.compile(
+    r"(?:^|[\s;&|])(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=[\"']?([^\s\"'&;|<>]+)[\"']?"
+)
 _DECODE_RUN_RE = re.compile(
     r"(?i)(?:\b(?:base64\s+(?:-d|--decode)|openssl\s+enc\s+-d)\b[^;\n]*\|&?\s*" + _WRAPPER_S + _INTERP_S + r"\b"
     r"|\b(?:eval|exec)\s*\([^)]*\b(?:base64|atob|fromCharCode)\b|\bpowershell(?:\.exe)?\b[^\n]*-(?:enc|encodedcommand)\b)"
@@ -121,8 +153,9 @@ _OUTBOUND_TOOL_RE = re.compile(r"(?i)(?:\b(?:curl|wget|nc|ncat|socat|scp|rsync)\
 _LOOPBACK_TOK_RE = re.compile(r"(?i)(?:^|\s)(?:localhost|127\.0\.0\.1|::1)(?::\d+)?(?:/|\s|$)")
 _REPO_PATH_RE = re.compile(r"(?:^|[\s'\"=:;(])(?:\./|\.\./|\$\{?PWD\b|\$\(pwd\))")
 _INTERP_EXEC_RE = re.compile(
-    r"(?i)(?:^|[\s;&|])" + _WRAPPER_S + r"(?:/[^\s]+/)?(sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|deno|bun|perl|ruby|php|pwsh|powershell|cmd)\s+"
-    r"(?:-[a-z]*[cem]\b|[^\s-][^\s]*\.(?:sh|py|js|mjs|cjs|pl|rb|ps1)\b|\./|\.\./|/tmp/)"
+    r"(?i)(?:^|[\s;&|])" + _WRAPPER_S + r"(?:/[^\s]+/)?"
+    r"(sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|deno|bun|perl|ruby|php|lua|pwsh|powershell|cmd)\s+"
+    r"(?:-[a-z]*[cemr]\b|[^\s-][^\s]*\.(?:sh|py|js|mjs|cjs|pl|rb|php|lua|ps1)\b|\./|\.\./|/tmp/)"
 )
 _NPM_NODE_OPT_RE = re.compile(r"(?:^|\s)(--require|-r|--import|--experimental-loader|--loader|--inspect(?:-brk|-port|-wait)?)(?:=|\s|$)")
 _URL_DEP_RE = re.compile(r"(?i)(?:https?://|git\+)")
@@ -251,29 +284,67 @@ def _split_cmd_segs(s):
     return segs
 
 
-def _inline_code_execs_path(base, arg, code, path):
-    """Amended Rule C: inline interpreter program mentions path and loads/executes code."""
-    if not _INLINE_INTERP_RE.match(base) or path not in code:
-        return False
-    if base.startswith("python") and not arg.endswith("c"):
-        return False
-    if not base.startswith("python") and not arg.endswith("e"):
-        return False
-    if _INLINE_LOADER_RE.search(code):
+def _interp_family(base):
+    """Map an interpreter basename to its canonical family in _INTERP_LOADERS."""
+    b = base.lower()
+    if b in _SHELL_BASES or b in ("$shell", "${shell}"):
+        return "shell"
+    if re.match(r"^python[0-9.]*$", b):
+        return "python"
+    if b in ("node", "deno", "bun"):
+        return "node"
+    if b in _INTERP_LOADERS:
+        return b
+    return None
+
+
+def _is_inline_flag(arg, inline_flags):
+    if arg in inline_flags:
         return True
-    if re.search(r"(?:^|[;&|(\s'\"])(?:source|\.)\s+[\"']?" + re.escape(path), code):
-        return True
-    stem = os.path.splitext(os.path.basename(path))[0]
-    for m in _INLINE_DYN_IMPORT_RE.finditer(code):
-        inner = m.group(1).strip()
-        if not (len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"')):
-            return True
-        mod = inner[1:-1].split(".", 1)[0]
-        if mod in _DANGEROUS_IMPORT_MODS or (stem and mod == stem):
-            return True
-    if _INLINE_OPEN_READ_RE.search(code) and not _INLINE_PRINT_ONLY_RE.match(code):
-        return True
+    if arg.startswith("-") and not arg.startswith("--") and len(arg) >= 2:
+        return arg[-1] in inline_flags
     return False
+
+
+def _inline_code_execs_path(family, code, path):
+    """Rule C: inline code is critical only when path (or a var assigned it) is the operand of a loader."""
+    _, templates = _INTERP_LOADERS.get(family, ((), ()))
+    if not templates or path not in code:
+        return False
+    esc = re.escape(path)
+    pfx = "" if path.startswith(("/", "./", "../", "$")) else r"(?:\./)?"
+    lit_re = r"(?:['\"]" + pfx + esc + r"['\"])"
+    assign_re = re.compile(
+        r"(?:^|[;\n\s])(?:(?:const|let|var|my|our|local)\s+)?(\$?[A-Za-z_][A-Za-z0-9_]*)\s*=\s*" + lit_re
+    )
+    pats = [lit_re]
+    for m in assign_re.finditer(code):
+        var = m.group(1)
+        pats.append((re.escape(var) + r"\b") if var.startswith("$") else (r"\b" + re.escape(var) + r"\b"))
+    target_re = "(?:" + "|".join(pats) + ")"
+    for tmpl in templates:
+        if re.search(tmpl.replace("{T}", target_re), code):
+            return True
+    if family == "python":
+        buf_re = re.compile(
+            r"(?:^|[;\n\s])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+            r"(?:open\s*\(\s*" + target_re + r"[^)]*\)\s*\.\s*read\s*\("
+            r"|Path\s*\(\s*" + target_re + r"\s*\)\s*\.\s*read_text\s*\()"
+        )
+        for m in buf_re.finditer(code):
+            bvar = r"\b" + re.escape(m.group(1)) + r"\b"
+            if re.search(r"\b(?:exec|compile)\s*\(\s*" + bvar + r"\s*[,)]", code):
+                return True
+    return False
+
+
+def _record_dl_var_aliases(seg, dl_paths):
+    """Track shell variables assigned a previously downloaded path."""
+    for m in _SHELL_PATH_ASSIGN_RE.finditer(seg):
+        var, val = m.group(1), m.group(2)
+        if any(_matches_dl_path(val, p) for p in dl_paths):
+            dl_paths.add("$" + var)
+            dl_paths.add("${" + var + "}")
 
 
 def _tokens_exec_dl_path(toks, path, depth=0):
@@ -301,20 +372,22 @@ def _tokens_exec_dl_path(toks, path, depth=0):
         return True
     if base in ("source", ".", "exec"):
         return any(_matches_dl_path(a, path) for a in rest if not a.startswith("-"))
-    if _INTERP_BASE_RE.match(base):
+    fam = _interp_family(base)
+    if fam is not None:
+        inline_flags, _ = _INTERP_LOADERS[fam]
         j = 0
         while j < len(rest):
             arg = rest[j]
             if arg == "--":
                 j += 1
                 break
-            if arg == "-m" or (arg.startswith("-m") and len(arg) > 2):
+            if fam == "python" and (arg == "-m" or (arg.startswith("-m") and len(arg) > 2)):
                 mod = rest[j + 1] if arg == "-m" and j + 1 < len(rest) else arg[2:]
                 return bool(mod) and _matches_dl_path(mod, path)
-            if re.match(r"^-[a-zA-Z]*[ce]$", arg):
+            if _is_inline_flag(arg, inline_flags):
                 if j + 1 >= len(rest) or path not in rest[j + 1]:
                     return False
-                if base in _SHELL_BASES or base.startswith("$"):
+                if fam == "shell":
                     for sub in re.split(r"(?:&&|\|\||[;|\n])", rest[j + 1]):
                         sub_s = sub.strip()
                         if not sub_s:
@@ -325,8 +398,12 @@ def _tokens_exec_dl_path(toks, path, depth=0):
                             sub_toks = sub_s.split()
                         if _tokens_exec_dl_path(sub_toks, path, depth + 1):
                             return True
-                return _inline_code_execs_path(base, arg, rest[j + 1], path)
-            if arg in ("-W", "-X", "-Q") and j + 1 < len(rest):
+                    return False
+                return _inline_code_execs_path(fam, rest[j + 1], path)
+            if base in ("deno", "bun") and arg == "run" and j + 1 < len(rest):
+                j += 1
+                continue
+            if fam == "python" and arg in ("-W", "-X", "-Q") and j + 1 < len(rest):
                 j += 2
                 continue
             if arg.startswith("-"):
@@ -372,8 +449,11 @@ def _is_critical_cmd(cmd):
             if _PIPE_SHELL_RE.search(seg) or _SAME_SEG_DL_EXEC_RE.search(seg):
                 return True
             _record_dl_targets(seg, dl_paths, dl_vars)
-        elif (dl_paths or dl_vars) and _seg_execs_dl(seg, dl_paths, dl_vars):
-            return True
+        elif dl_paths or dl_vars:
+            if _seg_execs_dl(seg, dl_paths, dl_vars):
+                return True
+            if dl_paths:
+                _record_dl_var_aliases(seg, dl_paths)
     return False
 def _is_repo_exec_cmd(cmd):
     s = (cmd or "")[:parsers.MAX_LINE_LEN]
@@ -696,8 +776,11 @@ def scan_envrc(text, rel):
         for seg in _split_cmd_segs(s):
             if _DL_TOK_RE.search(seg) and _seg_has_non_loopback(seg):
                 _record_dl_targets(seg, dl_paths, dl_vars)
-            elif (dl_paths or dl_vars) and _seg_execs_dl(seg, dl_paths, dl_vars):
-                hit_dl_exec = True
+            elif dl_paths or dl_vars:
+                if _seg_execs_dl(seg, dl_paths, dl_vars):
+                    hit_dl_exec = True
+                elif dl_paths:
+                    _record_dl_var_aliases(seg, dl_paths)
         if hit_dl_exec:
             add("critical", "direnv (.envrc): Download-and-Execute Across Lines", ln, s, "envrc-critical"); continue
         if _ENVRC_SAFE_PYPATH_RE.match(s): add("low", "direnv (.envrc): Local PYTHONPATH", ln, s, "envrc-env"); continue

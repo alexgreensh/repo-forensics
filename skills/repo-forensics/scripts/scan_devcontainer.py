@@ -29,15 +29,16 @@ SECRET_ENV_KEYWORDS = re.compile(
     r'(?i)(API_KEY|TOKEN|SECRET|PASSWORD|PRIVATE_KEY|AUTH|CREDENTIAL|ACCESS_KEY)', re.IGNORECASE
 )
 
-LIFECYCLE_COMMANDS = [
-    "initializeCommand", "onCreateCommand", "updateContentCommand",
-    "postCreateCommand", "postStartCommand", "postAttachCommand",
-]
-
-CONTAINER_REPO_EXEC_COMMANDS = {
-    "onCreateCommand", "updateContentCommand",
-    "postCreateCommand", "postStartCommand",
+# Single stage-to-location mapping drives both iteration and severity.
+LIFECYCLE_STAGE_LOCATIONS = {
+    "initializeCommand": "host",
+    "onCreateCommand": "container",
+    "updateContentCommand": "container",
+    "postCreateCommand": "container",
+    "postStartCommand": "container",
+    "postAttachCommand": "container",
 }
+LIFECYCLE_COMMANDS = list(LIFECYCLE_STAGE_LOCATIONS)
 
 _WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs"}
 _SHELLS = {
@@ -45,9 +46,18 @@ _SHELLS = {
     "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
 }
 _INTERP_RE = re.compile(r"^(?:python[0-9.]*|node|deno|bun|perl|ruby|php)$", re.I)
-_READONLY_VERSION_TOOLS = {"npm", "yarn", "pnpm", "node", "python", "python3", "make", "rake"}
-_READONLY_QUERY_FLAGS = {"--version", "-v", "-V", "--help"}
-_MAKE_DRYRUN_FLAGS = {"-n", "--dry-run"}
+# Per-tool exact single-flag read-only queries (only for installed tools by bare name).
+_TOOL_READONLY_FLAGS = {
+    "rake": {"-V", "--version"},
+    "make": {"--version", "-v", "--help", "-n", "--dry-run"},
+    "gmake": {"--version", "-v", "--help", "-n", "--dry-run"},
+    "npm": {"--version", "-v", "help", "--help"},
+    "yarn": {"--version", "-v", "--help"},
+    "pnpm": {"--version", "-v", "--help"},
+    "node": {"--version", "-v", "--help"},
+    "python": {"--version", "-V", "--help"},
+    "python3": {"--version", "-V", "--help"},
+}
 _WRAPPER_VALUE_OPTS = {"-C", "--chdir", "-u", "--unset", "--cwd", "--dir"}
 _PKG_RUN_SUBCMDS = {
     "npm": {"run", "run-script", "start", "test", "exec"},
@@ -141,17 +151,37 @@ def _strip_wrappers(toks):
     return toks[i:]
 
 
-def _is_readonly_query(base, rest):
-    """Rule B: quiet only exact single-flag read-only queries with no other operands."""
-    if len(rest) != 1:
+def _infer_repo_root(file_path, rel_path, repo_root):
+    """Resolve repo root from explicit argument or by stripping rel_path dirs from file_path."""
+    if repo_root:
+        return os.path.realpath(repo_root)
+    fp = os.path.realpath(file_path)
+    rel_norm = (rel_path or "").replace("\\", "/").lstrip("./")
+    root = os.path.dirname(fp)
+    for _ in range(rel_norm.count("/")):
+        root = os.path.dirname(root)
+    return root
+
+
+def _resolves_in_repo(exe_norm, repo_root):
+    """Return True if a bare executable name resolves to a file inside repo_root."""
+    if not repo_root or not exe_norm or "/" in exe_norm or "\\" in exe_norm:
         return False
-    flag = rest[0]
-    if base in _READONLY_VERSION_TOOLS and flag in _READONLY_QUERY_FLAGS:
-        return True
-    return base == "make" and flag in _MAKE_DRYRUN_FLAGS
+    cand = os.path.realpath(os.path.join(repo_root, exe_norm))
+    root = os.path.realpath(repo_root)
+    if cand != root and not cand.startswith(root + os.sep):
+        return False
+    return os.path.isfile(cand)
 
 
-def _argv_runs_repo_code(toks, depth=0):
+def _is_readonly_query(exe_norm, base, rest):
+    """Rule B: quiet only installed tools by bare name with an exact per-tool query flag."""
+    if "/" in exe_norm or "\\" in exe_norm or len(rest) != 1:
+        return False
+    return rest[0] in _TOOL_READONLY_FLAGS.get(base, ())
+
+
+def _argv_runs_repo_code(toks, depth=0, repo_root=None):
     """Return True if a parsed argv can run checked-in code under conservative rules A/B."""
     if depth > 3:
         return False
@@ -162,28 +192,37 @@ def _argv_runs_repo_code(toks, depth=0):
     base = os.path.basename(exe_norm).lower()
     rest = toks[1:]
 
-    if _is_readonly_query(base, rest):
-        return False
+    # Classify repository-owned executables before any installed-tool query exception.
     if exe_norm.startswith(_REPO_PREFIXES):
         return True
     if "/" in exe_norm and not exe_norm.startswith(("/", "~")):
         return True
+    if _resolves_in_repo(exe_norm, repo_root):
+        return True
+    if _is_readonly_query(exe_norm, base, rest):
+        return False
     if base in ("eval", "source", "."):
         return True
     if base in _BUILD_RUNNERS:
         return True
     if base in _PKG_RUN_SUBCMDS:
         subcmds = _PKG_RUN_SUBCMDS[base]
-        for arg in rest:
+        for idx, arg in enumerate(rest):
             if arg == "--":
                 break
-            if arg.lower() in subcmds:
+            low = arg.lower()
+            if low in subcmds:
+                # Documented npm run / npm run-script with no script name only lists scripts.
+                if base == "npm" and low in ("run", "run-script"):
+                    after = rest[idx + 1:]
+                    if not any(a and not a.startswith("-") for a in after):
+                        return False
                 return True
         return False
     if base in _SHELLS:
         for j, arg in enumerate(rest):
             if arg.lower() in ("-c", "/c", "-command") and j + 1 < len(rest):
-                return _shell_str_runs_repo_code(rest[j + 1], depth + 1)
+                return _shell_str_runs_repo_code(rest[j + 1], depth + 1, repo_root=repo_root)
             if arg.startswith("-"):
                 continue
             return True
@@ -193,7 +232,7 @@ def _argv_runs_repo_code(toks, depth=0):
     return False
 
 
-def _shell_str_runs_repo_code(cmd_str, depth=0):
+def _shell_str_runs_repo_code(cmd_str, depth=0, repo_root=None):
     if not cmd_str or depth > 3:
         return False
     for seg in _split_shell_segments(cmd_str):
@@ -204,16 +243,16 @@ def _shell_str_runs_repo_code(cmd_str, depth=0):
             toks = shlex.split(s)
         except ValueError:
             toks = s.split()
-        if _argv_runs_repo_code(toks, depth):
+        if _argv_runs_repo_code(toks, depth, repo_root=repo_root):
             return True
     return False
 
 
-def _runs_repo_code(cmd_str, argv=None):
+def _runs_repo_code(cmd_str, argv=None, repo_root=None):
     """Return True if a lifecycle command can run checked-in code under rules A/B."""
     if argv is not None:
-        return _argv_runs_repo_code(argv, 0)
-    return _shell_str_runs_repo_code(cmd_str, 0)
+        return _argv_runs_repo_code(argv, 0, repo_root=repo_root)
+    return _shell_str_runs_repo_code(cmd_str, 0, repo_root=repo_root)
 
 
 def _commands_to_entries(value):
@@ -339,7 +378,8 @@ def scan_devcontainer(file_path, rel_path, repo_root=None):
                 ))
 
     # --- Lifecycle commands ---
-    for cmd_name in LIFECYCLE_COMMANDS:
+    resolved_root = _infer_repo_root(file_path, rel_path, repo_root)
+    for cmd_name, location in LIFECYCLE_STAGE_LOCATIONS.items():
         raw = data.get(cmd_name)
         if raw is None:
             continue
@@ -363,20 +403,20 @@ def scan_devcontainer(file_path, rel_path, repo_root=None):
                     category="remote-code-execution"
                 ))
 
-            if _runs_repo_code(cmd, argv):
-                if cmd_name == "initializeCommand":
+            if _runs_repo_code(cmd, argv, repo_root=resolved_root):
+                if location == "host":
                     findings.append(core.Finding(
                         scanner=SCANNER_NAME, severity="high",
-                        title="Devcontainer: Host-Side Repo Code Execution in initializeCommand",
-                        description="initializeCommand runs repository code on the host before container creation",
+                        title=f"Devcontainer: Host-Side Repo Code Execution in {cmd_name}",
+                        description=f"{cmd_name} can run repository code on the host before container creation",
                         file=rel_path, line=0, snippet=cmd[:120],
                         category="host-code-execution"
                     ))
-                elif cmd_name in CONTAINER_REPO_EXEC_COMMANDS:
+                else:
                     findings.append(core.Finding(
                         scanner=SCANNER_NAME, severity="medium",
                         title=f"Devcontainer: Container-Side Repo Code Execution in {cmd_name}",
-                        description=f"{cmd_name} runs repository code inside the container during lifecycle setup",
+                        description=f"{cmd_name} can run repository code inside the container during setup",
                         file=rel_path, line=0, snippet=cmd[:120],
                         category="container-code-execution"
                     ))
