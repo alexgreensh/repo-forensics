@@ -74,9 +74,9 @@ export PYTHONNOUSERSITE=1
 
 _RF_TMP_HOME=""
 if [ "$_RF_RELATIVE_HOME" = "1" ]; then
-    printf '%s\n' "[repo-forensics] Relative HOME ignored; using private temp folder for pre-scan." >&2
     _RF_TMP_HOME="$(mktemp -d 2>/dev/null || true)"
     if [ -n "$_RF_TMP_HOME" ]; then
+        printf '%s\n' "[repo-forensics] Relative HOME ignored; using private temp folder for pre-scan." >&2
         trap 'rm -rf "$_RF_TMP_HOME"' EXIT
         export HOME="$_RF_TMP_HOME"
         case "${XDG_CACHE_HOME:-}" in
@@ -85,6 +85,7 @@ if [ "$_RF_RELATIVE_HOME" = "1" ]; then
         esac
     else
         # Fallback to an empty absolute folder so Python never resolves the real account home.
+        printf '%s\n' "[repo-forensics] Relative HOME ignored; mktemp failed, using /var/empty for pre-scan." >&2
         export HOME="/var/empty"
         case "${XDG_CACHE_HOME:-}" in
             /*|[A-Za-z]:[\\/]*) ;;

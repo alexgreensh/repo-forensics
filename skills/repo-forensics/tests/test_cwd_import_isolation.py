@@ -589,3 +589,82 @@ def test_python_child_paths_never_empty_or_relative(monkeypatch):
 
         dast_env = scan_dast.build_safe_env()
         assert dast_env["PATH"] and all(os.path.isabs(e) for e in dast_env["PATH"].split(os.pathsep))
+
+
+def test_resolve_tool_routing_and_scanned_root_child_paths(tmp_path, monkeypatch):
+    """Finding 2 & 3 regressions: lookups go through resolve_tool and child
+    PATH builders strip scanned_root when it is known."""
+    import adjudication_bridge
+    import aggregate_json
+    import cursor_pre_scan
+    import refresh_controller
+    import scan_dast
+
+    scanned = tmp_path / "scanned_repo"
+    venv_bin = scanned / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    scanned_str = str(scanned)
+    venv_str = str(venv_bin)
+
+    # Finding 2: cursor_pre_scan._resolve_python routes through _safe_exec.resolve_tool
+    monkeypatch.setattr(sys, "executable", "")
+    monkeypatch.setenv("PATH", ".")
+    assert cursor_pre_scan._resolve_python() is None
+
+    # Finding 2: refresh_controller._terminate_worker_tree resolves taskkill via resolve_tool
+    fake_proc = mock.MagicMock()
+    fake_proc.pid = 99999
+    fake_proc.poll.return_value = None
+    with mock.patch.object(refresh_controller.os, "name", "nt"):
+        with mock.patch("_safe_exec.resolve_tool", return_value=None) as mock_rt:
+            refresh_controller._terminate_worker_tree(fake_proc)
+            mock_rt.assert_called_once_with("taskkill")
+            fake_proc.kill.assert_called_once()
+
+    # Finding 3: scan_dast.build_safe_env drops scanned_root from PATH
+    dast_env = scan_dast.build_safe_env(
+        extra_vars={"PATH": venv_str + os.pathsep + "/usr/bin"},
+        scanned_root=scanned_str,
+    )
+    assert venv_str not in dast_env["PATH"].split(os.pathsep)
+
+    # Finding 3: scan_provenance._run drops scanned_root from child PATH
+    captured = {}
+
+    def _fake_subproc_run(cmd, **kwargs):
+        captured["env"] = kwargs.get("env", {})
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with mock.patch.object(scan_provenance.subprocess, "run", side_effect=_fake_subproc_run):
+        scan_provenance._run(
+            ["true"],
+            env={"PATH": venv_str + os.pathsep + "/usr/bin"},
+            scanned_root=scanned_str,
+        )
+    assert venv_str not in captured["env"]["PATH"].split(os.pathsep)
+
+    # Finding 3: adjudication_bridge.command_runner drops scanned_root from child PATH
+    captured.clear()
+    monkeypatch.setenv("PATH", venv_str + os.pathsep + "/usr/bin")
+    monkeypatch.setenv("REPO_FORENSICS_CONFIRM_COMMAND", "echo ok")
+
+    def _fake_bridge_run(cmd, **kwargs):
+        captured["env"] = kwargs.get("env", {})
+        return subprocess.CompletedProcess(cmd, 0, '{"ok": true}', "")
+
+    with mock.patch.object(adjudication_bridge.subprocess, "run", side_effect=_fake_bridge_run):
+        adjudication_bridge.command_runner("confirm", "prompt", scanned_root=scanned_str)
+    assert venv_str not in captured["env"]["PATH"].split(os.pathsep)
+
+    # Finding 3: aggregate_json._invoke_adjudication_bridge drops scanned_root and forwards target
+    captured.clear()
+
+    def _fake_agg_run(cmd, **kwargs):
+        captured["env"] = kwargs.get("env", {})
+        captured["input"] = kwargs.get("input", "")
+        return subprocess.CompletedProcess(cmd, 0, '{"status":"available","annotations":[]}', "")
+
+    with mock.patch.object(aggregate_json.subprocess, "run", side_effect=_fake_agg_run):
+        aggregate_json._invoke_adjudication_bridge([], scanned_root=scanned_str)
+    assert venv_str not in captured["env"]["PATH"].split(os.pathsep)
+    assert json.loads(captured["input"]).get("target") == scanned_str

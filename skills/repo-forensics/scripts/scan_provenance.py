@@ -96,7 +96,7 @@ _SAFE_ENV = {
 }
 
 
-def _run(cmd, cwd=None, deadline=None, env=None):
+def _run(cmd, cwd=None, deadline=None, env=None, scanned_root=None):
     """Run an external CLI with a timeout and a hardened env. Returns a dict:
         {"ran": bool, "code": int|None, "out": str, "err": str}
     `ran` is False (and code None) when the tool is missing / timed out / OSError
@@ -115,7 +115,7 @@ def _run(cmd, cwd=None, deadline=None, env=None):
             # Budget already exhausted; do not even start the process.
             return {"ran": False, "code": None, "out": "", "err": ""}
     run_env = dict(_SAFE_ENV if env is None else env)
-    run_env["PATH"] = _safe_child_path(run_env.get("PATH"))
+    run_env["PATH"] = _safe_child_path(run_env.get("PATH"), scanned_root=scanned_root)
     try:
         result = subprocess.run(
             cmd,
@@ -287,6 +287,7 @@ def probe_npm(repo_path, deadline=None):
          "--registry=https://registry.npmjs.org/", "--ignore-scripts"],
         cwd=repo_path,
         deadline=deadline,
+        scanned_root=repo_path,
     )
     if not res["ran"]:
         return "unchecked"
@@ -329,7 +330,7 @@ def probe_cosign(repo_path, deadline=None):
     if not cosign_bin:
         return "unchecked"
     res = _run([cosign_bin, "verify", "--offline", repo_path], cwd=repo_path,
-               deadline=deadline)
+               deadline=deadline, scanned_root=repo_path)
     return _classify_output(res)
 
 
@@ -365,7 +366,7 @@ def probe_gh(repo_path, deadline=None):
                    "XDG_CACHE_HOME": state_dir, "GH_CONFIG_DIR": state_dir,
                    "TEMP": state_dir, "TMP": state_dir}
             res = _run([gh_bin, "attestation", "verify", target], cwd=state_dir,
-                       deadline=deadline, env=env)
+                       deadline=deadline, env=env, scanned_root=repo_path)
             verdict = _classify_output(res)
     except OSError:
         # No writable isolation directory means no safe gh invocation.

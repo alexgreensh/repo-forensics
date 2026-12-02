@@ -359,12 +359,15 @@ def _resolve_python():
     PATH probe only if sys.executable is somehow unavailable."""
     if sys.executable and os.path.isfile(sys.executable):
         return [sys.executable]
-    import shutil
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+    from _safe_exec import resolve_tool
     for name in ("python3", "python"):
-        found = shutil.which(name)
+        found = resolve_tool(name)
         if found:
             return [found]
-    py = shutil.which("py")
+    py = resolve_tool("py")
     if py:
         return [py, "-3"]
     return None

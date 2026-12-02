@@ -957,15 +957,23 @@ def _terminate_worker_tree(proc: subprocess.Popen) -> None:
         return
 
     if os.name == "nt":
-        try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                           stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=15, check=False)
-        except (OSError, subprocess.SubprocessError):
+        _script_dir = os.path.dirname(os.path.abspath(__file__))
+        if _script_dir not in sys.path:
+            sys.path.insert(0, _script_dir)
+        from _safe_exec import resolve_tool
+        taskkill_bin = resolve_tool("taskkill")
+        if taskkill_bin:
             try:
-                proc.kill()
-            except OSError:
+                subprocess.run([taskkill_bin, "/F", "/T", "/PID", str(proc.pid)],
+                               stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=15, check=False)
+                return
+            except (OSError, subprocess.SubprocessError):
                 pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
         return
 
     try:

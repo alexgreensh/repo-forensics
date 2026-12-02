@@ -121,9 +121,10 @@ def _alt_interpreters():
     """Installed interpreters other than the host, discovered once, used only for
     best-effort cross-version DECODE enrichment (never load-bearing for the
     verdict). Reuses the existing isolated _pyc_unmarshal.py subprocess."""
+    from _safe_exec import resolve_tool
     found = []
     for ver in ("3.14", "3.13", "3.12", "3.11", "3.10", "3.9", "3.8"):
-        path = shutil.which(f"python{ver}")
+        path = resolve_tool(f"python{ver}")
         if path and os.path.realpath(path) != os.path.realpath(sys.executable):
             found.append(path)
     return tuple(found)

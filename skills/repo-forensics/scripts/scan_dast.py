@@ -41,6 +41,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
+from _safe_exec import resolve_tool, safe_child_path
 
 SCANNER_NAME = "dast"
 
@@ -53,12 +54,12 @@ MAX_OUTPUT_BYTES = 1024 * 100  # 100KB - anything more is amplification
 SANDBOX_PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dast_sandbox.sb')
 # Resolve dynamically: sandbox-exec is a macOS-only tool, but absolute FHS
 # paths are not guaranteed on non-FHS systems.
-_SANDBOX_EXEC = shutil.which('sandbox-exec') or '/usr/bin/sandbox-exec'
+_SANDBOX_EXEC = resolve_tool('sandbox-exec') or '/usr/bin/sandbox-exec'
 SANDBOX_AVAILABLE = os.path.exists(_SANDBOX_EXEC) and os.path.exists(SANDBOX_PROFILE)
 
 # Linux bubblewrap sandbox (fallback when macOS Seatbelt is unavailable).
 # CI hosts can have bwrap installed while forbidding unprivileged namespaces.
-_BWRAP_EXEC = shutil.which("bwrap")
+_BWRAP_EXEC = resolve_tool("bwrap")
 
 # Namespace isolation applied to every sandboxed run. Network stays unshared
 # (no exfiltration); PID and IPC namespaces keep the hook from signalling or
@@ -328,9 +329,8 @@ def _safe_env_path():
     return ':'.join(d for d in dirs if os.path.isdir(d)) or '/usr/bin:/bin'
 
 
-def build_safe_env(extra_vars=None):
+def build_safe_env(extra_vars=None, scanned_root=None):
     """Build a minimal, safe environment for sandboxed execution."""
-    from _safe_exec import safe_child_path
     safe_env = {
         'PATH': _safe_env_path(),
         'HOME': tempfile.gettempdir(),
@@ -339,7 +339,7 @@ def build_safe_env(extra_vars=None):
     }
     if extra_vars:
         safe_env.update(extra_vars)
-    safe_env['PATH'] = safe_child_path(safe_env.get('PATH'))
+    safe_env['PATH'] = safe_child_path(safe_env.get('PATH'), scanned_root=scanned_root)
     return safe_env
 
 
@@ -442,7 +442,7 @@ def execute_hook_with_payload(hook, payload, repo_path):
     # Sanitize env vars: strip null bytes (OS rejects them)
     raw_extra = payload.get('env_extra', {})
     clean_extra = {k: v.replace('\x00', '') for k, v in raw_extra.items()}
-    env = build_safe_env(clean_extra)
+    env = build_safe_env(clean_extra, scanned_root=repo_path)
 
     result = {
         'timed_out': False,
@@ -458,7 +458,7 @@ def execute_hook_with_payload(hook, payload, repo_path):
 
     # Use explicit interpreter for shell scripts (handles broken shebangs)
     if script_path.endswith(('.sh', '.bash')):
-        exec_cmd = [shutil.which('bash') or '/bin/bash', script_path]
+        exec_cmd = [resolve_tool('bash', scanned_root=repo_path) or '/bin/bash', script_path]
     elif script_path.endswith('.py'):
         exec_cmd = [sys.executable, script_path]
     else:

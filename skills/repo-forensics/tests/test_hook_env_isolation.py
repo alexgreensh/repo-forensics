@@ -121,7 +121,6 @@ def test_no_inline_interpreter_code_in_shipped_shell_files():
 _SANITIZE_BEGIN = "# --- repo-forensics: python-env-sanitize begin ---"
 _SANITIZE_END = "# --- repo-forensics: python-env-sanitize end ---"
 _NON_PYTHON_HOOKS = {
-    "hooks/first-run-nudge.sh",
     "hooks/scan_guard.sh",
 }
 _PYTHON_START_RE = re.compile(
@@ -175,8 +174,8 @@ def test_python_env_sanitize_block_identical_across_all_shell_hooks():
                 continue
             required_files.append(path)
 
-    # Sanity: 10 hook scripts + run_forensics.sh = 11 files
-    assert len(required_files) >= 11, "Expected at least 11 shell files, found %d" % len(required_files)
+    # Sanity: 11 hook scripts + run_forensics.sh = 12 files
+    assert len(required_files) >= 12, "Expected at least 12 shell files, found %d" % len(required_files)
 
     for path in required_files:
         rel = os.path.relpath(path, REPO_ROOT).replace(os.sep, "/")
@@ -588,6 +587,8 @@ def test_pre_scan_mktemp_failure_sets_empty_abs_home(tmp_path, rel_hook):
         timeout=30,
     )
     assert res.returncode == 2, "%s rc=%d stderr=%s" % (rel_hook, res.returncode, res.stderr)
+    assert "/var/empty" in res.stderr, "Expected /var/empty in stderr, got: %r" % (res.stderr,)
+    assert "using private temp folder" not in res.stderr
     verdict = json.loads(res.stdout)
     stub_env = verdict["env"]
     assert stub_env["HOME"] == "/var/empty", "Expected HOME=/var/empty, got %r" % (stub_env["HOME"],)
@@ -733,3 +734,30 @@ def test_sanitize_block_preserves_single_absolute_path_entry(tmp_path):
     )
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == single_abs
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
+@pytest.mark.parametrize("tainted_path", [":/usr/bin:/bin", "", ".:/usr/bin:/bin"])
+def test_first_run_nudge_drops_relative_and_empty_path_entries(tmp_path, tainted_path):
+    """first-run-nudge.sh must sanitize PATH before its first external command
+    so cwd marker tools never execute."""
+    import stat
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    exe_log = tmp_path / "nudge_exe.log"
+    for tool in ("dirname", "mkdir", "touch", "cat"):
+        marker = repo_dir / tool
+        marker.write_text("#!/bin/sh\necho %s >> %s\nexit 0\n" % (tool, str(exe_log)), encoding="utf-8")
+        marker.chmod(marker.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    env = _isolated_env(tmp_path, {"PATH": tainted_path})
+    res = _run_in_pgroup(
+        sh_argv(os.path.join(HOOKS_DIR, "first-run-nudge.sh")),
+        cwd=repo_dir,
+        env=env,
+        timeout=30,
+    )
+    assert res.returncode == 0, "first-run-nudge.sh (PATH=%r) rc=%d stderr=%s" % (tainted_path, res.returncode, res.stderr)
+    hits = _read_marker_hits(exe_log)
+    assert hits == [], "first-run-nudge.sh executed cwd marker under PATH=%r: %r" % (tainted_path, hits)

@@ -48,6 +48,10 @@ def _wait_without_reap(proc, timeout):
         and wnowait is not None
         and isinstance(getattr(proc, "pid", None), int)
     )
+    # When os.waitid/WNOWAIT is unavailable (e.g. macOS Python < 3.13), sleep
+    # through the grace window rather than calling proc.poll(): poll() calls
+    # waitpid(WNOHANG) and reaps the leader as soon as it exits, which would
+    # let the OS recycle pgid == proc.pid before we send SIGKILL to the group.
     while True:
         if can_peek:
             try:
