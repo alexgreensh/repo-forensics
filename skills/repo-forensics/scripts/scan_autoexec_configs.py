@@ -5,7 +5,7 @@ Audits hooks/hooks.json, .cursor/hooks.json, .codex/config.toml, .gemini/setting
 pyproject.toml, .npmrc, .cargo/config(.toml), .pre-commit-config.yaml/.yml, and .envrc.
 Python 3.8+ compatible, standard library only.
 """
-import os, re, shlex, stat, sys
+import ast, os, re, shlex, stat, sys
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -89,9 +89,14 @@ _SHELL_BASES = {
     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash",
     "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
 }
-_INLINE_EXEC_CALL_RE = re.compile(
-    r"\b(?:exec|eval|compile|runpy|subprocess|os\.system|os\.popen|os\.exec\w*|"
-    r"require|child_process|system|popen|dofile|loadfile|include|require_once|source)\b"
+_PY_EXEC_FUNCS = {"exec", "eval", "compile", "__import__"}
+_PY_EXEC_ATTRS = {
+    "system", "popen", "run", "Popen", "call", "check_call",
+    "check_output", "run_path", "run_module", "exec_module",
+}
+_NON_PY_STR_RE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`")
+_NON_PY_EXEC_CALL_RE = re.compile(
+    r"\b(?:eval|exec|execSync|execFile|execFileSync|spawn|spawnSync|require|system|popen|dofile|loadfile)\s*\("
 )
 _INTERP_BASE_RE = re.compile(
     r"^(?:sh|bash|zsh|dash|ksh|csh|tcsh|fish|ash|python[0-9.]*|node|deno|bun|"
@@ -203,6 +208,35 @@ def _matches_dl_path(tok, path):
     if t == path:
         return True
     return not path.startswith(("/", "./", "../", "$")) and t == "./" + path
+def _python_inline_execs_dl(code, path):
+    """Return True only when inline Python has an actual execution call, not printed string text."""
+    if path not in code:
+        return False
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in _PY_EXEC_FUNCS:
+            return True
+        if isinstance(func, ast.Attribute) and (
+            func.attr in _PY_EXEC_ATTRS or func.attr.startswith(("exec", "spawn"))
+        ):
+            return True
+    return False
+
+
+def _non_py_inline_execs_dl(code, path):
+    """Strip string literals before checking for execution calls in non-Python inline code."""
+    if path not in code:
+        return False
+    stripped = _NON_PY_STR_RE.sub('""', code)
+    return bool(_NON_PY_EXEC_CALL_RE.search(stripped))
+
+
 def _tokens_exec_dl_path(toks, path, depth=0):
     """Return True only when tokens execute path as the program/script, not as a data argument."""
     if depth > 2:
@@ -237,9 +271,9 @@ def _tokens_exec_dl_path(toks, path, depth=0):
             if arg == "--":
                 j += 1
                 break
-            if arg == "-m":
-                # python -m <module> <data_args...>: only the module is executed, not later file args.
-                return j + 1 < len(rest) and _matches_dl_path(rest[j + 1], path)
+            if arg == "-m" or (arg.startswith("-m") and len(arg) > 2):
+                mod = rest[j + 1] if arg == "-m" and j + 1 < len(rest) else arg[2:]
+                return bool(mod) and _matches_dl_path(mod, path)
             if re.match(r"^-[a-zA-Z]*[ce]$", arg):
                 if j + 1 >= len(rest) or path not in rest[j + 1]:
                     return False
@@ -256,8 +290,12 @@ def _tokens_exec_dl_path(toks, path, depth=0):
                         if _tokens_exec_dl_path(sub_toks, path, depth + 1):
                             return True
                     return False
-                # Inline interpreter code (python -c, node -e): require execution call, not print/literal.
-                return bool(_INLINE_EXEC_CALL_RE.search(code))
+                if base.startswith("python"):
+                    return _python_inline_execs_dl(code, path)
+                return _non_py_inline_execs_dl(code, path)
+            if arg in ("-W", "-X", "-Q") and j + 1 < len(rest):
+                j += 2
+                continue
             if arg.startswith("-"):
                 j += 1
                 continue
