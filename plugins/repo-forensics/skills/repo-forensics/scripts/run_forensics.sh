@@ -6,13 +6,54 @@
 
 set -euo pipefail
 
-# Floor PATH with trusted system roots so this script's own utilities
-# (dirname, realpath, date, ps, awk, mktemp) resolve when the caller's PATH
-# is stripped (GUI hook environments) or the system is non-FHS — NixOS has
-# no /usr/bin or /bin coreutils. Appended, never replacing the caller's
-# PATH, so caller priority is preserved. Deliberately excludes ~/.local/bin:
-# arbitrary user-installed binaries should not become this scanner's tools.
-PATH="${PATH:-}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
+# --- repo-forensics: python-env-sanitize begin ---
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
+case "${PYTHONHOME:-}" in
+    /*)
+        case "$PYTHONHOME" in
+            *:|*:[^/]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    [A-Za-z]:[\\/]*)
+        case "$PYTHONHOME" in
+            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    *) unset PYTHONHOME ;;
+esac
+_RF_RELATIVE_HOME=0
+case "${HOME:-}" in
+    ""|/*|[A-Za-z]:[\\/]*) ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+esac
+_rf_clean_path=""
+_rf_had_ifs=0
+if [ "${IFS+x}" = "x" ]; then
+    _rf_had_ifs=1
+    _rf_old_ifs="$IFS"
+fi
+set -f
+IFS=:
+for _rf_p in ${PATH:-}; do
+    case "$_rf_p" in
+        /*) _rf_clean_path="${_rf_clean_path:+$_rf_clean_path:}$_rf_p" ;;
+    esac
+done
+set +f
+if [ "$_rf_had_ifs" = "1" ]; then
+    IFS="$_rf_old_ifs"
+else
+    unset IFS
+fi
+PATH="${_rf_clean_path:-/usr/bin:/bin}"
+export PATH
+unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
+export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
+# --- repo-forensics: python-env-sanitize end ---
+
+# Append trusted system roots as a floor for stripped/non-FHS environments.
+PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
 if [ -n "${HOME:-}" ]; then
     PATH="$PATH:$HOME/.nix-profile/bin"
 fi
@@ -24,7 +65,6 @@ if [ -n "$_rf_profile_user" ]; then
     PATH="$PATH:/etc/profiles/per-user/$_rf_profile_user/bin"
 fi
 unset _rf_profile_user
-# Drop a leading ':' left by an empty caller PATH (empty segment = cwd).
 PATH="${PATH#:}"
 export PATH
 
@@ -173,10 +213,14 @@ exit($?&127?128+($?&127):$?>>8)
     fi
 }
 _RF_TIMEOUT_CMD=""
+_RF_TIMEOUT_KILL=""
 if command -v timeout >/dev/null 2>&1; then
     _RF_TIMEOUT_CMD="timeout"
 elif command -v gtimeout >/dev/null 2>&1; then
     _RF_TIMEOUT_CMD="gtimeout"
+fi
+if [ -n "$_RF_TIMEOUT_CMD" ] && "$_RF_TIMEOUT_CMD" -k 1 1 true >/dev/null 2>&1; then
+    _RF_TIMEOUT_KILL="-k"
 fi
 _RF_USE_PERL=""
 if [ -z "$_RF_TIMEOUT_CMD" ] && command -v perl >/dev/null 2>&1; then
@@ -186,7 +230,7 @@ _PY_PROBE='import sys; print("PY3OK") if sys.version_info >= (3, 8) else print("
 _py_check() {
     # $1 = candidate command (single word like python3)
     local out
-    out=$(_rf_bounded "$1" -c "$_PY_PROBE" 2>/dev/null) || return 1
+    out=$(_rf_bounded "$1" -I -c "$_PY_PROBE" 2>/dev/null) || return 1
     [ "$out" = "PY3OK" ]
 }
 PYTHON=()
@@ -197,7 +241,7 @@ for candidate in python3 python; do
     fi
 done
 if [ ${#PYTHON[@]} -eq 0 ] && command -v py >/dev/null 2>&1; then
-    if _rf_bounded py -3 -c "$_PY_PROBE" 2>/dev/null | grep -q '^PY3OK$'; then
+    if _rf_bounded py -3 -I -c "$_PY_PROBE" 2>/dev/null | grep -q '^PY3OK$'; then
         PYTHON=(py -3)
     fi
 fi
@@ -226,7 +270,36 @@ if [ "$1" = "--inventory" ]; then
     exec "${PYTHON[@]}" "$FORENSIFY_DIR/build_inventory.py" "${INVENTORY_ARGS[@]}"
 fi
 
+# Resolve script directory and any relative path env vars before leaving cwd.
+SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
+for _rf_env_var in TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME; do
+    eval "_rf_env_val=\${$_rf_env_var:-}"
+    case "$_rf_env_val" in
+        ""|/*) ;;
+        *)
+            if [ -e "$_rf_env_val" ]; then
+                _rf_env_abs=$(realpath "$_rf_env_val" 2>/dev/null || true)
+                [ -n "$_rf_env_abs" ] && eval "export $_rf_env_var=\"\$_rf_env_abs\""
+            else
+                eval "export $_rf_env_var=\"\$PWD/\$_rf_env_val\""
+            fi
+            ;;
+    esac
+done
+unset _rf_env_var _rf_env_val _rf_env_abs
+
+_RF_PRIVATE_HOME=""
+if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+    echo "[repo-forensics] Relative HOME ignored; using private temp folder for cache." >&2
+    _RF_PRIVATE_HOME="$(mktemp -d 2>/dev/null)" && [ -n "$_RF_PRIVATE_HOME" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
+    mkdir -p "$_RF_PRIVATE_HOME/cache"
+    export HOME="$_RF_PRIVATE_HOME"
+    export XDG_CACHE_HOME="$_RF_PRIVATE_HOME/cache"
+    trap 'rm -rf "$_RF_PRIVATE_HOME"' EXIT
+fi
+
 REPO_PATH=$(realpath "$1")
+cd /
 shift
 
 # Parse remaining args
@@ -284,8 +357,6 @@ if [ -n "$PACKAGE_LIST_FILE" ]; then
     fi
 fi
 
-SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
-
 # Stop orphaned scanners from previous runs: only processes whose parent is
 # gone (PPID 1), that run THIS install's own scan_*.py, and that have outlived
 # SCANNER_TIMEOUT. A scan running in another session still has a live parent
@@ -321,9 +392,9 @@ if $UPDATE_VULNS && ! $OFFLINE; then
     echo "[*] Updating CISA KEV catalog..."
     "${PYTHON[@]}" "$SKILL_DIR/vuln_feed.py" --update || true
 fi
-TMPDIR=$(mktemp -d)
+TMPDIR=$(mktemp -d 2>/dev/null) && [ -n "$TMPDIR" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
 # shellcheck disable=SC2329  # invoked indirectly via trap
-cleanup() { local _saved=$?; trap - EXIT INT TERM; set +e; jobs -p | xargs kill 2>/dev/null; wait 2>/dev/null; exec 3>&- 2>/dev/null; rm -rf "$TMPDIR"; exit "$_saved"; }
+cleanup() { local _saved=$?; trap - EXIT INT TERM; set +e; local _j; _j=$(jobs -p 2>/dev/null); [ -n "$_j" ] && kill -TERM $_j 2>/dev/null; wait 2>/dev/null; exec 3>&- 2>/dev/null; rm -rf "$TMPDIR" ${_RF_PRIVATE_HOME:+"$_RF_PRIVATE_HOME"}; exit "$_saved"; }
 trap cleanup EXIT INT TERM
 
 if ! $MACHINE_FORMAT; then
@@ -367,13 +438,9 @@ throttled_run() {
     return $_rc
 }
 
-# Portable timeout (macOS lacks GNU timeout)
-TIMEOUT_CMD=""
-if command -v timeout >/dev/null 2>&1; then
-    TIMEOUT_CMD="timeout"
-elif command -v gtimeout >/dev/null 2>&1; then
-    TIMEOUT_CMD="gtimeout"
-fi
+# Reuse the timeout probe from interpreter resolution above.
+TIMEOUT_CMD="$_RF_TIMEOUT_CMD"
+TIMEOUT_KILL_OPT="$_RF_TIMEOUT_KILL"
 
 # TTY autodetect for per-scanner progress lines
 PROGRESS=false
@@ -432,12 +499,19 @@ run_scanner() {
         scanner_args+=("--full-audit")
     fi
 
+    local _child_pid=""
+    _rf_stop_scanner_child() { trap - TERM INT; [ -n "$_child_pid" ] && kill -TERM "$_child_pid" 2>/dev/null; exit 143; }
+    trap _rf_stop_scanner_child TERM INT
+
     if [ -n "$TIMEOUT_CMD" ]; then
-        $TIMEOUT_CMD "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file"
+        "$TIMEOUT_CMD" ${TIMEOUT_KILL_OPT:+-k 2} "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
     else
-        "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file"
+        "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
     fi
-    local exit_code=$?
+    _child_pid=$!
+    local exit_code=0
+    wait "$_child_pid" || exit_code=$?
+    trap - TERM INT
     echo "$exit_code" > "$exit_file"
 
     # Per-scanner progress line (TTY only, silent in CI/piped output)
@@ -445,13 +519,7 @@ run_scanner() {
         local elapsed=$(( $(date +%s) - start_time ))
         local findings=0
         if [ -f "$output_file" ] && [ -s "$output_file" ]; then
-            findings=$("${PYTHON[@]}" -c "
-import json, sys
-try:
-    d = json.load(open('$output_file'))
-    print(len(d.get('findings', d.get('results', []))))
-except: print(0)
-" 2>/dev/null || echo 0)
+            findings=$("${PYTHON[@]}" "$SKILL_DIR/_count_findings.py" "$output_file" 2>/dev/null || echo 0)
         fi
         if [ "$exit_code" -eq 0 ]; then
             echo "[OK] $name: $findings findings (${elapsed}s)" >&2

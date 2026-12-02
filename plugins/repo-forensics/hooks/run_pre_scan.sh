@@ -7,6 +7,73 @@
 # security hook that blocks all work is worse than a temporarily absent one.
 
 set -u
+# --- repo-forensics: python-env-sanitize begin ---
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
+case "${PYTHONHOME:-}" in
+    /*)
+        case "$PYTHONHOME" in
+            *:|*:[^/]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    [A-Za-z]:[\\/]*)
+        case "$PYTHONHOME" in
+            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    *) unset PYTHONHOME ;;
+esac
+_RF_RELATIVE_HOME=0
+case "${HOME:-}" in
+    ""|/*|[A-Za-z]:[\\/]*) ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+esac
+_rf_clean_path=""
+_rf_had_ifs=0
+if [ "${IFS+x}" = "x" ]; then
+    _rf_had_ifs=1
+    _rf_old_ifs="$IFS"
+fi
+set -f
+IFS=:
+for _rf_p in ${PATH:-}; do
+    case "$_rf_p" in
+        /*) _rf_clean_path="${_rf_clean_path:+$_rf_clean_path:}$_rf_p" ;;
+    esac
+done
+set +f
+if [ "$_rf_had_ifs" = "1" ]; then
+    IFS="$_rf_old_ifs"
+else
+    unset IFS
+fi
+PATH="${_rf_clean_path:-/usr/bin:/bin}"
+export PATH
+unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
+export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
+# --- repo-forensics: python-env-sanitize end ---
+
+_RF_TMP_HOME=""
+if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+    _RF_TMP_HOME="$(mktemp -d 2>/dev/null || true)"
+    if [ -n "$_RF_TMP_HOME" ]; then
+        echo "[repo-forensics] Relative HOME ignored; using private temp folder for pre-scan." >&2
+        trap 'rm -rf "$_RF_TMP_HOME"' EXIT
+        export HOME="$_RF_TMP_HOME"
+        case "${XDG_CACHE_HOME:-}" in
+            /*|[A-Za-z]:[\\/]*) ;;
+            *) export XDG_CACHE_HOME="$_RF_TMP_HOME/.cache" ;;
+        esac
+    else
+        # Fallback to an empty absolute folder so Python never resolves the real account home.
+        echo "[repo-forensics] Relative HOME ignored; mktemp failed, using /var/empty for pre-scan." >&2
+        export HOME="/var/empty"
+        case "${XDG_CACHE_HOME:-}" in
+            /*|[A-Za-z]:[\\/]*) ;;
+            *) export XDG_CACHE_HOME="/var/empty" ;;
+        esac
+    fi
+fi
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${KIMI_PLUGIN_ROOT:-}}"
 SCRIPT="$PLUGIN_ROOT/skills/repo-forensics/scripts/pre_scan.py"

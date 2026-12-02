@@ -116,14 +116,15 @@ _POISON_SUBSTR_MARKERS = (
     b".netrc", b"/etc/shadow",
 )
 
-@functools.lru_cache(maxsize=1)
-def _alt_interpreters():
+@functools.lru_cache(maxsize=8)
+def _alt_interpreters(scanned_root=None):
     """Installed interpreters other than the host, discovered once, used only for
     best-effort cross-version DECODE enrichment (never load-bearing for the
     verdict). Reuses the existing isolated _pyc_unmarshal.py subprocess."""
+    from _safe_exec import resolve_tool
     found = []
     for ver in ("3.14", "3.13", "3.12", "3.11", "3.10", "3.9", "3.8"):
-        path = shutil.which(f"python{ver}")
+        path = resolve_tool(f"python{ver}", scanned_root=scanned_root)
         if path and os.path.realpath(path) != os.path.realpath(sys.executable):
             found.append(path)
     return tuple(found)
@@ -368,12 +369,13 @@ def _unanalyzable(rel_path, reason):
 
 def _disassemble(pyc_path, header_len, interpreter=None):
     """Run the isolated bounded parser. Return blob, error, and retry eligibility."""
+    from _safe_exec import safe_child_path
     try:
         proc = subprocess.run(
             [interpreter or sys.executable, "-I", "-S", _UNMARSHAL, pyc_path, str(header_len)],
             capture_output=True, timeout=PER_FILE_TIMEOUT_SEC,
             stdin=subprocess.DEVNULL,
-            env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+            env={"PATH": safe_child_path(path_env=os.defpath), "LANG": "C.UTF-8"},
             close_fds=True,
         )
     except subprocess.TimeoutExpired:
@@ -396,21 +398,22 @@ def _disassemble(pyc_path, header_len, interpreter=None):
     return proc.stdout.decode("utf-8", "surrogatepass"), None, False
 
 
-def _disassemble_best(pyc_path, header_len):
+def _disassemble_best(pyc_path, header_len, scanned_root=None):
     """Parse with the host interpreter; on a cross-version format mismatch,
     fall back to each other installed interpreter. The parser uses that
     interpreter's magic and opcode table (KTD-2)."""
     blob, error, retry = _disassemble(pyc_path, header_len)
     if not retry:
         return blob, error
-    for interp in _alt_interpreters():
+    interps = _alt_interpreters(scanned_root) if scanned_root is not None else _alt_interpreters()
+    for interp in interps:
         alt_blob, alt_error, _ = _disassemble(pyc_path, header_len, interp)
         if alt_error is None:
             return alt_blob, None
     return blob, error
 
 
-def scan_pyc(pyc_path, rel_path):
+def scan_pyc(pyc_path, rel_path, scanned_root=None):
     """Analyze one .pyc. Returns a list of Findings."""
     findings = []
     try:
@@ -479,7 +482,7 @@ def scan_pyc(pyc_path, rel_path):
 
     # (2) Best-effort disassembly (host first, then other installed interpreters)
     # for richer primitive analysis and to show the analyst the decoded payload.
-    blob, error = _disassemble_best(pyc_path, header_len)
+    blob, error = _disassemble_best(pyc_path, header_len, scanned_root)
     if error is not None:
         if "OS sandbox unavailable" in error or "safety limit" in error:
             findings.append(_unanalyzable(rel_path, error))
@@ -597,7 +600,7 @@ def scan_repo(repo_path, ignore_patterns=None):
             ))
             break
         processed += 1
-        all_findings.extend(scan_pyc(file_path, rel_path))
+        all_findings.extend(scan_pyc(file_path, rel_path, scanned_root=repo_path))
     return all_findings
 
 

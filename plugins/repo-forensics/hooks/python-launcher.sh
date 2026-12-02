@@ -5,12 +5,58 @@
 
 set -eu
 
+# --- repo-forensics: python-env-sanitize begin ---
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
+case "${PYTHONHOME:-}" in
+    /*)
+        case "$PYTHONHOME" in
+            *:|*:[^/]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    [A-Za-z]:[\\/]*)
+        case "$PYTHONHOME" in
+            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+        esac
+        ;;
+    *) unset PYTHONHOME ;;
+esac
+_RF_RELATIVE_HOME=0
+case "${HOME:-}" in
+    ""|/*|[A-Za-z]:[\\/]*) ;;
+    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+esac
+_rf_clean_path=""
+_rf_had_ifs=0
+if [ "${IFS+x}" = "x" ]; then
+    _rf_had_ifs=1
+    _rf_old_ifs="$IFS"
+fi
+set -f
+IFS=:
+for _rf_p in ${PATH:-}; do
+    case "$_rf_p" in
+        /*) _rf_clean_path="${_rf_clean_path:+$_rf_clean_path:}$_rf_p" ;;
+    esac
+done
+set +f
+if [ "$_rf_had_ifs" = "1" ]; then
+    IFS="$_rf_old_ifs"
+else
+    unset IFS
+fi
+PATH="${_rf_clean_path:-/usr/bin:/bin}"
+export PATH
+unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
+export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
+# --- repo-forensics: python-env-sanitize end ---
+
 # Last-resort HOME discovery for fully stripped environments (no HOME, no
 # usable PATH): derive the invoking user's home from /etc/passwd using only
 # bash builtins, so per-user interpreter locations (~/.local/bin/python3,
 # ~/.nix-profile/bin/python3) stay reachable on non-FHS systems like NixOS,
-# where no FHS python exists at all.
-if [ -z "${HOME:-}" ] && [ -r /etc/passwd ]; then
+# where no FHS python exists at all. Never do this when HOME was relative.
+if [ "$_RF_RELATIVE_HOME" != "1" ] && [ -z "${HOME:-}" ] && [ -r /etc/passwd ]; then
     while IFS=: read -r _rf_u _rf_p _rf_uid _rf_gid _rf_gecos _rf_home _rf_shell; do
         if [ "$_rf_uid" = "$EUID" ]; then
             HOME="$_rf_home"
@@ -65,7 +111,10 @@ find_interpreter() {
     local IFS=:
     local dir binpath ext
     for dir in ${PATH:-}; do
-        [ -n "$dir" ] || dir="."
+        case "$dir" in
+            /*) ;;
+            *) continue ;;
+        esac
         for ext in "" ".exe"; do
             binpath="${dir}/${name}${ext}"
             [ -x "$binpath" ] || continue

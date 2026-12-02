@@ -638,9 +638,11 @@ _UNSAFE_CHILD_ENV = (
 
 
 def _sanitized_env(extra: Optional[dict] = None) -> dict:
+    from _safe_exec import safe_child_path
     env = {k: v for k, v in os.environ.items() if k not in _UNSAFE_CHILD_ENV}
     if extra:
         env.update(extra)
+    env["PATH"] = safe_child_path(env.get("PATH"))
     return env
 
 
@@ -955,15 +957,23 @@ def _terminate_worker_tree(proc: subprocess.Popen) -> None:
         return
 
     if os.name == "nt":
-        try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                           stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=15, check=False)
-        except (OSError, subprocess.SubprocessError):
+        _script_dir = os.path.dirname(os.path.abspath(__file__))
+        if _script_dir not in sys.path:
+            sys.path.insert(0, _script_dir)
+        from _safe_exec import resolve_tool
+        taskkill_bin = resolve_tool("taskkill")
+        if taskkill_bin:
             try:
-                proc.kill()
-            except OSError:
+                subprocess.run([taskkill_bin, "/F", "/T", "/PID", str(proc.pid)],
+                               stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=15, check=False)
+                return
+            except (OSError, subprocess.SubprocessError):
                 pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
         return
 
     try:

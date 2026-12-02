@@ -27,7 +27,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -41,6 +40,9 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
+import _proc_group  # noqa: E402
+
+_install_signal_handlers = _proc_group.install_signal_handlers
 
 # Baseline location — persisted between sessions
 BASELINE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "repo-forensics")
@@ -86,11 +88,11 @@ UNCLEARED_MAX_ATTEMPTS = 3
 
 
 def _bash_executable():
-    """Resolve Git Bash on Windows; bare `bash` selects the WSL launcher there."""
+    from _safe_exec import resolve_tool
     if os.name != "nt":
-        return shutil.which("bash") or "/bin/bash"
+        return resolve_tool("bash") or "/bin/bash"
     candidates = []
-    git = shutil.which("git")
+    git = resolve_tool("git")
     if git:
         candidates.append(os.path.join(os.path.dirname(os.path.dirname(git)),
                                        "bin", "bash.exe"))
@@ -819,10 +821,11 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
             text=True,
             encoding="utf-8",
             errors="replace",
-            cwd=dirpath,
+            cwd=SCRIPTS_DIR,
             start_new_session=True,
         )
         pgid = _get_process_group_id(proc)
+        _proc_group.register_child(pgid, proc)
         stdout, _ = proc.communicate(timeout=effective_timeout)
     except subprocess.TimeoutExpired:
         _kill_process_group(pgid, proc)
@@ -837,6 +840,7 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
             uncleared_sink.append(f"{item_type}:{dirpath}")
         return ["deep scan unavailable: scanner process could not start"]
     finally:
+        _proc_group.unregister_child(proc)
         if proc is not None and proc.stdout and not proc.stdout.closed:
             proc.stdout.close()
 
@@ -877,48 +881,8 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
     return findings
 
 
-def _get_process_group_id(proc):
-    """Return POSIX process group id for a subprocess, or None on Windows."""
-    getpgid = getattr(os, 'getpgid', None)
-    if proc is None or getpgid is None:
-        return None
-    try:
-        return getpgid(proc.pid)
-    except OSError:
-        return None
-
-
-def _kill_process_group(pgid, proc):
-    """Terminate a POSIX process group, or fall back to the direct process."""
-    killpg = getattr(os, 'killpg', None)
-    sigterm = getattr(signal, 'SIGTERM', None)
-    sigkill = getattr(signal, 'SIGKILL', None)
-    if pgid and killpg is not None:
-        try:
-            if sigterm is not None:
-                killpg(pgid, sigterm)
-        except OSError:
-            pass
-        if proc is not None:
-            try:
-                proc.wait(timeout=1)
-                return
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-        try:
-            if sigkill is not None:
-                killpg(pgid, sigkill)
-        except OSError:
-            pass
-    if proc is not None:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=2)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+_get_process_group_id = _proc_group.get_process_group_id
+_kill_process_group = _proc_group.kill_process_group
 
 
 def _extract_version_info(dirpath):
@@ -1144,6 +1108,7 @@ def _kill_stale_scanners():
 
 
 def main(argv=None):
+    _install_signal_handlers()
     argv = list(sys.argv[1:]) if argv is None else list(argv)
     adapter, adapter_error = hook_adapter.normalize_adapter(
         hook_adapter.adapter_from_argv(argv))

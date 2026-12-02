@@ -43,6 +43,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
+from _safe_exec import resolve_tool as _resolve_tool, safe_child_path as _safe_child_path
 
 SCANNER_NAME = "provenance"
 
@@ -85,7 +86,7 @@ class _Deadline:
 
 # Hardened env for every shell-out: never prompt, never page, isolated config.
 _SAFE_ENV = {
-    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    "PATH": _safe_child_path(),
     "HOME": os.environ.get("HOME", "/tmp"),
     "LANG": "C.UTF-8",
     "GIT_TERMINAL_PROMPT": "0",
@@ -95,7 +96,7 @@ _SAFE_ENV = {
 }
 
 
-def _run(cmd, cwd=None, deadline=None, env=None):
+def _run(cmd, cwd=None, deadline=None, env=None, scanned_root=None):
     """Run an external CLI with a timeout and a hardened env. Returns a dict:
         {"ran": bool, "code": int|None, "out": str, "err": str}
     `ran` is False (and code None) when the tool is missing / timed out / OSError
@@ -113,6 +114,8 @@ def _run(cmd, cwd=None, deadline=None, env=None):
         if timeout <= 0.0:
             # Budget already exhausted; do not even start the process.
             return {"ran": False, "code": None, "out": "", "err": ""}
+    run_env = dict(_SAFE_ENV if env is None else env)
+    run_env["PATH"] = _safe_child_path(run_env.get("PATH"), scanned_root=scanned_root)
     try:
         result = subprocess.run(
             cmd,
@@ -120,7 +123,7 @@ def _run(cmd, cwd=None, deadline=None, env=None):
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=_SAFE_ENV if env is None else env,
+            env=run_env,
             check=False,
         )
         return {
@@ -273,10 +276,19 @@ def _classify_output(res):
 
 def probe_npm(repo_path, deadline=None):
     """npm audit signatures: verifies registry signatures/attestations."""
-    if not shutil.which("npm"):
+    # A project-local .npmrc can redirect the registry or override npm settings.
+    if os.path.lexists(os.path.join(repo_path, ".npmrc")):
         return "unchecked"
-    res = _run(["npm", "audit", "signatures", "--json"], cwd=repo_path,
-               deadline=deadline)
+    npm_bin = _resolve_tool("npm", scanned_root=repo_path)
+    if not npm_bin:
+        return "unchecked"
+    res = _run(
+        [npm_bin, "audit", "signatures", "--json",
+         "--registry=https://registry.npmjs.org/", "--ignore-scripts"],
+        cwd=repo_path,
+        deadline=deadline,
+        scanned_root=repo_path,
+    )
     if not res["ran"]:
         return "unchecked"
     # npm audit signatures emits structured JSON when it can; fall back to text.
@@ -303,7 +315,7 @@ def probe_pypi(repo_path, marker, deadline=None):
         for entry in os.listdir(repo_path):
             if entry.endswith(".attestation") or entry.endswith(".publish.attestation"):
                 # A present attestation sidecar; if cosign can verify it, great.
-                if shutil.which("cosign"):
+                if _resolve_tool("cosign", scanned_root=repo_path):
                     return probe_cosign(repo_path, deadline=deadline)
                 return "valid"
     except OSError:
@@ -314,16 +326,18 @@ def probe_pypi(repo_path, marker, deadline=None):
 def probe_cosign(repo_path, deadline=None):
     """cosign verify over the artifact dir. Offline / keyless without a bundle
     will non-zero -> we read the message to classify."""
-    if not shutil.which("cosign"):
+    cosign_bin = _resolve_tool("cosign", scanned_root=repo_path)
+    if not cosign_bin:
         return "unchecked"
-    res = _run(["cosign", "verify", "--offline", repo_path], cwd=repo_path,
-               deadline=deadline)
+    res = _run([cosign_bin, "verify", "--offline", repo_path], cwd=repo_path,
+               deadline=deadline, scanned_root=repo_path)
     return _classify_output(res)
 
 
 def probe_gh(repo_path, deadline=None):
     """gh attestation verify: GitHub artifact attestation (SLSA provenance)."""
-    if not shutil.which("gh"):
+    gh_bin = _resolve_tool("gh", scanned_root=repo_path)
+    if not gh_bin:
         return "unchecked"
 
     def inside_target(path, target):
@@ -351,8 +365,8 @@ def probe_gh(repo_path, deadline=None):
                    "XDG_CONFIG_HOME": state_dir, "XDG_STATE_HOME": state_dir,
                    "XDG_CACHE_HOME": state_dir, "GH_CONFIG_DIR": state_dir,
                    "TEMP": state_dir, "TMP": state_dir}
-            res = _run(["gh", "attestation", "verify", target], cwd=state_dir,
-                       deadline=deadline, env=env)
+            res = _run([gh_bin, "attestation", "verify", target], cwd=state_dir,
+                       deadline=deadline, env=env, scanned_root=repo_path)
             verdict = _classify_output(res)
     except OSError:
         # No writable isolation directory means no safe gh invocation.
