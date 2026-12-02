@@ -13,15 +13,17 @@
     "entropy|Long Hex String|skills/repo-forensics/scripts/rulepack_feed.py|high": 1,
     "runtime_dynamism|RD-SMOD-003|skills/repo-forensics/scripts/refresh_threat_dbs.py|high": 1,
     "sast|SA-PY-008|skills/forensify/scripts/build_inventory.py|high": 1,
+    "sast|SA-SH-001|skills/repo-forensics/scripts/run_forensics.sh|high": 1,
+    "sast|SA-SH-004|skills/repo-forensics/scripts/run_forensics.sh|high": 1,
     "skill_threats|Homoglyph Character in Code|skills/repo-forensics/scripts/rule_loader.py|high": 1,
-    "skill_threats|ST-EX-005|skills/repo-forensics/scripts/refresh_controller.py|medium": 1,
-    "skill_threats|ST-EX-007|skills/forensify/scripts/build_inventory.py|medium": 3,
     "skill_threats|ST-PE-004|skills/repo-forensics/scripts/auto_scan.py|high": 1,
     "skill_threats|ST-PE-004|skills/repo-forensics/scripts/pre_scan.py|high": 1,
-    "skill_threats|ST-SP-001|hooks/python-launcher.sh|high": 2,
+    "skill_threats|ST-SP-001|hooks/python-launcher.sh|high": 1,
     "skill_threats|ST-ST-003|hooks/python-launcher.sh|high": 1,
+    "skill_threats|ST-ST-003|skills/repo-forensics/scripts/run_forensics.sh|high": 1,
     "skill_threats|ST-ST-004|hooks/cursor/run_pre_scan.sh|high": 1,
     "skill_threats|ST-ST-004|hooks/ensure_refresh_daemon.sh|high": 1,
-    "skill_threats|ST-ST-004|hooks/python-launcher.sh|high": 1
+    "skill_threats|ST-ST-004|hooks/python-launcher.sh|high": 1,
+    "skill_threats|ST-ST-004|skills/repo-forensics/scripts/run_forensics.sh|high": 1
   }
 }
