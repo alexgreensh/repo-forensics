@@ -419,6 +419,22 @@
       "ast_analysis": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
       "runtime_dynamism": [["RD-DYN-001", "high"]]
     },
+    "noise9_1_factory_return": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise9_1_keyword_only_param": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise9_1_stored_bound_method": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
+    "noise9_1_tuple_unpack": {
+      "dataflow": [["Cross-File Taint: Import from Tainted Module", "high"]],
+      "skill_threats": [["ST-EX-005", "medium"]]
+    },
     "ordinary_bits_ok": {
       "entropy": [["Long Hex String", "high"]]
     },

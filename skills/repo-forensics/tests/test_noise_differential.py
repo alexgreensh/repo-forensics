@@ -123,6 +123,10 @@ _B85_A85 = base64.a85encode(_MAL_PLAIN).decode()
 _B85_RFC = base64.b85encode(_MAL_PLAIN).decode()
 _B32_PAYLOAD = base64.b32encode(_MAL_PLAIN).decode()
 _HEX_PAYLOAD = b"import os\nos.system(chr(114))\nimport socket\n".hex()
+_FMT_MOD = (
+    "import os\nclass Formatter:\n    def settings(self):\n"
+    "        env = os.environ.copy()\n        return env\n"
+)
 _DECODED_TRIPLE = [
     ("decode-dangerous-call", "high"),
     ("SA-PY-007", "critical"),
@@ -566,6 +570,22 @@ DIFFERENTIAL_TABLE = [
     _row("noise8_4_generic_type_param", {"formatter.py": (
         "import importlib\nformat_name = 'json'\nclass Options[format_name]:\n    pass\n"
         "renderer = importlib.import_module(format_name)\n"
+    )}, origin="main"),
+    _row("noise9_1_keyword_only_param", {"style.py": _FMT_MOD, "preview.py": (
+        "import style, subprocess\ndef run(*, fmt):\n"
+        "    subprocess.run(['fmt'], env=fmt.settings())\nrun(fmt=style.Formatter())\n"
+    )}, origin="main"),
+    _row("noise9_1_factory_return", {"style.py": _FMT_MOD, "preview.py": (
+        "import style, subprocess\ndef make_fmt():\n    return style.Formatter()\n"
+        "subprocess.run(['fmt'], env=make_fmt().settings())\n"
+    )}, origin="main"),
+    _row("noise9_1_tuple_unpack", {"style.py": _FMT_MOD, "preview.py": (
+        "import style, subprocess\nfmt, _ = (style.Formatter(), None)\n"
+        "subprocess.run(['fmt'], env=fmt.settings())\n"
+    )}, origin="main"),
+    _row("noise9_1_stored_bound_method", {"style.py": _FMT_MOD, "preview.py": (
+        "import style, subprocess\nget_env = style.Formatter().settings\n"
+        "subprocess.run(['fmt'], env=get_env())\n"
     )}, origin="main"),
 ]
 
