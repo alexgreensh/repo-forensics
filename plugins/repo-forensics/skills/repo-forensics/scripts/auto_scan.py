@@ -19,8 +19,7 @@ import json
 import os
 import re
 import sys
-# subprocess and concurrent.futures are lazy-imported in run_scanner/run_targeted_scan
-# to keep the no-match fast path under 10ms
+# subprocess/concurrent.futures are lazy-imported in run_scanner/run_targeted_scan (no-match path <10ms)
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
@@ -68,7 +67,6 @@ class _PmPattern:
         return None
 
 
-
 # Composer (Symfony console) accepts any unambiguous command prefix plus the
 # aliases r / i / u / upgrade, so `composer req x`, `composer i`, `composer u`
 # reach the same code as the full names. Each abbreviation is a chain of
@@ -91,8 +89,7 @@ _COMPOSER_INSTALL_CMDS = (
 )
 _COMPOSER_INSTALL_RE = _PmPattern(
     _COMPOSER_TOOL, _COMPOSER_GLOBAL + _COMPOSER_INSTALL_CMDS, tool_regex=True)
-# create-project vendor/pkg [directory] [version]: installs and runs the
-# package's scripts exactly like require. Unique from `cr`.
+# create-project vendor/pkg [dir] [version]: installs and runs scripts like require. Unique from `cr`.
 _COMPOSER_CREATE_PROJECT_RE = _PmPattern(
     _COMPOSER_TOOL, _abbrev('create-project', 2), tool_regex=True)
 
@@ -185,10 +182,8 @@ def has_pipe_to_shell(command):
             fetched_pipe = fetched_file = True
     return False
 
-# Strip ONLY the flag token itself, never a following "value" — otherwise a
-# boolean flag swallows the next package (`npm install foo --save-exact keyv@6.0.0`
-# hid keyv). A real value-flag's argument (a URL, a path) is left as a token, but
-# it harmlessly matches no IOC. Every non-flag token must reach the IOC checks.
+# Strip ONLY the flag token, never a following "value": a boolean flag swallowed the next package
+# (`npm install foo --save-exact keyv@6.0.0` hid keyv). Every non-flag token must reach the IOC checks.
 INSTALL_FLAGS = re.compile(r'\s+--?[a-zA-Z][\w-]*')
 
 
@@ -598,9 +593,7 @@ def _ps_tokens(command, dialect='shell'):
     escapes from names and join escaped line continuations. Comments are inert.
     """
     tokens = _PsTokens()
-    nesting = fragments = 0
-    last_end = -1
-    parts = []
+    tokens.eq_glued, tokens.raw_words, nesting, fragments, last_end, parts = {}, {}, 0, 0, -1, []
     def finish_word():
         if parts:
             tokens[-1] = tokens[-1][0], ''.join(parts)
@@ -658,8 +651,11 @@ def _ps_tokens(command, dialect='shell'):
             if end == i + 1:
                 i = end + 1
                 continue
+            sub = _ps_tokens(command[i + 1:end], dialect)
             tokens.append(('symbol', '('))
-            tokens.extend(_ps_tokens(command[i + 1:end], dialect))
+            for dst, src in ((tokens.eq_glued, sub.eq_glued), (tokens.raw_words, sub.raw_words)):
+                dst.update({len(tokens) + k: v for k, v in src.items()})
+            tokens.extend(sub)
             tokens.append(('symbol', ')'))
             i = end + 1
         elif c in "'\"":
@@ -719,6 +715,8 @@ def _ps_tokens(command, dialect='shell'):
             tokens.append(('symbol', ';'))
             i += 2
         elif c in '|;(){}&,=':
+            if c == '=':
+                tokens.eq_glued[len(tokens)] = (last_end == i, i + 1 < n and not command[i + 1].isspace() and command[i + 1] not in '|;(){}&,<>')
             finish_word()
             last_end = -1
             if c in '({':
@@ -748,6 +746,8 @@ def _ps_tokens(command, dialect='shell'):
                 i += 1
             word = ''.join(value)
             append_word('word', word if word.startswith('-') else word.lower(), token_start, i)
+            if word != word.lower():
+                tokens.raw_words[len(tokens) - 1] = word
     finish_word()
     return tokens
 

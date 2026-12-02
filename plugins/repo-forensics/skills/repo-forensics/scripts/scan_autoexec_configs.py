@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import autoexec_parsers as parsers
 import forensics_core as core
 
-SCANNER_NAME, MAX_FILE_BYTES = "autoexec_configs", 1024 * 1024
+SCANNER_NAME = "autoexec_configs"
+MAX_FILE_BYTES = 1024 * 1024
 _DOC_SEGMENTS, _SKIP_DIRS = {"docs", "doc", "examples", "example"}, {".git", "__pycache__"}
 _TARGET_DIRS = {"hooks", ".cursor", ".gemini", ".codex", ".cargo"}
 _LOOPBACK_HOSTS, _OPENAI_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}, {"api.openai.com", "chatgpt.com"}

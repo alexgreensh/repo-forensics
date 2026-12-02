@@ -137,9 +137,7 @@ _DECODED_TRIPLE = [
 # origin: "main" (baseline parity), "noise_reduction" (intended branch quiet/downgrade),
 # or "branch_stronger" (stronger detection added on this branch).
 DIFFERENTIAL_TABLE = [
-    # ------------------------------------------------------------------
     # Group A: noise1-astra.md findings 1-5 and their controls
-    # ------------------------------------------------------------------
     _row(
         "astra_1_py_class_body_locale",
         {
@@ -208,9 +206,7 @@ DIFFERENTIAL_TABLE = [
          {"README.md": "Run pip install req\u0443ests to begin.\n"}, origin="branch_stronger"),
     _row("astra_5_multiline_triple_quote_binary_ref",
          {"example.py": f'REFERENCE = """\nrecord {_BIN64} end\n"""\n'}, origin="main"),
-    # ------------------------------------------------------------------
     # Group B: The 10 ordinary benign fixtures quieted by the branch
-    # ------------------------------------------------------------------
     _row("ordinary_bits_ok", {"bits_ok.py": f"MASK = {_BIN64}\n"}, origin="noise_reduction"),
     _row("ordinary_checksums_json",
          {"checksums.json": json.dumps({"scripts/core.py": _HEX64}, indent=2) + "\n"}, origin="noise_reduction"),
@@ -233,9 +229,7 @@ DIFFERENTIAL_TABLE = [
          origin="noise_reduction"),
     _row("ordinary_worker_doc", {"worker_doc.md": "Start a worker process for background jobs.\n"},
          origin="noise_reduction"),
-    # ------------------------------------------------------------------
     # Group C: Real-attack fixtures (branch + baseline expectations)
-    # ------------------------------------------------------------------
     _row(
         "attack_df_env_mutated_helper",
         {
@@ -331,9 +325,7 @@ DIFFERENTIAL_TABLE = [
         skill_threats=list(_DECODED_TRIPLE),
         entropy=list(_DECODED_TRIPLE) + [("Base64 Encoded Block", "high")],
     ),
-    # ------------------------------------------------------------------
     # Group D: noise3-astra.md findings 1, 4, 5, 6 and their controls
-    # ------------------------------------------------------------------
     _row(
         "noise3_1_py_init_subclass_registration",
         {

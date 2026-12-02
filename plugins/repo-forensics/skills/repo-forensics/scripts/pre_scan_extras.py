@@ -27,8 +27,7 @@ def extract_package_names(pattern_type, match, install_flags_re, normalize_compo
     if pattern_type in ('npm_runner', 'pypi_runner'):
         return extract_runner_packages(pattern_type, match)
     cleaned = install_flags_re.sub('', match.group(1)).strip()
-    # Shell quotes do not reach the package manager: `npm i "pkg@1.0.0"` and
-    # `composer require 'vendor/pkg:1.0'` install the unquoted token.
+    # Shell quotes do not reach the package manager: `npm i "pkg@1.0.0"` installs the unquoted token.
     names = [n for n in (t.strip().strip('\'"') for t in cleaned.split()) if n and not n.startswith('-')]
     if pattern_type in ('pip_install', 'uv_install'):
         return [re.split(r'[>=<!\[\];@]', n)[0] for n in names]
@@ -37,8 +36,7 @@ def extract_package_names(pattern_type, match, install_flags_re, normalize_compo
     return names
 def pypi_pin_tail(ptype, match, default_tail_fn):
     return ' '.join(_extract_runner_raw(ptype, match)) if ptype == 'pypi_runner' else default_tail_fn(match)
-# --- Shared git exec-capable config key table --------------------------------
-# Confirmed in git 2.54.0 docs (git-config, git-send-email, git-interpret-trailers, git-archive).
+# Exec-capable git config keys (git 2.54.0 docs: config, send-email, interpret-trailers, archive).
 GIT_ALWAYS_DENY_EXACT = _pairs('core.gitproxy core.alternaterefscommand uploadpack.packobjectshook init.templatedir '
     'sendemail.sendmailcmd sendemail.tocmd sendemail.cccmd sendemail.headercmd imap.tunnel instaweb.httpd '
     'gpg.defaultkeycommand include.path')
@@ -209,7 +207,6 @@ def classify_git_config_key(section, sub, key, value, from_env=False):
 def _classify_raw(raw_key, value, from_env=False):
     p = raw_key.strip().split('.')
     return classify_git_config_key(p[0], '.'.join(p[1:-1]), p[-1], value, from_env) if len(p) >= 2 else (None, '')
-# --- Token-anywhere git CLI and environment detector -------------------------
 _ENV_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 _LINE_CONT_RE = re.compile(r'\\\r?\n')
 _BACKTICK_RE = re.compile(r'(?<!\\)`([^`]+)`')
@@ -356,6 +353,7 @@ def _scan_git_tokens(command, ps, depth=0, pm_out=None):
     raw_tokens = ps._ps_tokens(command, 'shell')
     eq_glued, raw_words = getattr(raw_tokens, 'eq_glued', {}), getattr(raw_tokens, 'raw_words', {})
     tokens = _norm_tokens(raw_tokens, eq_glued)
+    ps._ps_check_work()  # linear but heavy passes: stop at the work budget, not well past it
     exported_env, marked_export, shell_vars = {}, set(), {}
     allexport, best, n, stmt_start, steps = False, None, len(tokens), 0, 0
     def add(cand):
@@ -384,6 +382,8 @@ def _scan_git_tokens(command, ps, depth=0, pm_out=None):
         stmt_env, local_assigns, checked_emb, at_cmd, allow_env, cur = {}, {}, False, True, True, stmt_start
         ha = ps.hook_adapter
         while cur < stmt_end:
+            steps += 1
+            ps._ps_check_work() if not steps % 64 else None
             kind, val = tokens[cur]
             if kind == 'symbol' or (at_cmd and kind == 'word' and val in _PREFIX_KW):
                 cur += 1
