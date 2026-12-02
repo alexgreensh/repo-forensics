@@ -599,17 +599,12 @@ def _invoke_adjudication_bridge(all_findings, scanned_root=None):
     if not os.path.exists(bridge_path):
         return {"status": "unavailable", "annotations": []}
 
-    payload_obj = {"findings": all_findings}
-    if scanned_root:
-        payload_obj["target"] = scanned_root
+    payload_obj = {"findings": all_findings, **({"target": scanned_root} if scanned_root else {})}
     payload = json.dumps(payload_obj, separators=(",", ":"))
-    # Sanitized environment: PATH plus the two opt-in command variables.
     from _safe_exec import safe_child_path
-    env = {"PATH": safe_child_path(scanned_root=scanned_root)}
-    if confirm_cmd:
-        env["REPO_FORENSICS_CONFIRM_COMMAND"] = confirm_cmd
-    if refute_cmd:
-        env["REPO_FORENSICS_REFUTE_COMMAND"] = refute_cmd
+    env = {"PATH": safe_child_path(scanned_root=scanned_root), "PYTHONSAFEPATH": "1"}
+    if confirm_cmd: env["REPO_FORENSICS_CONFIRM_COMMAND"] = confirm_cmd
+    if refute_cmd: env["REPO_FORENSICS_REFUTE_COMMAND"] = refute_cmd
 
     try:
         proc = subprocess.run(

@@ -6,24 +6,21 @@
 set -eu
 
 # --- repo-forensics: python-env-sanitize begin ---
-unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
-case "${PYTHONHOME:-}" in
-    /*)
-        case "$PYTHONHOME" in
-            *:|*:[^/]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    [A-Za-z]:[\\/]*)
-        case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    *) unset PYTHONHOME ;;
-esac
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
 _RF_RELATIVE_HOME=0
-case "${HOME:-}" in
-    ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win*)
+        case "${HOME:-}" in
+            ""|/*|[A-Za-z]:[\\/]*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
+    *)
+        case "${HOME:-}" in
+            ""|/*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
 esac
 _rf_clean_path=""
 _rf_had_ifs=0
@@ -51,20 +48,21 @@ export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
 
-# Last-resort HOME discovery for fully stripped environments (no HOME, no
-# usable PATH): derive the invoking user's home from /etc/passwd using only
-# bash builtins, so per-user interpreter locations (~/.local/bin/python3,
-# ~/.nix-profile/bin/python3) stay reachable on non-FHS systems like NixOS,
-# where no FHS python exists at all. Never do this when HOME was relative.
-if [ "$_RF_RELATIVE_HOME" != "1" ] && [ -z "${HOME:-}" ] && [ -r /etc/passwd ]; then
-    while IFS=: read -r _rf_u _rf_p _rf_uid _rf_gid _rf_gecos _rf_home _rf_shell; do
-        if [ "$_rf_uid" = "$EUID" ]; then
-            HOME="$_rf_home"
-            export HOME
-            break
-        fi
-    done < /etc/passwd
-    unset _rf_u _rf_p _rf_uid _rf_gid _rf_gecos _rf_home _rf_shell
+# Last-resort home discovery for interpreter lookup in stripped environments
+# (e.g. NixOS where no FHS python exists). Kept in _RF_DISCOVERY_HOME and never
+# exported as HOME so scan-data home stays independent of interpreter discovery.
+_RF_DISCOVERY_HOME=""
+if [ "$_RF_RELATIVE_HOME" != "1" ]; then
+    _RF_DISCOVERY_HOME="${HOME:-}"
+    if [ -z "$_RF_DISCOVERY_HOME" ] && [ -r /etc/passwd ]; then
+        while IFS=: read -r _rf_u _rf_p _rf_uid _rf_gid _rf_gecos _rf_home _rf_shell; do
+            if [ "$_rf_uid" = "$EUID" ]; then
+                _RF_DISCOVERY_HOME="$_rf_home"
+                break
+            fi
+        done < /etc/passwd
+        unset _rf_u _rf_p _rf_uid _rf_gid _rf_gecos _rf_home _rf_shell
+    fi
 fi
 
 # Trusted interpreter locations. Hook environments (Codex, GUI-launched agent
@@ -74,24 +72,34 @@ fi
 # Nix/XDG profile dirs — the user-owned entries carry the same trust level as
 # /opt/homebrew/bin and the Windows AppData prefixes below. NixOS has no
 # /usr/bin or /bin, so without these the launcher finds nothing there.
-_SAFE_PREFIXES="/usr/bin /usr/local/bin /opt/homebrew/bin /opt/homebrew/opt"
-_SAFE_PREFIXES="$_SAFE_PREFIXES /run/current-system/sw/bin /run/wrappers/bin /nix/var/nix/profiles/default/bin"
-if [ -n "${HOME:-}" ]; then
-    _SAFE_PREFIXES="$_SAFE_PREFIXES $HOME/.nix-profile/bin $HOME/.local/bin $HOME/.local/state/nix/profile/bin"
+_SAFE_PREFIXES=(
+    "/usr/bin"
+    "/usr/local/bin"
+    "/opt/homebrew/bin"
+    "/opt/homebrew/opt"
+    "/run/current-system/sw/bin"
+    "/run/wrappers/bin"
+    "/nix/var/nix/profiles/default/bin"
+)
+if [ -n "$_RF_DISCOVERY_HOME" ]; then
+    _SAFE_PREFIXES+=(
+        "$_RF_DISCOVERY_HOME/.nix-profile/bin"
+        "$_RF_DISCOVERY_HOME/.local/bin"
+        "$_RF_DISCOVERY_HOME/.local/state/nix/profile/bin"
+    )
 fi
 _rf_profile_user="${USER:-}"
-if [ -z "$_rf_profile_user" ] && [ -n "${HOME:-}" ]; then
-    _rf_profile_user="${HOME##*/}"
+if [ -z "$_rf_profile_user" ] && [ -n "$_RF_DISCOVERY_HOME" ]; then
+    _rf_profile_user="${_RF_DISCOVERY_HOME##*/}"
 fi
 if [ -n "$_rf_profile_user" ]; then
-    _SAFE_PREFIXES="$_SAFE_PREFIXES /etc/profiles/per-user/$_rf_profile_user/bin"
+    _SAFE_PREFIXES+=("/etc/profiles/per-user/$_rf_profile_user/bin")
 fi
 unset _rf_profile_user
 
 _is_safe_prefix() {
-    local IFS=$' \t\n'
     local binpath="$1" prefix
-    for prefix in $_SAFE_PREFIXES; do
+    for prefix in "${_SAFE_PREFIXES[@]}"; do
         case "$binpath" in
             "$prefix"/*) return 0 ;;
         esac
@@ -110,6 +118,9 @@ find_interpreter() {
     local name="$1"
     local IFS=:
     local dir binpath ext
+    local _rf_noglob=0
+    case $- in *f*) _rf_noglob=1 ;; esac
+    set -f
     for dir in ${PATH:-}; do
         case "$dir" in
             /*) ;;
@@ -120,6 +131,7 @@ find_interpreter() {
             [ -x "$binpath" ] || continue
             [ -s "$binpath" ] || continue
             _is_safe_prefix "$binpath" || continue
+            _rf_is_safe_runtime_candidate "$binpath" || continue
             case "$binpath" in
                 */WindowsApps/*|*/windowsapps/*)
                     if command -v timeout >/dev/null 2>&1; then
@@ -129,10 +141,12 @@ find_interpreter() {
                     fi
                     ;;
             esac
+            [ "$_rf_noglob" = "0" ] && set +f
             printf "%s\n" "$binpath"
             return 0
         done
     done
+    [ "$_rf_noglob" = "0" ] && set +f
     return 1
 }
 
@@ -201,8 +215,101 @@ _probe_interpreter() {
 # any one user's path, and probe each candidate before exec. CODEX_RUNTIME_PYTHON
 # is an explicit user override (setting it is the opt-in); it still must pass the
 # same Python-3 probe.
+_rf_is_abs_path() {
+    case "${OSTYPE:-}" in
+        msys*|cygwin*|win*)
+            case "${1:-}" in
+                /*|[A-Za-z]:[\\/]*) return 0 ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *)
+            case "${1:-}" in
+                /*) return 0 ;;
+                *) return 1 ;;
+            esac
+            ;;
+    esac
+}
+
+_rf_resolve_file_phys() {
+    local _p="$1" _dir="" _base="" _link="" _depth=0 _rl=""
+    [ -n "$_p" ] || return 1
+    if [ -x /usr/bin/readlink ]; then
+        _rl=/usr/bin/readlink
+    elif [ -x /bin/readlink ]; then
+        _rl=/bin/readlink
+    else
+        _rl="readlink"
+    fi
+    while [ "$_depth" -lt 40 ]; do
+        if [ -d "$_p" ] && [ ! -L "$_p" ]; then
+            cd -P -- "$_p" 2>/dev/null && pwd -P && return 0
+            return 1
+        fi
+        _dir="${_p%/*}"
+        _base="${_p##*/}"
+        if [ "$_dir" = "$_p" ]; then
+            _dir="."
+        elif [ -z "$_dir" ]; then
+            _dir="/"
+        fi
+        _dir=$(cd -P -- "$_dir" 2>/dev/null && pwd -P) || return 1
+        _p="${_dir%/}/${_base}"
+        if [ -L "$_p" ]; then
+            _link=$("$_rl" "$_p" 2>/dev/null) || return 1
+            case "$_link" in
+                /*) _p="$_link" ;;
+                *) _p="${_dir%/}/${_link}" ;;
+            esac
+            _depth=$((_depth + 1))
+            continue
+        fi
+        printf '%s\n' "$_p"
+        return 0
+    done
+    return 1
+}
+
+_rf_path_inside() {
+    local _cand="$1" _root="$2"
+    [ -n "$_root" ] || return 1
+    [ "$_root" = "/" ] && return 1
+    case "$_cand" in
+        "$_root"|"$_root"/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_rf_is_safe_runtime_candidate() {
+    local _cand="$1"
+    _rf_is_abs_path "$_cand" || return 1
+    local _cwd_phys="" _cand_phys="" _target="" _target_phys=""
+    _cwd_phys=$(pwd -P 2>/dev/null || printf '%s' "${PWD:-}")
+    if [ -e "$_cand" ] || [ -L "$_cand" ]; then
+        _cand_phys=$(_rf_resolve_file_phys "$_cand") || return 1
+    else
+        local _cand_dir="${_cand%/*}"
+        [ -n "$_cand_dir" ] || _cand_dir="/"
+        _cand_phys=$(cd -P -- "$_cand_dir" 2>/dev/null && pwd -P) || _cand_phys="$_cand_dir"
+    fi
+    _target="${REPO_FORENSICS_SCAN_TARGET:-}"
+    if [ -n "$_target" ]; then
+        _target_phys=$(_rf_resolve_file_phys "$_target" 2>/dev/null) || _target_phys="$_target"
+        _rf_path_inside "$_cand_phys" "$_target_phys" && return 1
+        _rf_path_inside "$_cand" "$_target_phys" && return 1
+    fi
+    if [ -n "$_cwd_phys" ] && ! _is_safe_prefix "$_cand_phys"; then
+        _rf_path_inside "$_cand_phys" "$_cwd_phys" && return 1
+        _rf_path_inside "$_cand" "$_cwd_phys" && return 1
+    fi
+    return 0
+}
+
 find_codex_runtime_python() {
-    if [ -n "${CODEX_RUNTIME_PYTHON:-}" ] && _probe_interpreter "${CODEX_RUNTIME_PYTHON}"; then
+    if [ -n "${CODEX_RUNTIME_PYTHON:-}" ] \
+        && _rf_is_safe_runtime_candidate "${CODEX_RUNTIME_PYTHON}" \
+        && _probe_interpreter "${CODEX_RUNTIME_PYTHON}"; then
         printf '%s\n' "${CODEX_RUNTIME_PYTHON}"
         return 0
     fi
@@ -211,8 +318,9 @@ find_codex_runtime_python() {
     # string would shatter those paths and silently find nothing.
     local -a roots=()
     local base
-    for base in "${XDG_CACHE_HOME:-}" "${HOME:+${HOME}/.cache}" "${LOCALAPPDATA:-}"; do
+    for base in "${XDG_CACHE_HOME:-}" "${_RF_DISCOVERY_HOME:+${_RF_DISCOVERY_HOME}/.cache}" "${LOCALAPPDATA:-}"; do
         [ -n "$base" ] || continue
+        _rf_is_safe_runtime_candidate "$base" || continue
         roots+=("${base}/codex-runtimes")
     done
     local root candidate
@@ -225,6 +333,7 @@ find_codex_runtime_python() {
             "$root"/*/dependencies/python/python3 \
             "$root"/*/dependencies/python/bin/python3 \
             "$root"/*/dependencies/python/bin/python; do
+            _rf_is_safe_runtime_candidate "$candidate" || continue
             _probe_interpreter "$candidate" || continue
             printf '%s\n' "$candidate"
             return 0
@@ -246,11 +355,11 @@ if pyl=$(find_interpreter "py"); then
 fi
 
 _direct_candidates=(/opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 /run/current-system/sw/bin/python3 /nix/var/nix/profiles/default/bin/python3)
-if [ -n "${HOME:-}" ]; then
-    _direct_candidates+=("$HOME/.nix-profile/bin/python3" "$HOME/.local/bin/python3")
+if [ -n "$_RF_DISCOVERY_HOME" ]; then
+    _direct_candidates+=("$_RF_DISCOVERY_HOME/.nix-profile/bin/python3" "$_RF_DISCOVERY_HOME/.local/bin/python3")
 fi
 for direct in ${_direct_candidates[@]+"${_direct_candidates[@]}"}; do
-    if [ -x "$direct" ] && [ -s "$direct" ]; then
+    if [ -x "$direct" ] && [ -s "$direct" ] && _rf_is_safe_runtime_candidate "$direct"; then
         exec "$direct" "$@"
     fi
 done

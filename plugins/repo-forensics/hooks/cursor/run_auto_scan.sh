@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Cursor afterShellExecution wrapper (PRD v3 R2, M2).
 #
 # OBSERVE-ONLY. The deep targeted-scanner audit runs here, after the command, exactly
@@ -16,24 +16,21 @@
 
 set -u
 # --- repo-forensics: python-env-sanitize begin ---
-unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
-case "${PYTHONHOME:-}" in
-    /*)
-        case "$PYTHONHOME" in
-            *:|*:[^/]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    [A-Za-z]:[\\/]*)
-        case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    *) unset PYTHONHOME ;;
-esac
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
 _RF_RELATIVE_HOME=0
-case "${HOME:-}" in
-    ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win*)
+        case "${HOME:-}" in
+            ""|/*|[A-Za-z]:[\\/]*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
+    *)
+        case "${HOME:-}" in
+            ""|/*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
 esac
 _rf_clean_path=""
 _rf_had_ifs=0
@@ -61,8 +58,8 @@ export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
 
-if [ "$_RF_RELATIVE_HOME" = "1" ]; then
-    printf '%s\n' "[repo-forensics] Skipping auto-scan: HOME is relative; refusing to fall back to account home." >&2
+if [ "$_RF_RELATIVE_HOME" = "1" ] || [ -z "${HOME:-}" ]; then
+    printf '%s\n' "[repo-forensics] Skipping auto-scan: HOME is unset, empty, or relative; refusing to fall back to account home." >&2
     printf '{"permission": "allow", "user_message": "", "agent_message": ""}\n'
     exit 0
 fi

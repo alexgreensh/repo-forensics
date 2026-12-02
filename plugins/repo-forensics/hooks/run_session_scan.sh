@@ -7,24 +7,21 @@
 
 set -u
 # --- repo-forensics: python-env-sanitize begin ---
-unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
-case "${PYTHONHOME:-}" in
-    /*)
-        case "$PYTHONHOME" in
-            *:|*:[^/]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    [A-Za-z]:[\\/]*)
-        case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    *) unset PYTHONHOME ;;
-esac
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
 _RF_RELATIVE_HOME=0
-case "${HOME:-}" in
-    ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win*)
+        case "${HOME:-}" in
+            ""|/*|[A-Za-z]:[\\/]*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
+    *)
+        case "${HOME:-}" in
+            ""|/*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
 esac
 _rf_clean_path=""
 _rf_had_ifs=0
@@ -52,8 +49,8 @@ export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
 
-if [ "$_RF_RELATIVE_HOME" = "1" ]; then
-    echo "[repo-forensics] Skipping session scan: HOME is relative; refusing to fall back to account home." >&2
+if [ "$_RF_RELATIVE_HOME" = "1" ] || [ -z "${HOME:-}" ]; then
+    echo "[repo-forensics] Skipping session scan: HOME is unset, empty, or relative; refusing to fall back to account home." >&2
     exit 0
 fi
 
@@ -79,7 +76,7 @@ fi
 # into 16 concurrent trees and a load average of 175 before this guard existed.
 # A MISSING guard file degrades to the old unbounded behaviour on purpose: for a
 # security tool, silently not scanning is worse than scanning too often.
-GUARD="${CLAUDE_PLUGIN_ROOT}/hooks/scan_guard.sh"
+GUARD="${PLUGIN_ROOT}/hooks/scan_guard.sh"
 if [ -f "$GUARD" ]; then
     # shellcheck source=/dev/null
     . "$GUARD"

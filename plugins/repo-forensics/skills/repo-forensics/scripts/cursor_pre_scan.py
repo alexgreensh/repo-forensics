@@ -43,10 +43,19 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _safe_exec
+from _cursor_scope import (
+    HOME_ARG, MANIFEST, SCOPE_ARG, find_gate_manifest, manifest_valid, workspace_roots,
+)
 
 # One-process latch window: a burst of parallel commands bootstraps the refresh
 # daemon once, not N times (mirrors the bash wrapper's 4h window).
@@ -57,16 +66,33 @@ _STDIN_CAP = 1_048_576  # 1 MB, same bound pre_scan.py uses.
 # --------------------------------------------------------------------------- #
 # Plugin-root resolution
 # --------------------------------------------------------------------------- #
+def _installed_root():
+    """The CLAUDE_PLUGIN_ROOT=<root> argument the Cursor installer bakes in, or None."""
+    for arg in sys.argv[1:]:
+        if arg.startswith("CLAUDE_PLUGIN_ROOT=") and len(arg) > len("CLAUDE_PLUGIN_ROOT="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def _installed_manifest(plugin_root, stdin_bytes):
+    selector = next((a[len(SCOPE_ARG):] for a in sys.argv[1:] if a.startswith(SCOPE_ARG)), None)
+    cursor_home = next((a[len(HOME_ARG):] for a in sys.argv[1:] if a.startswith(HOME_ARG)), None)
+    return os.fspath(find_gate_manifest(plugin_root, selector, cursor_home, workspace_roots(stdin_bytes)))
+
+
 def _plugin_root():
-    """CLAUDE_PLUGIN_ROOT if set (cursor_install.py bakes an absolute path into
-    the installed command), else derive it from this file's location.
-    This file lives at <plugin_root>/skills/repo-forensics/scripts/cursor_pre_scan.py.
+    """Installed root argument first: an inherited env root never overrides it.
+
+    The env root and then __file__ serve only the bundle form, which passes no
+    argument.
     """
+    installed = _installed_root()
+    if installed:
+        return installed
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     if env_root:
         return env_root
     here = os.path.dirname(os.path.abspath(__file__))
-    # scripts -> repo-forensics -> skills -> <plugin_root>
     return os.path.abspath(os.path.join(here, "..", "..", ".."))
 
 
@@ -96,15 +122,26 @@ def _bootstrap_refresh(plugin_root):
     a missing/unrunnable bootstrap script is a silent no-op (e.g. on Windows,
     where there is no ensure_refresh_daemon.sh equivalent to run)."""
     try:
+        if _safe_exec.is_relative_home(os.environ.get("HOME", "")):
+            return
+        # Kill switch: stay inert rather than start a controller that would
+        # touch the user's scheduler (same values refresh_controller honours).
+        if os.environ.get("REPO_FORENSICS_DISABLE_REFRESH", "").strip().lower() in (
+                "1", "true", "yes", "on"):
+            return
         ensure = os.path.join(plugin_root, "hooks", "ensure_refresh_daemon.sh")
         if not os.path.isfile(ensure):
             return
         # HOME may be unset; fall back to a temp dir so the non-critical latch
         # never crashes the wrapper before it can emit a verdict.
-        cache_base = os.environ.get("XDG_CACHE_HOME")
-        if not cache_base:
+        cache_base = os.environ.get("XDG_CACHE_HOME", "")
+        # _is_abs_any_os was renamed _is_native_abs; the stale name raised inside
+        # the blanket except below and silently disabled this bootstrap.
+        if not _safe_exec._is_native_abs(cache_base):
             home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
-            cache_base = os.path.join(home, ".cache") if home else tempfile.gettempdir()
+            if not _safe_exec._is_native_abs(home or ""):
+                return
+            cache_base = os.path.join(home, ".cache")
         latch_dir = os.path.join(cache_base, "repo-forensics")
         latch = os.path.join(latch_dir, "cursor-session.latch")
         try:
@@ -125,11 +162,18 @@ def _bootstrap_refresh(plugin_root):
         # port removes); we only use an interpreter-free spawn when a POSIX shell
         # is the platform default. On Windows this stays a no-op.
         if os.name != "nt":
+            # O8: the child runs the root this hook selected. The shell script
+            # prefers an inherited CLAUDE_PLUGIN_ROOT/KIMI_PLUGIN_ROOT, so set ours
+            # and drop the other.
+            env = _safe_exec.sanitize_child_env()
+            env.pop("KIMI_PLUGIN_ROOT", None)
+            env["CLAUDE_PLUGIN_ROOT"] = plugin_root
             try:
                 subprocess.Popen(
                     ["/bin/sh", ensure],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL, start_new_session=True,
+                    env=env,
                 )
             except OSError:
                 return
@@ -184,12 +228,16 @@ def _process_chain():
                     comm = fh.read().strip()
             except OSError:
                 try:
-                    out = subprocess.run(
-                        ["ps", "-o", "comm=", "-p", str(pid)],
-                        capture_output=True, text=True, timeout=2, check=False,
-                    )
-                    comm = (out.stdout or "").strip().splitlines()[0].strip() \
-                        if out.stdout.strip() else None
+                    ps_bin = _safe_exec.resolve_tool("ps")
+                    if ps_bin:
+                        out = subprocess.run(
+                            [ps_bin, "-o", "comm=", "-p", str(pid)],
+                            capture_output=True, text=True, timeout=2, check=False,
+                        )
+                        comm = (out.stdout or "").strip().splitlines()[0].strip() \
+                            if out.stdout.strip() else None
+                    else:
+                        comm = None
                 except Exception:
                     comm = None
             if not comm:
@@ -359,21 +407,17 @@ def _resolve_python():
     PATH probe only if sys.executable is somehow unavailable."""
     if sys.executable and os.path.isfile(sys.executable):
         return [sys.executable]
-    _script_dir = os.path.dirname(os.path.abspath(__file__))
-    if _script_dir not in sys.path:
-        sys.path.insert(0, _script_dir)
-    from _safe_exec import resolve_tool
     for name in ("python3", "python"):
-        found = resolve_tool(name)
+        found = _safe_exec.resolve_tool(name)
         if found:
             return [found]
-    py = resolve_tool("py")
+    py = _safe_exec.resolve_tool("py")
     if py:
         return [py, "-3"]
     return None
 
 
-def _run_gate(script_path, stdin_bytes):
+def _run_gate(script_path, stdin_bytes, plugin_root, manifest):
     """Run pre_scan.py --adapter cursor with the resolved interpreter, feeding it
     the original stdin. Returns (stdout_text, returncode). We DO NOT route
     through hooks/python-launcher.sh at runtime: we are already under a resolved
@@ -384,17 +428,37 @@ def _run_gate(script_path, stdin_bytes):
     interp = _resolve_python()
     if interp is None:
         return "", 127
+    tmp_home = None
+    created_tmp_home = False
+    if _safe_exec.is_relative_home(os.environ.get("HOME", "")):
+        try:
+            tmp_home = tempfile.mkdtemp(prefix="rf-cursor-home-")
+            created_tmp_home = True
+            _warn("[repo-forensics] Relative HOME ignored; using private temp folder for pre-scan.")
+        except OSError:
+            tmp_home = "/var/empty" if os.name != "nt" else tempfile.gettempdir()
+            _warn("[repo-forensics] Relative HOME ignored; mktemp failed, using fallback for pre-scan.")
+    child_env = _safe_exec.sanitize_child_env(relative_home_dir=tmp_home)
+    args = ["-I", script_path, "--adapter", "cursor"]
+    child_env["CLAUDE_PLUGIN_ROOT"] = plugin_root
+    child_env["REPO_FORENSICS_INSTALL_MANIFEST"] = os.path.basename(manifest)
+    if os.path.basename(manifest) == MANIFEST:
+        args.extend(["--cursor-manifest", os.path.abspath(manifest)])
     try:
         proc = subprocess.run(
-            interp + [script_path, "--adapter", "cursor"],
+            interp + args,
             input=stdin_bytes,
             stdout=subprocess.PIPE,
             stderr=None,  # inherit: scanner diagnostics go to our stderr
+            env=child_env,
             timeout=None,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return "", 127
+    finally:
+        if created_tmp_home and tmp_home:
+            shutil.rmtree(tmp_home, ignore_errors=True)
     out = (proc.stdout or b"").decode("utf-8", errors="replace")
     return out, proc.returncode
 
@@ -406,10 +470,26 @@ def main():
     plugin_root = _plugin_root()
     skill_dir = os.path.join(plugin_root, "skills", "repo-forensics")
     script = os.path.join(skill_dir, "scripts", "pre_scan.py")
-    manifest = os.path.join(plugin_root, "install-manifest.json")
+    try:
+        stdin_bytes = sys.stdin.buffer.read(_STDIN_CAP)
+    except (OSError, ValueError):
+        stdin_bytes = b""
+    manifest = _installed_manifest(plugin_root, stdin_bytes)
     checksums = os.path.join(skill_dir, "checksums.json")
 
     _bootstrap_refresh(plugin_root)
+
+    # --- installed gate: its own root must hold both scanner and manifest -----
+    if _installed_root() is not None:
+        absent = [p for p in (script, manifest) if not os.path.isfile(p)]
+        if not absent and not manifest_valid(manifest):
+            absent = [manifest + " (unreadable or not a valid install manifest)"]
+        if absent:
+            _warn("[repo-forensics] The installed gate cannot find %s." % absent[0])
+            _emit_verdict("deny",
+                          "[repo-forensics] The installed pre-execution gate is missing "
+                          "%s, so it cannot check this command. Reinstall repo-forensics "
+                          "or run cursor_install.py --uninstall." % absent[0])
 
     # --- (R8) missing scanner ------------------------------------------------
     if not os.path.isfile(script):
@@ -468,12 +548,7 @@ def main():
                       "for this command; reinstall repo-forensics." % tampered)
 
     # --- run the gate --------------------------------------------------------
-    try:
-        stdin_bytes = sys.stdin.buffer.read(_STDIN_CAP)
-    except (OSError, ValueError):
-        stdin_bytes = b""
-
-    out, rc = _run_gate(script, stdin_bytes)
+    out, rc = _run_gate(script, stdin_bytes, plugin_root, manifest)
 
     log_path = os.environ.get("REPO_FORENSICS_HOOK_LOG")
     if log_path:

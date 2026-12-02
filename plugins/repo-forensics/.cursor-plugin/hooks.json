@@ -3,20 +3,20 @@
   "hooks": {
     "beforeShellExecution": [
       {
-        "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_pre_scan.py\"",
+        "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_pre_scan.py\"",
         "timeout": 10,
         "failClosed": true
       }
     ],
     "afterShellExecution": [
       {
-        "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cursor/run_auto_scan.sh\"",
+        "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_hook.py\" auto",
         "timeout": 30
       }
     ],
     "sessionStart": [
       {
-        "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cursor/run_session_scan.sh\"",
+        "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_hook.py\" session",
         "timeout": 25
       }
     ]
