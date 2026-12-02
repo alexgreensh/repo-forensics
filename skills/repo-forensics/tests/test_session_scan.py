@@ -82,7 +82,7 @@ def test_stub_forensics_round_trips_json_through_bash(tmp_dir, monkeypatch):
 
 def test_missing_bash_keeps_changed_item_uncleared(tmp_dir, monkeypatch):
     stub_forensics(tmp_dir, monkeypatch, {"findings": []}, 0)
-    monkeypatch.setattr(session_scan, "_bash_executable", lambda: None)
+    monkeypatch.setattr(session_scan, "_bash_executable", lambda scanned_root=None: None)
     uncleared = []
     findings = session_scan.deep_scan_item(
         tmp_dir, "test", "plugin", uncleared_sink=uncleared,
@@ -856,7 +856,8 @@ class TestDeepScanItem:
         session_scan._proc_group.kill_process_group(12345, proc)
 
         assert proc.killed is True
-        assert proc.wait_calls == [2]
+        assert len(proc.wait_calls) == 1
+        assert 0 < proc.wait_calls[0] <= 2
 
     def test_unparseable_output_fallback(self, tmp_dir, monkeypatch):
         script = os.path.join(tmp_dir, "bad_forensics.sh")

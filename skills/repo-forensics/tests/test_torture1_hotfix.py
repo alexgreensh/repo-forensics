@@ -318,7 +318,13 @@ def test_c3_run_scanner_uses_perl_timeout_fallback_without_timeout_cmd():
     assert "_RF_USE_PERL" in body or "_rf_perl_timeout" in body, (
         "run_scanner() must use Perl timeout fallback when TIMEOUT_CMD is empty"
     )
-    assert re.search(r"trap\s+cleanup\s+[^\n]*HUP", src), "cleanup trap must include HUP"
+    sig_fn = re.search(r"_rf_on_signal\(\)\s*\{.*?\n\}", src, re.DOTALL)
+    assert sig_fn and re.search(r"\bcleanup\b", sig_fn.group(0)), (
+        "_rf_on_signal() must invoke cleanup"
+    )
+    assert re.search(r"trap\s+['\"]_rf_on_signal\s+HUP['\"]\s+HUP\b", src), (
+        "HUP trap must route through _rf_on_signal to cleanup"
+    )
 
 
 # --- C4: refresh_controller._terminate_worker_tree & run_active signal handling ---
