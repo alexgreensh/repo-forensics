@@ -2448,14 +2448,10 @@ def _detect_install_command(command):
     if (has_pipe_to_shell(command) and has_pipe_to_shell(executable)
             and not is_inert_quote_carrier(executable)):
         return 'pipe_to_shell', None
-    if pre_scan_extras is None:
-        if re.search(r'g[\'"\\]*i[\'"\\]*t|\bgh(?:\.exe)?\b|(?<![\w.-])(?:npx|bunx|uvx|pipx|npm|pnpm|yarn|bun|pip|pip3|uv|gem|cargo|brew|composer|openclaw)\b', executable, re.I):
-            return 'git_exec_config', '[repo-forensics] BLOCKED: pre_scan_extras.py is missing; cannot verify command safely.'
-        return None, None
     try:
         if detects_powershell_execution(executable, heredocs_masked=True):
             return 'pipe_to_shell', None
-        git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
+        git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__]) if pre_scan_extras else None
     except _PsInspectionLimit as limit:
         return 'inspection_limit', str(limit)
     if git_hit:
@@ -2463,8 +2459,8 @@ def _detect_install_command(command):
     for pattern, ptype in INSTALL_PATTERNS:
         m = pattern.search(executable)
         if m:
-            return ptype, m
-    return None, None
+            return (ptype, m) if pre_scan_extras else hook_adapter.missing_extras_fallback(executable, True)
+    return (None, None) if pre_scan_extras else hook_adapter.missing_extras_fallback(executable, False)
 
 
 def extract_package_names(pattern_type, match):

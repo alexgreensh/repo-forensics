@@ -1,7 +1,6 @@
 """Shared git exec-config key table, git CLI/env gate, and package runner helpers."""
 import re
 import shlex
-
 _fs = lambda s: frozenset(s.split())
 _pairs = lambda s: frozenset(tuple(p.split('.')) for p in s.split())
 _NPM_VAL = _fs('-c --call --node-arg --shell --userconfig --registry --prefix --cache')
@@ -15,10 +14,8 @@ def extra_install_patterns(pm):
     specs = (('pnpm', r'dlx|create', 'npm_runner'), ('yarn', r'dlx|create', 'npm_runner'), ('bun', r'x', 'npm_runner'),
              ('npm', r'exec|x|create|init', 'npm_runner'), ('uv', r'tool\s+run|run', 'pypi_runner'),
              ('pipx', r'install', 'pip_install'), ('pipx', r'run', 'pypi_runner'))
-    return [(pm(t, p), k) for t, p, k in specs] + [
-        (re.compile(r'(?<![\w.-])(?:npx|bunx)\s+(.+)'), 'npm_runner'),
-        (re.compile(r'(?<![\w.-])uvx\s+(.+)'), 'pypi_runner'),
-    ]
+    rx = ((r'(?<![\w.-])(?:npx|bunx)\s+(.+)', 'npm_runner'), (r'(?<![\w.-])uvx\s+(.+)', 'pypi_runner'))
+    return [(pm(t, p), k) for t, p, k in specs] + [(re.compile(p), k) for p, k in rx]
 def _split_shell_stmts(text):
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=';&|')
@@ -29,10 +26,14 @@ def _split_shell_stmts(text):
     stmts, cur = [], []
     for tok in tokens:
         if tok == '\n' or (tok and set(tok) <= {';', '&', '|'}):
-            stmts, cur = (stmts + [cur], []) if cur else (stmts, [])
+            if cur:
+                stmts.append(cur)
+                cur = []
         else:
             cur.append(tok)
-    return stmts + ([cur] if cur else [])
+    if cur:
+        stmts.append(cur)
+    return stmts
 def _runner_stmt_pkgs(ptype, tokens, only_flags):
     is_npm = ptype == 'npm_runner'
     pkg_f, val_f = (('-p', '--package'), _NPM_VAL) if is_npm else (_PYPI_PKG, _PYPI_VAL)
@@ -64,17 +65,18 @@ def _extract_runner_raw(ptype, match):
             out.extend(_runner_stmt_pkgs(ptype, s[1:], False))
         elif k and ((is_npm and s[k] in _NPM_SUB.get(h, ())) or (not is_npm and h == 'pipx' and s[k] == 'run')):
             out.extend(_runner_stmt_pkgs(ptype, s[k + 1:], False))
-        elif not is_npm and k and h == 'uv' and s[k] == 'tool' and k + 1 < len(s) and s[k + 1] == 'run':
-            out.extend(_runner_stmt_pkgs(ptype, s[k + 2:], False))
-        elif not is_npm and k and h == 'uv' and s[k] == 'run':
-            out.extend(_runner_stmt_pkgs(ptype, s[k + 1:], True))
+        elif not is_npm and k and h == 'uv' and s[k] in ('tool', 'run'):
+            is_tool = s[k] == 'tool' and k + 1 < len(s) and s[k + 1] == 'run'
+            if is_tool or s[k] == 'run':
+                out.extend(_runner_stmt_pkgs(ptype, s[k + (2 if is_tool else 1):], not is_tool))
     if not out and match:
         stmts = _split_shell_stmts(match.group(1))
-        out.extend(_runner_stmt_pkgs(ptype, stmts[0], False)) if stmts else None
+        if stmts:
+            out.extend(_runner_stmt_pkgs(ptype, stmts[0], False))
     return out
 def extract_runner_packages(pattern_type, match):
-    raw = _extract_runner_raw(pattern_type, match)
-    return [re.split(r'[>=<!\[\];@]', n)[0] if pattern_type == 'pypi_runner' else n for n in raw if n]
+    return [re.split(r'[>=<!\[\];@]', n)[0] if pattern_type == 'pypi_runner' else n
+            for n in _extract_runner_raw(pattern_type, match) if n]
 def extract_package_names(pattern_type, match, install_flags_re, normalize_composer_fn, composer_create_re):
     if not match or pattern_type not in (_STD_INSTALL_TYPES | {'npm_runner', 'pypi_runner'}):
         return []
@@ -91,7 +93,6 @@ def extract_package_names(pattern_type, match, install_flags_re, normalize_compo
     return names
 def pypi_pin_tail(ptype, match, default_tail_fn):
     return ' '.join(_extract_runner_raw(ptype, match)) if ptype == 'pypi_runner' else default_tail_fn(match)
-
 # --- Shared git exec-capable config key table --------------------------------
 # Confirmed in git 2.54.0 docs (git-config, git-send-email, git-interpret-trailers, git-archive).
 GIT_ALWAYS_DENY_EXACT = _pairs('core.gitproxy core.alternaterefscommand uploadpack.packobjectshook init.templatedir '
@@ -99,7 +100,7 @@ GIT_ALWAYS_DENY_EXACT = _pairs('core.gitproxy core.alternaterefscommand uploadpa
     'gpg.defaultkeycommand include.path')
 GIT_ALWAYS_DENY_SUB = _pairs('gpg.defaultkeycommand includeif.path diff.command difftool.path mergetool.path '
     'browser.cmd browser.path man.cmd man.path remote.vcs trailer.cmd trailer.command tar.command guitool.cmd '
-    'hook.command')
+    'hook.command sendemail.sendmailcmd sendemail.tocmd sendemail.cccmd sendemail.headercmd')
 _VJ_KEYS = {('core', 'hookspath'): 'hookspath', ('core', 'sshcommand'): 'ssh', ('core', 'pager'): 'pager',
             ('core', 'editor'): 'editor', ('sequence', 'editor'): 'seq_editor', ('core', 'askpass'): 'askpass',
             ('diff', 'external'): 'external_diff', ('gpg', 'program'): 'gpg', ('interactive', 'difffilter'): 'pager'}
@@ -122,8 +123,7 @@ _TRUSTED_DIRS = _fs('/usr/bin /bin /usr/local/bin /opt/homebrew/bin '
                     'c:/windows/system32/openssh /c/windows/system32/openssh')
 _INERT_BOOL = frozenset(('', 'false', 'no', 'off', '0', 'true', ':'))
 _FSMONITOR_INERT = _INERT_BOOL | frozenset(('yes', 'on', '1')) - frozenset((':',))
-_QUIET_PROGS = {
-    'editor': _fs('vi vim nvim nano emacs code subl zed cursor'), 'askpass': _fs('true false echo'),
+_QUIET_PROGS = {'editor': _fs('vi vim nvim nano emacs code subl zed cursor'), 'askpass': _fs('true false echo'),
     'pager': _fs('less more cat delta diff-so-fancy bat'), 'external_diff': _fs('difft difft.exe'),
     'ssh': _fs('ssh ssh.exe'),
     'gpg': _fs('gpg gpg2 gpg.exe gpgsm ssh-keygen ssh-keygen.exe op-ssh-sign op-ssh-sign.exe')}
@@ -134,14 +134,13 @@ _SSH_BAD_OPTS = tuple('proxycommand localcommand permitlocalcommand knownhostsco
                       'remotecommand pkcs11provider securitykeyprovider'.split())
 _SSH_VAL_FLAGS = _fs('-F -i -p -o -l -c -b')
 _SSH_SAFE_CFG_RE = re.compile(r'^(?:/dev/null|none|~/.ssh/[A-Za-z0-9._-]+)$', re.I)
-_SAFE_CRED_EXACT = frozenset((
-    '!gh auth git-credential', '!glab auth git-credential', '!aws codecommit credential-helper $@',
-    'aws codecommit credential-helper $@', '/usr/local/share/gcm-core/git-credential-manager',
-    '/usr/local/bin/git-credential-manager', 'c:/program files/git/mingw64/bin/git-credential-manager.exe'))
-_SAFE_CRED_HELPERS = frozenset(('', 'cache', 'store', 'osxkeychain', 'manager', 'manager-core', 'wincred',
-                                'libsecret', 'netrc', 'git-credential-manager', 'git-credential-manager-core'))
-_SAFE_EXACT = {
-    ('merge', 'driver'): ('true',),
+_SAFE_CRED_EXACT = frozenset(('!gh auth git-credential', '!glab auth git-credential',
+    '!aws codecommit credential-helper $@', 'aws codecommit credential-helper $@',
+    '/usr/local/share/gcm-core/git-credential-manager', '/usr/local/bin/git-credential-manager',
+    'c:/program files/git/mingw64/bin/git-credential-manager.exe'))
+_SAFE_CRED_HELPERS = _fs('cache store osxkeychain manager manager-core wincred libsecret netrc '
+                         'git-credential-manager git-credential-manager-core') | {''}
+_SAFE_EXACT = {('merge', 'driver'): ('true',),
     ('include', 'path'): ('~/.gitconfig.local', '~/.gitconfig.user', '~/.config/git/config.local'),
     ('init', 'templatedir'): ('~/.git-templates', '~/.git_template', '~/.config/git/templates'),
     ('remote', 'uploadpack'): ('git-upload-pack', '/usr/bin/git-upload-pack', 'git upload-pack'),
@@ -151,7 +150,6 @@ _SAFE_ALIAS_SUBS = _fs('add branch checkout cherry-pick commit diff fetch log me
 _ALIAS_BAD_FLAGS = _fs('-c --config --config-env --exec-path --upload-pack --receive-pack '
                        '--template --extcmd -u -x -O --open-files-in-pager')
 _FILTER_LFS_RE = re.compile(r'^git-lfs(?:\.exe)?(?:\s+(?:clean|smudge|filter-process)\b|\s*$)', re.I)
-
 def _shlex_parts(s):
     try:
         return shlex.split(s)
@@ -170,10 +168,11 @@ def _is_safe_seq_sed(v):
     i += 1 if (i < len(parts) and parts[i] == '-e') else 0
     return i == len(parts) - 1 and bool(_SAFE_SED_SCRIPT_RE.match(parts[i]))
 def _is_safe_git_alias(v):
-    parts = None if (_HARD_META_RE.search(v) or '|' in v or '$' in v) else _shlex_parts(v[1:].strip())
-    if not parts or len(parts) < 2 or parts[0].lower() != 'git' or parts[1].lower() not in _SAFE_ALIAS_SUBS:
-        return False
-    return not any(t.split('=', 1)[0] in _ALIAS_BAD_FLAGS or (t.startswith('-c') and len(t) > 2) for t in parts[2:])
+    p = None if (_HARD_META_RE.search(v) or '|' in v or '$' in v) else _shlex_parts(v[1:].strip())
+    return (bool(p) and len(p) >= 2 and p[0].lower() == 'git' and p[1].lower() in _SAFE_ALIAS_SUBS
+            and not any(t.split('=', 1)[0] in _ALIAS_BAD_FLAGS or (t.startswith('-c') and len(t) > 2) for t in p[2:]))
+def _unquote_var(tok):
+    return tok[1:-1] if (len(tok) >= 3 and tok[0] == '"' == tok[-1] and _SHELL_VAR_RE.match(tok[1:-1])) else tok
 def _is_quiet_value(kind, v):
     v_low = v.lower()
     if kind == 'hookspath':
@@ -188,11 +187,10 @@ def _is_quiet_value(kind, v):
     if kind == 'tool_cmd':
         p = v.split()
         return not v or ('|' not in v and _trusted_prog(p[0], _QUIET_PROGS['editor'])
-                         and all(a in _SAFE_TOOL_OK for a in p[1:]))
-    if not v or (kind in ('editor', 'pager', 'askpass') and v_low in _INERT_BOOL):
-        return True
-    if kind == 'gpg' and v_low in ('/applications/1password.app/contents/macos/op-ssh-sign',
-                                   '/opt/1password/op-ssh-sign'):
+                         and all(_unquote_var(a) in _SAFE_TOOL_OK for a in p[1:]))
+    if not v or (kind in ('editor', 'pager', 'askpass') and v_low in _INERT_BOOL) or (
+            kind == 'gpg' and v_low in ('/applications/1password.app/contents/macos/op-ssh-sign',
+                                        '/opt/1password/op-ssh-sign')):
         return True
     segs = v.split('|') if kind == 'pager' else ([v] if '|' not in v else [])
     for seg in segs:
@@ -218,7 +216,8 @@ def _is_quiet_value(kind, v):
     return bool(segs)
 def _is_ask_value(kind, v):
     if kind == 'hookspath':
-        return v.rstrip('/\\') in ('.husky', '.githooks', 'hooks', '.git-hooks')
+        h = v[2:] if v.startswith(('./', '.\\')) else v
+        return h.rstrip('/\\') in ('.husky', '.githooks', 'hooks', '.git-hooks')
     if not v or _HARD_META_RE.search(v) or '|' in v:
         return False
     parts = v.split()
@@ -228,7 +227,7 @@ def _is_ask_value(kind, v):
     if (not _BARE_PROG_RE.match(prog) or low.endswith(_SCRIPT_EXTS) or stem in _DENY_PROGS
             or _DENY_INTERP_RE.match(stem) or low in qset):
         return False
-    return all(_PLAIN_FLAG_RE.match(a) or _SHELL_VAR_RE.match(a) for a in parts[1:])
+    return all(_PLAIN_FLAG_RE.match(a) or _SHELL_VAR_RE.match(_unquote_var(a)) for a in parts[1:])
 def classify_git_config_key(section, sub, key, value, from_env=False):
     """Single source of truth for exec-capable git config keys -> (None|'ask'|'deny', reason)."""
     sec, sub_l, key_l = section.lower(), (sub or '').lower(), key.lower()
@@ -250,16 +249,14 @@ def classify_git_config_key(section, sub, key, value, from_env=False):
         ok = not from_env and (not v or (not _HARD_META_RE.search(v) and bool(_FILTER_LFS_RE.match(v))))
         return (None, '') if ok else deny
     if sec == 'alias' or (sec, key_l) == ('submodule', 'update'):
-        bad = from_env or (v.startswith('!') and (sec != 'alias' or not _is_safe_git_alias(v)))
-        return deny if bad else (None, '')
+        return deny if from_env or (v.startswith('!') and (sec != 'alias' or not _is_safe_git_alias(v))) else (None, '')
     if (sec, key_l) in _SAFE_EXACT and (bool(sub_l) == (sec in ('merge', 'remote'))):
         ok = not from_env and (not v or v in _SAFE_EXACT[(sec, key_l)] or v_low in _SAFE_EXACT[(sec, key_l)])
         return (None, '') if ok else deny
     if ((not sub_l and (sec, key_l) in GIT_ALWAYS_DENY_EXACT) or (sub_l and (sec, key_l) in GIT_ALWAYS_DENY_SUB)
             or (sec == 'lfs' and sub_l.startswith('customtransfer.') and key_l == 'path')):
         return deny if (from_env or v) else (None, '')
-    vj = _VJ_KEYS.get((sec, key_l)) or (
-        'pager' if sec == 'pager' and not sub_l else
+    vj = _VJ_KEYS.get((sec, key_l)) or ('pager' if sec == 'pager' and not sub_l else
         'tool_cmd' if sec in ('mergetool', 'difftool') and sub_l and key_l == 'cmd' else
         'textconv' if sec == 'diff' and sub_l and key_l == 'textconv' else None)
     if vj is None or (not from_env and _is_quiet_value(vj, v)):
@@ -268,36 +265,36 @@ def classify_git_config_key(section, sub, key, value, from_env=False):
 def _classify_raw(raw_key, value, from_env=False):
     p = raw_key.strip().split('.')
     return classify_git_config_key(p[0], '.'.join(p[1:-1]), p[-1], value, from_env) if len(p) >= 2 else (None, '')
-
 # --- Token-anywhere git CLI and environment detector -------------------------
 _ENV_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
-_GIT_HINT_RE = re.compile(r'g[\'"\\]*i[\'"\\]*t|\bgh(?:\.exe)?\b', re.I)
 _LINE_CONT_RE = re.compile(r'\\\r?\n')
 _BACKTICK_RE = re.compile(r'(?<!\\)`([^`]+)`')
 _STMT_SEPS = frozenset({';', '|', '&', '(', ')', '{', '}'})
 _SAFE_CFG_FILES = frozenset(('', '/dev/null', 'nul', '~/.gitconfig', '$home/.gitconfig', '${home}/.gitconfig'))
+# Prefix-assignment scope: every var in _GIT_ENV_TO_KEY (including EDITOR, VISUAL, PAGER, SSH_ASKPASS) is
+# checked on any command because build tools can call git. HOME and XDG_CONFIG_HOME apply only to git.
 _GIT_ENV_TO_KEY = dict(p.split(':') for p in (
     'git_ssh_command:core.sshcommand git_ssh:core.sshcommand git_editor:core.editor '
     'git_sequence_editor:sequence.editor editor:core.editor visual:core.editor git_pager:core.pager '
     'pager:core.pager git_external_diff:diff.external git_askpass:core.askpass ssh_askpass:core.askpass '
     'git_proxy_command:core.gitproxy git_template_dir:init.templatedir').split())
+_HINT_VARS = '|'.join(sorted(k for k in _GIT_ENV_TO_KEY if 'git' not in k))
+_GIT_HINT_RE = re.compile(rf'g[\'"\\]*i[\'"\\]*t|\bgh(?:\.exe)?\b|\b(?:{_HINT_VARS})\b', re.I)
 _GIT_GLOBAL_VAL = _fs('-C --git-dir --work-tree --namespace --super-prefix --attr-source')
 _GIT_NON_CFG_SUBS = _fs('log show diff-tree whatchanged commit grep')
 _GIT_CFG_READ = _fs('--get --get-all --get-regexp --get-urlmatch --list -l --unset --unset-all '
                     '--edit -e --show-origin --show-scope')
 _GIT_CFG_READ_SUBS = _fs('get list unset edit')
 _GIT_CFG_VAL = _fs('-f --file --blob --type --default --get-color --get-colorbool --value --comment')
-_SUB_EXEC_FLAGS = {(s, f): k for s, f, k in (p.split(':') for p in (
-    'clone:--template:init.templatedir init:--template:init.templatedir clone:-u:remote.x.uploadpack '
-    'clone:--upload-pack:remote.x.uploadpack fetch:--upload-pack:remote.x.uploadpack '
-    'pull:--upload-pack:remote.x.uploadpack ls-remote:--upload-pack:remote.x.uploadpack '
-    'fetch-pack:--exec:remote.x.uploadpack fetch-pack:--upload-pack:remote.x.uploadpack '
-    'send-pack:--exec:remote.x.receivepack send-pack:--receive-pack:remote.x.receivepack '
-    'archive:--exec:remote.x.uploadpack push:--receive-pack:remote.x.receivepack push:--exec:remote.x.receivepack '
-    'difftool:-x:difftool.x.cmd difftool:--extcmd:difftool.x.cmd grep:-O:core.pager '
-    'grep:--open-files-in-pager:core.pager daemon:--access-hook:hook.access.command').split())}
+_SUB_KEY = {'t': 'init.templatedir', 'u': 'remote.x.uploadpack', 'r': 'remote.x.receivepack',
+            'd': 'difftool.x.cmd', 'p': 'core.pager', 'h': 'hook.access.command'}
+_SUB_EXEC_FLAGS = {(s, f): _SUB_KEY[k] for s, f, k in (p.split(':') for p in (
+    'clone:--template:t init:--template:t clone:-u:u clone:--upload-pack:u fetch:--upload-pack:u '
+    'pull:--upload-pack:u ls-remote:--upload-pack:u fetch-pack:--exec:u fetch-pack:--upload-pack:u '
+    'send-pack:--exec:r send-pack:--receive-pack:r archive:--exec:u push:--receive-pack:r push:--exec:r '
+    'difftool:-x:d difftool:--extcmd:d grep:-O:p grep:--open-files-in-pager:p daemon:--access-hook:h').split())}
+_ATTACHED_EXEC_FLAGS = frozenset((('grep', '-O'), ('grep', '--open-files-in-pager')))
 _TRACKED_SUBS = _GIT_NON_CFG_SUBS | {sub for sub, _ in _SUB_EXEC_FLAGS} | {'config'}
-
 def _norm_word(val, glued_eq=False):
     if _WIN_PATH_RE.search(val):
         return val.replace('\\', '/')
@@ -305,10 +302,16 @@ def _norm_word(val, glued_eq=False):
         return _BS_UNESC_RE.sub(r'\1', val + '=')[:-1]
     return _BS_UNESC_RE.sub(r'\1', val) if '\\' in val else val
 def _norm_tokens(tokens, eq_glued):
-    n, g = len(tokens), eq_glued.get
-    return [(k, _norm_word(v, i + 1 < n and tokens[i + 1] == ('symbol', '=') and g(i + 1, (False, False))[0]))
-            if k == 'word' else (k, v.replace('\\', '/') if k in ('string', 'double') and _WIN_PATH_RE.search(v) else v)
-            for i, (k, v) in enumerate(tokens)]
+    out, n = [], len(tokens)
+    for i, (k, v) in enumerate(tokens):
+        if k == 'word':
+            glued = i + 1 < n and tokens[i + 1] == ('symbol', '=') and eq_glued.get(i + 1, (False, False))[0]
+            out.append((k, _norm_word(v, glued)))
+        elif k in ('string', 'double') and _WIN_PATH_RE.search(v):
+            out.append((k, v.replace('\\', '/')))
+        else:
+            out.append((k, v))
+    return out
 def _hit(verdict, key, source='-c'):
     if not verdict:
         return None
@@ -371,35 +374,32 @@ def _check_git_argv(tokens, start, stop, eq_glued, initial_subcmd=None):
     best, subcmd, i = None, initial_subcmd, start
     while i < stop and tokens[i][1] != '--':
         word, nxt = _read_glued(tokens, i, stop, eq_glued)
-        tok = word.split('=', 1)[0]
-        if subcmd not in _GIT_NON_CFG_SUBS:
-            short_c = tok.startswith('-c') and len(tok) > 2
-            if tok == '-c' or (tok == '--config' and subcmd in ('clone', 'init')) or short_c:
-                rhs = word[2:] if short_c else (word.split('=', 1)[1] if '=' in word else '')
-                rhs, nxt = _read_glued(tokens, nxt, stop, eq_glued) if (not rhs and nxt < stop) else (rhs, nxt)
-                if '=' in rhs:
-                    best = _merge(best, _hit(_classify_raw(*rhs.split('=', 1))[0], rhs.split('=', 1)[0]))
-                i = nxt
-                continue
-            if tok == '--config-env':
-                rhs, nxt = _flag_rhs(word, tokens, nxt, stop, eq_glued)
-                k = rhs.split('=', 1)[0]
-                best = _merge(best, _hit(_classify_raw(k, '', True)[0], k, '--config-env')) if rhs else best
-                i = nxt
-                continue
-            if tok == '--exec-path' and '=' in word and word.split('=', 1)[1].strip():
-                return _hit('deny', '--exec-path', 'flag')
-        if subcmd is None and tok in _GIT_GLOBAL_VAL:
-            i = nxt if '=' in word else min(stop, nxt + 1)
-            continue
-        if subcmd is None and not word.startswith('-') and word.lower() in _TRACKED_SUBS:
+        tok, cfg_ok = word.split('=', 1)[0], subcmd not in _GIT_NON_CFG_SUBS
+        short_c = cfg_ok and tok.startswith('-c') and len(tok) > 2
+        if cfg_ok and (tok == '-c' or (tok == '--config' and subcmd in ('clone', 'init')) or short_c):
+            rhs = word[2:] if short_c else (word.split('=', 1)[1] if '=' in word else '')
+            rhs, nxt = _read_glued(tokens, nxt, stop, eq_glued) if (not rhs and nxt < stop) else (rhs, nxt)
+            if '=' in rhs:
+                best = _merge(best, _hit(_classify_raw(*rhs.split('=', 1))[0], rhs.split('=', 1)[0]))
+        elif cfg_ok and tok == '--config-env':
+            rhs, nxt = _flag_rhs(word, tokens, nxt, stop, eq_glued)
+            k = rhs.split('=', 1)[0]
+            best = _merge(best, _hit(_classify_raw(k, '', True)[0], k, '--config-env')) if rhs else best
+        elif cfg_ok and tok == '--exec-path' and '=' in word and word.split('=', 1)[1].strip():
+            return _hit('deny', '--exec-path', 'flag')
+        elif subcmd is None and tok in _GIT_GLOBAL_VAL:
+            nxt = nxt if '=' in word else min(stop, nxt + 1)
+        elif subcmd is None and not word.startswith('-') and word.lower() in _TRACKED_SUBS:
             subcmd = word.lower()
             if subcmd == 'config':
                 return _check_git_config_args(tokens, nxt, stop, eq_glued, best)
         elif (subcmd, tok) in _SUB_EXEC_FLAGS or (
             len(tok) > 2 and tok[0] == '-' and tok[1] != '-' and (subcmd, tok[:2]) in _SUB_EXEC_FLAGS):
             fk = tok if (subcmd, tok) in _SUB_EXEC_FLAGS else tok[:2]
-            rhs, nxt = (word[2:], nxt) if fk != tok else _flag_rhs(word, tokens, nxt, stop, eq_glued)
+            if fk != tok or (subcmd, fk) in _ATTACHED_EXEC_FLAGS:
+                rhs = word[2:] if fk != tok else (word.split('=', 1)[1] if '=' in word else '')
+            else:
+                rhs, nxt = _flag_rhs(word, tokens, nxt, stop, eq_glued)
             if rhs.strip():
                 best = _merge(best, _hit(_classify_raw(_SUB_EXEC_FLAGS[(subcmd, fk)], rhs)[0], fk, subcmd))
         i = nxt
@@ -488,10 +488,9 @@ def _scan_git_tokens(command, ps, depth=0):
                 while k < stmt_end:
                     w, k = _read_glued(tokens, k, stmt_end, eq_glued)
                     t = w.split('=', 1)[0]
-                    if t.startswith('-S') and len(t) > 2:
-                        add(sub_scan(w[2:]))
-                    elif t in ('-S', '--split-string'):
-                        rhs, k = _flag_rhs(w, tokens, k, stmt_end, eq_glued)
+                    if t in ('-S', '--split-string') or (t.startswith('-S') and len(t) > 2):
+                        rhs, k = (
+                            (w[2:], k) if len(t) > 2 and t[1] == 'S' else _flag_rhs(w, tokens, k, stmt_end, eq_glued))
                         add(sub_scan(rhs))
             if kind == 'word' and name in ps._PS_SHELL:
                 add(sub_scan(next((tokens[k + 1][1] for k in range(cur + 1, stmt_end - 1)
@@ -507,7 +506,8 @@ def _scan_git_tokens(command, ps, depth=0):
                 break
             if not checked_emb and kind == 'word':
                 checked_emb = True
-                [add(sub_scan(sub)) for sub, _ in ps._ps_embedded_programs(tokens, cur, stmt_end)]
+                for sub, _ in ps._ps_embedded_programs(tokens, cur, stmt_end):
+                    add(sub_scan(sub))
             cur += 1
         if best and best[0] == 'deny':
             return best

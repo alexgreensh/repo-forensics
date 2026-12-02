@@ -38,6 +38,8 @@ Created by Alex Greenshpun.
 
 import json
 import os
+import re
+import shlex
 import sys
 
 # --- Adapters ---------------------------------------------------------------
@@ -482,3 +484,94 @@ def check_install_integrity(root, required_rel=PRE_SCAN_REL):
                 "claims it".format(required_rel, root))
 
     return INTEGRITY_OK, ""
+
+
+# --- Missing pre_scan_extras.py fallback ------------------------------------
+
+_FALLBACK_DENY_PROGS = frozenset(("git", "git.exe", "gh", "gh.exe", "npx", "bunx", "uvx", "pipx"))
+_FALLBACK_RUNNER_SUBS = {
+    "pnpm": frozenset(("dlx", "create")),
+    "yarn": frozenset(("dlx", "create")),
+    "npm": frozenset(("exec", "x", "create", "init")),
+    "bun": frozenset(("x",)),
+    "uv": frozenset(("run", "tool")),
+}
+_FALLBACK_WRAPPERS = frozenset((
+    "env", "sudo", "doas", "command", "builtin", "nohup", "nice", "exec",
+    "xargs", "timeout", "gtimeout", "stdbuf", "caffeinate", "xcrun", "arch",
+))
+_FALLBACK_KEYWORDS = frozenset(("if", "then", "elif", "else", "do", "while", "until", "for", "!", "time", "coproc"))
+_FALLBACK_ENV_VARS = frozenset(("EDITOR", "VISUAL", "PAGER", "SSH_ASKPASS"))
+_FALLBACK_ENV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+_FALLBACK_MSG = "[repo-forensics] BLOCKED: pre_scan_extras.py is missing; cannot verify command safely."
+
+
+def missing_extras_fallback(executable, install_matched=False):
+    """Fail closed on installs, git/gh, and runners when pre_scan_extras is absent.
+
+    Matches executable positions and env assignments rather than raw substrings so
+    ordinary commands like `pwd`, `printf digital`, and `npm --version` stay allowed.
+    """
+    if install_matched:
+        return "git_exec_config", _FALLBACK_MSG
+    try:
+        lex = shlex.shlex(executable, posix=True, punctuation_chars=";&|()")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        tokens = list(lex)
+    except ValueError:
+        tokens = [t.strip("'\"") for t in executable.split()]
+    stmts, cur = [], []
+    for tok in tokens:
+        if tok in ("\n", "{", "}") or (tok and set(tok) <= set(";&|()")):
+            if cur:
+                stmts.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        stmts.append(cur)
+    for stmt in stmts:
+        i = 0
+        while i < len(stmt):
+            tok = stmt[i]
+            if tok in _FALLBACK_KEYWORDS:
+                i += 1
+                continue
+            if tok in ("<", ">", ">>", "2>", "1>", "&>", "<<<"):
+                i += 2
+                continue
+            if tok[0] in "<>" or (len(tok) >= 2 and tok[0].isdigit() and tok[1] in "<>"):
+                i += 1
+                continue
+            env_m = _FALLBACK_ENV_RE.match(tok)
+            if env_m:
+                var = env_m.group(1).upper()
+                if var.startswith("GIT_") or var in _FALLBACK_ENV_VARS:
+                    return "git_exec_config", _FALLBACK_MSG
+                i += 1
+                continue
+            base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if base in ("export", "declare", "typeset"):
+                for arg in stmt[i + 1:]:
+                    if arg.startswith("-"):
+                        continue
+                    var = arg.split("=", 1)[0].upper()
+                    if var.startswith("GIT_") or var in _FALLBACK_ENV_VARS:
+                        return "git_exec_config", _FALLBACK_MSG
+                break
+            if base in _FALLBACK_WRAPPERS:
+                i += 1
+                while i < len(stmt) and stmt[i].startswith("-"):
+                    i += 1
+                if base in ("timeout", "gtimeout") and i < len(stmt) and re.match(r"^\d", stmt[i]):
+                    i += 1
+                continue
+            if base in _FALLBACK_DENY_PROGS:
+                return "git_exec_config", _FALLBACK_MSG
+            if base in _FALLBACK_RUNNER_SUBS:
+                sub = next((t.lower() for t in stmt[i + 1:] if not t.startswith("-")), "")
+                if sub in _FALLBACK_RUNNER_SUBS[base]:
+                    return "git_exec_config", _FALLBACK_MSG
+            break
+    return None, None
