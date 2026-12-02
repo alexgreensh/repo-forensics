@@ -48,7 +48,7 @@ def _user_gate(tmp_path):
 
 
 def _run_gate(tmp_path, command, shell_cmd="git status"):
-    env = _lane_env(tmp_path, {"REPO_FORENSICS_DISABLE_REFRESH": "1"})
+    env = _lane_env(tmp_path, {"REPO_FORENSICS_DISABLE_REFRESH": "1", "CURSOR_HOME": str(tmp_path / "cursor-home")})
     return _run_pg(["/bin/sh", "-c", command], tmp_path, env, input_text=_gate_payload(shell_cmd))
 
 
@@ -81,7 +81,7 @@ def test_r7_1_user_uninstall_keeps_healthy_project_gate_allowing(tmp_path):
     _install(tmp_path, root, "user", project)
     _install(tmp_path, root, "user", project, "--uninstall")
     cfg = json.loads((project / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
-    res = _run_gate(tmp_path, cfg["hooks"]["beforeShellExecution"][0]["command"])
+    res = _run_gate(project, cfg["hooks"]["beforeShellExecution"][0]["command"])
     assert (_verdict(res), res.returncode) == ("allow", 0), (res.stdout, res.stderr)
 
 
@@ -110,8 +110,7 @@ def test_r7_1_legacy_manifest_without_scopes_survives_project_uninstall(tmp_path
     # Downgrade the user scope to a pre-scope install: legacy command, shared manifest.
     user_cfg = tmp_path / "cursor-home" / "hooks.json"
     user_cfg.write_text(re.sub(r" REPO_FORENSICS_SCOPE=\S+", "", user_cfg.read_text()))
-    own, = root.glob("install-manifest.user-*.json")
-    own.rename(root / "install-manifest.json")
+    (user_cfg.parent / "repo-forensics-manifest.json").rename(root / "install-manifest.json")
     _install(tmp_path, root, "project", project)
     _install(tmp_path, root, "project", project, "--uninstall")
     res = _run_gate(tmp_path, _user_gate(tmp_path))
@@ -128,7 +127,7 @@ def test_r7_1_owner_release_never_drops_a_tampered_file_from_the_claims(tmp_path
     claimed = root / "skills" / "repo-forensics" / "scripts" / "pre_scan.py"
     claimed.unlink()  # tamper after install
     _install(tmp_path, root, "project", project, "--uninstall")
-    own, = root.glob("install-manifest.user-*.json")
+    own = tmp_path / "cursor-home" / "repo-forensics-manifest.json"
     data = json.loads(own.read_text(encoding="utf-8"))
     assert "skills/repo-forensics/scripts/pre_scan.py" in data["files"], data
     res = _run_gate(tmp_path, _user_gate(tmp_path))

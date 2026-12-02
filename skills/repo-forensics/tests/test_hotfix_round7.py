@@ -223,10 +223,8 @@ def _installed_root(tmp_path, name="installed", scanner=True, manifest=True):
     root = tmp_path / name
     scripts = root / "skills" / "repo-forensics" / "scripts"
     scripts.mkdir(parents=True)
-    for fname in ("cursor_pre_scan.py", "_safe_exec.py", "hook_adapter.py", "cursor_hook.py"):
-        src = os.path.join(SCRIPTS_DIR, fname)
-        if os.path.isfile(src):
-            shutil.copy2(src, scripts / fname)
+    for fname in ("cursor_pre_scan.py", "_cursor_scope.py", "_safe_exec.py", "hook_adapter.py", "cursor_hook.py"):
+        shutil.copy2(os.path.join(SCRIPTS_DIR, fname), scripts / fname)
     if scanner:
         (scripts / "pre_scan.py").write_text(STUB_SCANNER, encoding="utf-8")
     for stem in ("auto_scan", "session_scan"):

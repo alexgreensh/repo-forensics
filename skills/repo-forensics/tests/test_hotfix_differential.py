@@ -829,7 +829,7 @@ def _make_stub_cursor_plugin_root(tmp_path):
     root = tmp_path / "cursor_plugin"
     scripts = root / "skills" / "repo-forensics" / "scripts"
     scripts.mkdir(parents=True)
-    for fname in ("cursor_pre_scan.py", "_safe_exec.py", "hook_adapter.py"):
+    for fname in ("cursor_pre_scan.py", "_cursor_scope.py", "_safe_exec.py", "hook_adapter.py"):
         shutil.copy2(os.path.join(SCRIPTS_DIR, fname), scripts / fname)
     (scripts / "pre_scan.py").write_text(
         "import json, sys\n"
@@ -842,7 +842,6 @@ def _make_stub_cursor_plugin_root(tmp_path):
         "sys.exit(0)\n",
         encoding="utf-8",
     )
-    # The installer always writes this; the installed gate denies without it.
     (root / "install-manifest.json").write_text('{"files": []}', encoding="utf-8")
     return root
 

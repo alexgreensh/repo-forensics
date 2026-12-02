@@ -30,13 +30,17 @@ Usage:
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+_SCRIPTS = Path(__file__).resolve().parent
+sys.path[:0] = [str(_SCRIPTS), str(_SCRIPTS.parent / "skills" / "repo-forensics" / "scripts")]
+from _cursor_lock import scope_lock
+from _cursor_scope import LEGACY, MANIFEST, SCOPE_ARG, config_dir, find_manifest, old_manifest, old_scope_id
 
 MARKER = "repo-forensics"
 OWNERSHIP_MARKER = "REPO_FORENSICS_MANAGED=1"
@@ -59,7 +63,7 @@ HOOK_EVENTS = (
 # Files the installed hooks depend on at runtime, relative to the plugin root.
 # This is the R8 tamper oracle: if one of these is gone while the manifest still
 # claims it, the blocking wrapper denies instead of degrading to approve.
-INSTALL_MANIFEST_NAME = "install-manifest.json"
+INSTALL_MANIFEST_NAME = LEGACY
 MANIFEST_FILES = (
     "hooks/cursor/run_pre_scan.sh",
     "hooks/cursor/run_auto_scan.sh",
@@ -71,6 +75,7 @@ MANIFEST_FILES = (
     # hook actually launches, so it belongs in the R8 tamper oracle: deleting it
     # while the manifest claims it must DENY, not silently degrade to approve.
     "skills/repo-forensics/scripts/cursor_pre_scan.py",
+    "skills/repo-forensics/scripts/_cursor_scope.py",
     "skills/repo-forensics/scripts/cursor_hook.py",
     "skills/repo-forensics/scripts/pre_scan.py",
     "skills/repo-forensics/scripts/auto_scan.py",
@@ -98,10 +103,7 @@ def _dq(value):
 
 
 def _cursor_config_path(scope="user"):
-    if scope == "project":
-        return Path.cwd() / ".cursor" / "hooks.json"
-    home = Path(os.environ.get("CURSOR_HOME", Path.home() / ".cursor"))
-    return home / "hooks.json"
+    return config_dir(scope) / "hooks.json"
 
 
 # The cross-platform Python gate that replaces the bash-only
@@ -155,10 +157,8 @@ def _root_arg(root):
 def _managed_hooks(root=None, scope_id=None):
     """The hook entries this installer owns, with the plugin root baked in.
 
-    Every event uses the same platform-neutral form: interpreter, -I, a Python
-    entrypoint, then the ownership marker, the scope id (which names the gate's
-    own manifest) and the authoritative plugin root as arguments. No POSIX env
-    assignment and no bash. No *scope_id* gives the legacy form (shared manifest).
+    Each entry carries the interpreter, isolated-mode flag, Python entrypoint,
+    ownership marker, scope and plugin root. An absent scope selects the legacy format.
     """
     raw_root = _repo_root() if root is None else Path(root)
     exe = _quote_interpreter(_gate_interpreter())
@@ -335,43 +335,23 @@ def _atomic_write_config(path, config):
 
 # --- install manifest (R8, O7) ---------------------------------------------
 
-# Arguments a gate command carries so it can find its own scope's manifest.
-SCOPE_ARG = "REPO_FORENSICS_SCOPE="
-
-
-def _scope_id(scope):
-    """'<scope>-<sha256(realpath(install root))[:16]>' for this scope's install root.
-
-    The install root is the project directory (project) or the Cursor home (user).
-    realpath maps every spelling of one root, symlinked or physical, to one id.
-    """
-    base = Path.cwd() if scope == "project" else _cursor_config_path("user").parent
-    real = os.path.realpath(os.fspath(base)).encode("utf-8", "surrogateescape")
-    return f"{scope}-{hashlib.sha256(real).hexdigest()[:16]}"
-
-
 def scope_manifest_path(root, scope):
-    """The manifest file owned by *scope* (installed from the current directory)."""
-    plugin_root = Path(root) if root else _repo_root()
-    return plugin_root / f"install-manifest.{_scope_id(scope)}.json"
+    return config_dir(scope) / MANIFEST
 
 
 def write_install_manifest(root=None, scope_id=None):
-    """Record which files the installed hooks expect to find at runtime.
-
-    Each scope owns one file, named by its scope id, holding the full list
-    computed at that install; nothing is ever read back and merged, so no
-    install or uninstall can drop another scope's claims. Only files that exist
-    are recorded: claiming a file never shipped would make every later command a
-    tamper denial. No *scope_id* writes the legacy single manifest.
-    """
+    """Record files present at install, beside hooks.json for current scope selectors."""
     plugin_root = Path(root) if root else _repo_root()
     present = [rel for rel in MANIFEST_FILES if (plugin_root / rel).is_file()]
     payload = {"schema_version": "1.0", "plugin": "repo-forensics", "adapter": "cursor",
                "files": present}
-    name = f"install-manifest.{scope_id}.json" if scope_id else INSTALL_MANIFEST_NAME
-    manifest_path = plugin_root / name
-    fd, tmp = tempfile.mkstemp(prefix=".repo-forensics.", dir=os.fspath(plugin_root))
+    if scope_id in ("project", "user"):
+        manifest_path = scope_manifest_path(root, scope_id)
+    elif scope_id:
+        manifest_path = old_manifest(plugin_root, scope_id)
+    else:
+        manifest_path = plugin_root / INSTALL_MANIFEST_NAME
+    fd, tmp = tempfile.mkstemp(prefix=".repo-forensics.", dir=os.fspath(manifest_path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
@@ -393,11 +373,14 @@ def write_install_manifest(root=None, scope_id=None):
 
 def install(scope="user", root=None):
     path = _cursor_config_path(scope)
-    config = _load_config(path)
+    with scope_lock(path.parent):
+        return _install_locked(path, scope, root)
 
-    scope_id = _scope_id(scope)
+
+def _install_locked(path, scope, root):
+    config = _load_config(path)
     hooks = _strip_ours(config.get("hooks", {}))
-    for event, entries in _managed_hooks(root, scope_id).items():
+    for event, entries in _managed_hooks(root, scope).items():
         hooks.setdefault(event, [])
         if not isinstance(hooks[event], list):
             raise ValueError(f"refusing to install: existing hooks.{event} is not a list")
@@ -415,8 +398,10 @@ def install(scope="user", root=None):
 
     # This scope's manifest lands before the commands that need it, so a gate
     # never sees its own command without its own manifest.
-    manifest_path, missing = write_install_manifest(root, scope_id)
+    manifest_path, missing = write_install_manifest(root, scope)
     backup = _atomic_write_config(path, config)
+    # Retire the former location after switching hooks, while its pre-move id is known.
+    _remove_old_manifest(scope, root)
 
     print(f"[repo-forensics] Hooks installed to {path}")
     print("[repo-forensics] 3 hooks active: beforeShellExecution (IOC gate, blocking), "
@@ -436,7 +421,13 @@ def install(scope="user", root=None):
 
 def uninstall(scope="user", root=None):
     path = _cursor_config_path(scope)
+    with scope_lock(path.parent):
+        return _uninstall_locked(path, scope, root)
+
+
+def _uninstall_locked(path, scope, root):
     if not path.exists():
+        _release_manifest(scope, root)
         print(f"[repo-forensics] No Cursor hooks.json found at {path}")
         return 0
 
@@ -453,20 +444,16 @@ def uninstall(scope="user", root=None):
     return 0
 
 
-def _release_manifest(scope, root=None):
-    """Delete only this scope's own manifest (O7).
+def _remove_old_manifest(scope, root):
+    path = old_manifest(root or _repo_root(), old_scope_id(scope))
+    if os.path.lexists(path):
+        path.unlink(missing_ok=True)
 
-    No other scope's file is read or written. The legacy shared manifest is kept:
-    pre-scope gates may still depend on it, and a leftover file is harmless.
-    """
-    manifest_path = scope_manifest_path(root, scope)
-    try:
-        manifest_path.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        print(f"[repo-forensics] WARNING: could not remove {manifest_path}: {exc}",
-              file=sys.stderr)
+
+def _release_manifest(scope, root=None):
+    """Pre-scope gates can still depend on the shared plugin-root manifest."""
+    scope_manifest_path(root, scope).unlink(missing_ok=True)
+    _remove_old_manifest(scope, root)
 
 
 def _verify_config(config, root=None, scope="user"):
@@ -475,7 +462,16 @@ def _verify_config(config, root=None, scope="user"):
     if not isinstance(hooks, dict):
         return errors
 
-    managed = _managed_hooks(root, _scope_id(scope))
+    # Verify the manifest selected by the installed command, including older formats.
+    selector = scope
+    for previous in (old_scope_id(scope), None):
+        entry = _managed_hooks(root, previous)["beforeShellExecution"][0]
+        actual = hooks.get("beforeShellExecution")
+        if isinstance(actual, list) and any(isinstance(e, dict) and e.get("command") == entry["command"]
+                                            for e in actual):
+            selector = previous
+            break
+    managed = _managed_hooks(root, selector)
     for event, entries in managed.items():
         actual_entries = hooks.get(event)
         if not isinstance(actual_entries, list):
@@ -495,7 +491,7 @@ def _verify_config(config, root=None, scope="user"):
         if not wrapper.is_file():
             errors.append(f"managed hook script missing: {wrapper}")
 
-    manifest_path = scope_manifest_path(root, scope)
+    manifest_path = find_manifest(plugin_root, selector)
     if not manifest_path.is_file():
         errors.append(f"install manifest missing: {manifest_path} "
                       f"(the blocking hook cannot tell tampering from absence without it)")
@@ -541,7 +537,7 @@ def main(argv=None):
         if args.uninstall:
             return uninstall(args.scope, args.root)
         return install(args.scope, args.root)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"[repo-forensics] {exc}", file=sys.stderr)
         return 1
 

@@ -53,6 +53,7 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import _safe_exec
+from _cursor_scope import MANIFEST, SCOPE_ARG, find_manifest
 
 # One-process latch window: a burst of parallel commands bootstraps the refresh
 # daemon once, not N times (mirrors the bash wrapper's 4h window).
@@ -71,26 +72,9 @@ def _installed_root():
     return None
 
 
-_SCOPE_ID = re.compile(r"\A(?:user|project)-[0-9a-f]{16}\Z")
-
-
 def _installed_manifest(plugin_root):
-    """The manifest this gate's own scope wrote (O7), else the legacy shared one.
-
-    The installer bakes REPO_FORENSICS_SCOPE=<scope id> into each command and
-    writes install-manifest.<scope id>.json. A gate installed before scopes
-    existed (no argument), or whose scope file is absent, falls back to the
-    legacy install-manifest.json; a missing manifest is still a deny.
-    """
-    legacy = os.path.join(plugin_root, "install-manifest.json")
-    for arg in sys.argv[1:]:
-        if arg.startswith("REPO_FORENSICS_SCOPE="):
-            scope_id = arg.split("=", 1)[1]
-            if _SCOPE_ID.match(scope_id):
-                own = os.path.join(plugin_root, "install-manifest.%s.json" % scope_id)
-                if os.path.lexists(own):
-                    return own
-    return legacy
+    selector = next((a[len(SCOPE_ARG):] for a in sys.argv[1:] if a.startswith(SCOPE_ARG)), None)
+    return os.fspath(find_manifest(plugin_root, selector))
 
 
 def _manifest_valid(path):
@@ -441,7 +425,7 @@ def _resolve_python():
     return None
 
 
-def _run_gate(script_path, stdin_bytes, plugin_root=None):
+def _run_gate(script_path, stdin_bytes, plugin_root, manifest):
     """Run pre_scan.py --adapter cursor with the resolved interpreter, feeding it
     the original stdin. Returns (stdout_text, returncode). We DO NOT route
     through hooks/python-launcher.sh at runtime: we are already under a resolved
@@ -463,14 +447,14 @@ def _run_gate(script_path, stdin_bytes, plugin_root=None):
             tmp_home = "/var/empty" if os.name != "nt" else tempfile.gettempdir()
             _warn("[repo-forensics] Relative HOME ignored; mktemp failed, using fallback for pre-scan.")
     child_env = _safe_exec.sanitize_child_env(relative_home_dir=tmp_home)
-    if plugin_root:
-        child_env["CLAUDE_PLUGIN_ROOT"] = plugin_root  # the scanner uses the root we checked
-        # ...and the manifest we checked, so its tamper oracle reads this scope's claims.
-        child_env["REPO_FORENSICS_INSTALL_MANIFEST"] = os.path.basename(
-            _installed_manifest(plugin_root))
+    args = ["-I", script_path, "--adapter", "cursor"]
+    child_env["CLAUDE_PLUGIN_ROOT"] = plugin_root
+    child_env["REPO_FORENSICS_INSTALL_MANIFEST"] = os.path.basename(manifest)
+    if os.path.basename(manifest) == MANIFEST:
+        args.extend(["--cursor-manifest", os.path.abspath(manifest)])
     try:
         proc = subprocess.run(
-            interp + ["-I", script_path, "--adapter", "cursor"],
+            interp + args,
             input=stdin_bytes,
             stdout=subprocess.PIPE,
             stderr=None,  # inherit: scanner diagnostics go to our stderr
@@ -573,7 +557,7 @@ def main():
     except (OSError, ValueError):
         stdin_bytes = b""
 
-    out, rc = _run_gate(script, stdin_bytes, plugin_root)
+    out, rc = _run_gate(script, stdin_bytes, plugin_root, manifest)
 
     log_path = os.environ.get("REPO_FORENSICS_HOOK_LOG")
     if log_path:
