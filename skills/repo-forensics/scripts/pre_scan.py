@@ -95,7 +95,6 @@ class _PmPattern:
         return None
 
 
-
 # Composer (Symfony console) accepts any unambiguous command prefix plus the
 # aliases r / i / u / upgrade, so `composer req x`, `composer i`, `composer u`
 # reach the same code as the full names. Each abbreviation is a chain of
@@ -586,10 +585,7 @@ def _ps_tokens(command, dialect='shell'):
     escapes from names and join escaped line continuations. Comments are inert.
     """
     tokens = _PsTokens()
-    tokens.eq_glued = {}
-    nesting = fragments = 0
-    last_end = -1
-    parts = []
+    tokens.eq_glued, tokens.raw_words, nesting, fragments, last_end, parts = {}, {}, 0, 0, -1, []
     def finish_word():
         if parts:
             tokens[-1] = tokens[-1][0], ''.join(parts)
@@ -649,7 +645,8 @@ def _ps_tokens(command, dialect='shell'):
                 continue
             sub = _ps_tokens(command[i + 1:end], dialect)
             tokens.append(('symbol', '('))
-            tokens.eq_glued.update({len(tokens) + k: v for k, v in sub.eq_glued.items()})
+            for dst, src in ((tokens.eq_glued, sub.eq_glued), (tokens.raw_words, sub.raw_words)):
+                dst.update({len(tokens) + k: v for k, v in src.items()})
             tokens.extend(sub)
             tokens.append(('symbol', ')'))
             i = end + 1
@@ -741,6 +738,8 @@ def _ps_tokens(command, dialect='shell'):
                 i += 1
             word = ''.join(value)
             append_word('word', word if word.startswith('-') else word.lower(), token_start, i)
+            if word != word.lower():
+                tokens.raw_words[len(tokens) - 1] = word
     finish_word()
     return tokens
 
@@ -2451,16 +2450,14 @@ def _detect_install_command(command):
     try:
         if detects_powershell_execution(executable, heredocs_masked=True):
             return 'pipe_to_shell', None
-        git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__]) if pre_scan_extras else None
+        if not pre_scan_extras:
+            return hook_adapter.missing_extras_fallback(executable, sys.modules[__name__])
+        git_hit = pre_scan_extras.detect_git_exec_config(executable, sys.modules[__name__])
     except _PsInspectionLimit as limit:
         return 'inspection_limit', str(limit)
     if git_hit:
         return ('git_exec_config' if git_hit[0] == 'deny' else 'git_exec_config_ask'), git_hit[1]
-    for pattern, ptype in INSTALL_PATTERNS:
-        m = pattern.search(executable)
-        if m:
-            return (ptype, m) if pre_scan_extras else hook_adapter.missing_extras_fallback(executable, True)
-    return (None, None) if pre_scan_extras else hook_adapter.missing_extras_fallback(executable, False)
+    return next(((ptype, m) for pattern, ptype in INSTALL_PATTERNS for m in (pattern.search(executable),) if m), (None, None))
 
 
 def extract_package_names(pattern_type, match):

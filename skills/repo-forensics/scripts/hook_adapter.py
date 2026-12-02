@@ -39,7 +39,6 @@ Created by Alex Greenshpun.
 import json
 import os
 import re
-import shlex
 import sys
 
 # --- Adapters ---------------------------------------------------------------
@@ -488,90 +487,189 @@ def check_install_integrity(root, required_rel=PRE_SCAN_REL):
 
 # --- Missing pre_scan_extras.py fallback ------------------------------------
 
-_FALLBACK_DENY_PROGS = frozenset(("git", "git.exe", "gh", "gh.exe", "npx", "bunx", "uvx", "pipx"))
-_FALLBACK_RUNNER_SUBS = {
-    "pnpm": frozenset(("dlx", "create")),
-    "yarn": frozenset(("dlx", "create")),
-    "npm": frozenset(("exec", "x", "create", "init")),
-    "bun": frozenset(("x",)),
-    "uv": frozenset(("run", "tool")),
+_FALLBACK_DENY_PROGS = frozenset(("git", "git.exe", "gh", "gh.exe", "npx", "bunx", "uvx"))
+_FALLBACK_SUB1 = {
+    "npm": frozenset(("install", "i", "add", "update", "exec", "x", "create", "init")),
+    "pnpm": frozenset(("install", "i", "add", "update", "dlx", "create")),
+    "bun": frozenset(("install", "i", "add", "update", "x")),
+    "yarn": frozenset(("add", "dlx", "create")),
+    "pipx": frozenset(("install", "run")),
+    "uv": frozenset(("add", "run")),
+    "gem": frozenset(("install", "update")),
+    "cargo": frozenset(("install",)),
+    "go": frozenset(("get", "install")),
+    "brew": frozenset(("install", "upgrade")),
+    "clawhub": frozenset(("install", "publish")),
 }
-_FALLBACK_WRAPPERS = frozenset((
-    "env", "sudo", "doas", "command", "builtin", "nohup", "nice", "exec",
+_FALLBACK_SUB2 = {
+    "uv": frozenset((("pip", "install"), ("tool", "install"), ("tool", "run"))),
+    "openclaw": frozenset((("skills", "install"), ("skills", "update"), ("plugins", "install"), ("plugins", "update"))),
+}
+_FALLBACK_PIP_RE = re.compile(r"^pip(?:3(?:\.\d+)?)?$")
+_FALLBACK_COMPOSER_GLOBAL_RE = re.compile(r"^g(?:l(?:o(?:b(?:a(?:l)?)?)?)?)?$")
+_FALLBACK_COMPOSER_INSTALL_RE = re.compile(
+    r"^(?:r|req(?:u(?:i(?:r(?:e)?)?)?)?|i|ins(?:t(?:a(?:l(?:l)?)?)?)?"
+    r"|u|up(?:d(?:a(?:t(?:e)?)?)?|g(?:r(?:a(?:d(?:e)?)?)?)?)?|cr)"
+)
+_FALLBACK_STMT_SEPS = frozenset((";", "|", "&", "(", ")", "{", "}"))
+_FALLBACK_ENV_WRAPPERS = frozenset(("env", "sudo"))
+_FALLBACK_OTHER_WRAPPERS = frozenset((
+    "doas", "command", "builtin", "nohup", "nice", "exec",
     "xargs", "timeout", "gtimeout", "stdbuf", "caffeinate", "xcrun", "arch",
 ))
+_FALLBACK_WRAP_VAL_FLAGS = frozenset(("-u", "--unset", "-C", "--chdir", "-g", "-D", "-h", "-p", "-r", "-t", "-U", "-n"))
 _FALLBACK_KEYWORDS = frozenset(("if", "then", "elif", "else", "do", "while", "until", "for", "!", "time", "coproc"))
 _FALLBACK_ENV_VARS = frozenset(("EDITOR", "VISUAL", "PAGER", "SSH_ASKPASS"))
-_FALLBACK_ENV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+_FALLBACK_ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_FALLBACK_LINE_CONT_RE = re.compile(r"\\\r?\n")
+_FALLBACK_BACKTICK_RE = re.compile(r"(?<!\\)`([^`]+)`")
 _FALLBACK_MSG = "[repo-forensics] BLOCKED: pre_scan_extras.py is missing; cannot verify command safely."
 
 
-def missing_extras_fallback(executable, install_matched=False):
+def _fallback_read_glued(tokens, idx, stop, eq_glued):
+    parts, cur = [tokens[idx][1]], idx + 1
+    while cur < stop and tokens[cur] == ("symbol", "=") and eq_glued.get(cur, (False, False))[0]:
+        parts.append("=")
+        if not (eq_glued.get(cur, (False, False))[1] and cur + 1 < stop):
+            return "".join(parts), cur + 1
+        parts.append(tokens[cur + 1][1])
+        cur += 2
+    return "".join(parts), cur
+
+
+def _fallback_is_sensitive_env(raw_name):
+    return bool(_FALLBACK_ENV_RE.match(raw_name)) and (
+        raw_name.startswith("GIT_") or raw_name in _FALLBACK_ENV_VARS
+    )
+
+
+def missing_extras_fallback(executable, ps=None, depth=0):
     """Fail closed on installs, git/gh, and runners when pre_scan_extras is absent.
 
-    Matches executable positions and env assignments rather than raw substrings so
-    ordinary commands like `pwd`, `printf digital`, and `npm --version` stay allowed.
+    Reuses pre_scan's shell tokenizer so statement boundaries and quoting match
+    the main path, and only checks env assignments in command-prefix position.
     """
-    if install_matched:
+    if not executable:
+        return None, None
+    if depth > 8:
         return "git_exec_config", _FALLBACK_MSG
-    try:
-        lex = shlex.shlex(executable, posix=True, punctuation_chars=";&|()")
-        lex.whitespace_split = True
-        lex.commenters = ""
-        tokens = list(lex)
-    except ValueError:
-        tokens = [t.strip("'\"") for t in executable.split()]
-    stmts, cur = [], []
-    for tok in tokens:
-        if tok in ("\n", "{", "}") or (tok and set(tok) <= set(";&|()")):
-            if cur:
-                stmts.append(cur)
-                cur = []
-        else:
-            cur.append(tok)
-    if cur:
-        stmts.append(cur)
-    for stmt in stmts:
-        i = 0
-        while i < len(stmt):
-            tok = stmt[i]
-            if tok in _FALLBACK_KEYWORDS:
+    if ps is None:
+        import pre_scan as ps
+    text = _FALLBACK_LINE_CONT_RE.sub("", executable) if "\\" in executable else executable
+    tokens = ps._ps_tokens(text, "shell")
+    eq_glued = getattr(tokens, "eq_glued", {})
+    raw_words = getattr(tokens, "raw_words", {})
+    n, stmt_start = len(tokens), 0
+    while stmt_start < n:
+        stmt_end = stmt_start
+        while stmt_end < n:
+            if tokens[stmt_end][0] == "symbol" and tokens[stmt_end][1] in _FALLBACK_STMT_SEPS:
+                if tokens[stmt_end][1] == "{" and stmt_end + 1 < n and tokens[stmt_end + 1] == ("symbol", "}"):
+                    stmt_end += 2
+                    continue
+                break
+            stmt_end += 1
+        for kind, val in tokens[stmt_start:stmt_end]:
+            if kind == "double":
+                subs = list(ps._ps_subexpressions(val)) if "$(" in val else []
+                for sub in subs + (_FALLBACK_BACKTICK_RE.findall(val) if "`" in val else []):
+                    hit = missing_extras_fallback(sub, ps, depth + 1)
+                    if hit[0]:
+                        return hit
+        i, allow_env = stmt_start, True
+        while i < stmt_end:
+            kind, val = tokens[i]
+            if kind == "symbol":
                 i += 1
                 continue
-            if tok in ("<", ">", ">>", "2>", "1>", "&>", "<<<"):
+            if kind == "word" and val == "<<<" and i + 1 < stmt_end:
+                hit = missing_extras_fallback(tokens[i + 1][1], ps, depth + 1)
+                if hit[0]:
+                    return hit
                 i += 2
                 continue
-            if tok[0] in "<>" or (len(tok) >= 2 and tok[0].isdigit() and tok[1] in "<>"):
+            if kind == "word" and val in ("<", ">", ">>", "2>", "1>", "&>"):
+                i += 2
+                continue
+            if kind == "word" and val and (val[0] in "<>" or (len(val) >= 2 and val[0].isdigit() and val[1] in "<>")):
                 i += 1
                 continue
-            env_m = _FALLBACK_ENV_RE.match(tok)
-            if env_m:
-                var = env_m.group(1).upper()
-                if var.startswith("GIT_") or var in _FALLBACK_ENV_VARS:
-                    return "git_exec_config", _FALLBACK_MSG
+            if kind == "word" and val in _FALLBACK_KEYWORDS:
                 i += 1
                 continue
-            base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
-            if base in ("export", "declare", "typeset"):
-                for arg in stmt[i + 1:]:
-                    if arg.startswith("-"):
-                        continue
-                    var = arg.split("=", 1)[0].upper()
-                    if var.startswith("GIT_") or var in _FALLBACK_ENV_VARS:
+            if (allow_env and kind == "word" and i + 1 < stmt_end
+                    and tokens[i + 1] == ("symbol", "=") and eq_glued.get(i + 1, (False, False))[0]):
+                raw_name = raw_words.get(i, val)
+                if _FALLBACK_ENV_RE.match(raw_name):
+                    if _fallback_is_sensitive_env(raw_name):
                         return "git_exec_config", _FALLBACK_MSG
+                    _, i = _fallback_read_glued(tokens, i, stmt_end, eq_glued)
+                    continue
+            base = val.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if kind == "word" and base in ("export", "declare", "typeset"):
+                k = i + 1
+                while k < stmt_end:
+                    if tokens[k][1].startswith("-"):
+                        k += 1
+                        continue
+                    raw_name = raw_words.get(k, tokens[k][1]).split("=", 1)[0]
+                    if _fallback_is_sensitive_env(raw_name):
+                        return "git_exec_config", _FALLBACK_MSG
+                    _, k = _fallback_read_glued(tokens, k, stmt_end, eq_glued)
                 break
-            if base in _FALLBACK_WRAPPERS:
-                i += 1
-                while i < len(stmt) and stmt[i].startswith("-"):
-                    i += 1
-                if base in ("timeout", "gtimeout") and i < len(stmt) and re.match(r"^\d", stmt[i]):
-                    i += 1
+            if kind == "word" and (base in _FALLBACK_ENV_WRAPPERS or base in _FALLBACK_OTHER_WRAPPERS):
+                allow_env = base in _FALLBACK_ENV_WRAPPERS
+                k = i + 1
+                while k < stmt_end and tokens[k][1].startswith("-"):
+                    w, k = _fallback_read_glued(tokens, k, stmt_end, eq_glued)
+                    flag = w.split("=", 1)[0]
+                    if base == "env" and (flag in ("-S", "--split-string") or (flag.startswith("-S") and len(flag) > 2)):
+                        rhs = w[2:] if (len(flag) > 2 and flag[1] == "S") else (
+                            w.split("=", 1)[1] if "=" in w else (tokens[k][1] if k < stmt_end else ""))
+                        if "=" not in w and not (len(flag) > 2 and flag[1] == "S") and k < stmt_end:
+                            k += 1
+                        hit = missing_extras_fallback(rhs, ps, depth + 1)
+                        if hit[0]:
+                            return hit
+                    elif "=" not in w and flag in _FALLBACK_WRAP_VAL_FLAGS and k < stmt_end:
+                        k += 1
+                if base in ("timeout", "gtimeout") and k < stmt_end and re.match(r"^\d", tokens[k][1]):
+                    k += 1
+                i = k
                 continue
+            if kind == "word" and base == "eval":
+                hit = missing_extras_fallback(" ".join(v for _, v in tokens[i + 1:stmt_end]), ps, depth + 1)
+                if hit[0]:
+                    return hit
+                break
+            if kind == "word" and base in getattr(ps, "_PS_SHELL", ()):
+                code = next((tokens[k + 1][1] for k in range(i + 1, stmt_end - 1)
+                             if ps._ps_code_flag(tokens[k][1], base)), "")
+                if code:
+                    hit = missing_extras_fallback(code, ps, depth + 1)
+                    if hit[0]:
+                        return hit
+                break
             if base in _FALLBACK_DENY_PROGS:
                 return "git_exec_config", _FALLBACK_MSG
-            if base in _FALLBACK_RUNNER_SUBS:
-                sub = next((t.lower() for t in stmt[i + 1:] if not t.startswith("-")), "")
-                if sub in _FALLBACK_RUNNER_SUBS[base]:
+            pos = []
+            k = i + 1
+            while k < stmt_end:
+                w, k = _fallback_read_glued(tokens, k, stmt_end, eq_glued)
+                if not w.startswith("-"):
+                    pos.append(w.lower())
+            sub1 = pos[0] if pos else ""
+            sub2 = pos[1] if len(pos) > 1 else ""
+            if sub1 and sub1 in _FALLBACK_SUB1.get(base, ()):
+                return "git_exec_config", _FALLBACK_MSG
+            if sub2 and (sub1, sub2) in _FALLBACK_SUB2.get(base, ()):
+                return "git_exec_config", _FALLBACK_MSG
+            if _FALLBACK_PIP_RE.match(base) and sub1 == "install":
+                return "git_exec_config", _FALLBACK_MSG
+            if base in ("composer", "composer.phar") and sub1:
+                csub = sub2 if (sub2 and _FALLBACK_COMPOSER_GLOBAL_RE.match(sub1)) else sub1
+                if _FALLBACK_COMPOSER_INSTALL_RE.match(csub):
                     return "git_exec_config", _FALLBACK_MSG
             break
+        stmt_start = stmt_end + 1
     return None, None

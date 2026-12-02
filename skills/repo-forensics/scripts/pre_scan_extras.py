@@ -1,6 +1,5 @@
 """Shared git exec-config key table, git CLI/env gate, and package runner helpers."""
-import re
-import shlex
+import re, shlex
 _fs = lambda s: frozenset(s.split())
 _pairs = lambda s: frozenset(tuple(p.split('.')) for p in s.split())
 _NPM_VAL = _fs('-c --call --node-arg --shell --userconfig --registry --prefix --cache')
@@ -26,14 +25,11 @@ def _split_shell_stmts(text):
     stmts, cur = [], []
     for tok in tokens:
         if tok == '\n' or (tok and set(tok) <= {';', '&', '|'}):
-            if cur:
-                stmts.append(cur)
-                cur = []
+            stmts.append(cur) if cur else None
+            cur = []
         else:
             cur.append(tok)
-    if cur:
-        stmts.append(cur)
-    return stmts
+    return stmts + ([cur] if cur else [])
 def _runner_stmt_pkgs(ptype, tokens, only_flags):
     is_npm = ptype == 'npm_runner'
     pkg_f, val_f = (('-p', '--package'), _NPM_VAL) if is_npm else (_PYPI_PKG, _PYPI_VAL)
@@ -274,11 +270,14 @@ _SAFE_CFG_FILES = frozenset(('', '/dev/null', 'nul', '~/.gitconfig', '$home/.git
 # Prefix-assignment scope: every var in _GIT_ENV_TO_KEY (including EDITOR, VISUAL, PAGER, SSH_ASKPASS) is
 # checked on any command because build tools can call git. HOME and XDG_CONFIG_HOME apply only to git.
 _GIT_ENV_TO_KEY = dict(p.split(':') for p in (
-    'git_ssh_command:core.sshcommand git_ssh:core.sshcommand git_editor:core.editor '
-    'git_sequence_editor:sequence.editor editor:core.editor visual:core.editor git_pager:core.pager '
-    'pager:core.pager git_external_diff:diff.external git_askpass:core.askpass ssh_askpass:core.askpass '
-    'git_proxy_command:core.gitproxy git_template_dir:init.templatedir').split())
-_HINT_VARS = '|'.join(sorted(k for k in _GIT_ENV_TO_KEY if 'git' not in k))
+    'GIT_SSH_COMMAND:core.sshcommand GIT_SSH:core.sshcommand GIT_EDITOR:core.editor '
+    'GIT_SEQUENCE_EDITOR:sequence.editor EDITOR:core.editor VISUAL:core.editor GIT_PAGER:core.pager '
+    'PAGER:core.pager GIT_EXTERNAL_DIFF:diff.external GIT_ASKPASS:core.askpass SSH_ASKPASS:core.askpass '
+    'GIT_PROXY_COMMAND:core.gitproxy GIT_TEMPLATE_DIR:init.templatedir').split())
+_HINT_VARS = '|'.join(sorted(k for k in _GIT_ENV_TO_KEY if 'GIT' not in k))
+_PREFIX_KW = _fs('if then elif else do while until ! time coproc')
+_WRAP_KEEP = _fs('command builtin exec nohup nice doas timeout gtimeout stdbuf caffeinate xcrun arch')
+_WRAP_VAL_F = _fs('-u --unset -C --chdir -g -D -h -p -r -t -U')
 _GIT_HINT_RE = re.compile(rf'g[\'"\\]*i[\'"\\]*t|\bgh(?:\.exe)?\b|\b(?:{_HINT_VARS})\b', re.I)
 _GIT_GLOBAL_VAL = _fs('-C --git-dir --work-tree --namespace --super-prefix --attr-source')
 _GIT_NON_CFG_SUBS = _fs('log show diff-tree whatchanged commit grep')
@@ -302,21 +301,13 @@ def _norm_word(val, glued_eq=False):
         return _BS_UNESC_RE.sub(r'\1', val + '=')[:-1]
     return _BS_UNESC_RE.sub(r'\1', val) if '\\' in val else val
 def _norm_tokens(tokens, eq_glued):
-    out, n = [], len(tokens)
-    for i, (k, v) in enumerate(tokens):
-        if k == 'word':
-            glued = i + 1 < n and tokens[i + 1] == ('symbol', '=') and eq_glued.get(i + 1, (False, False))[0]
-            out.append((k, _norm_word(v, glued)))
-        elif k in ('string', 'double') and _WIN_PATH_RE.search(v):
-            out.append((k, v.replace('\\', '/')))
-        else:
-            out.append((k, v))
-    return out
+    n = len(tokens)
+    return [(k, _norm_word(v, i + 1 < n and tokens[i + 1] == ('symbol', '=') and eq_glued.get(i + 1, (0,))[0]))
+            if k == 'word' else (k, v.replace('\\', '/') if k != 'symbol' and _WIN_PATH_RE.search(v) else v)
+            for i, (k, v) in enumerate(tokens)]
 def _hit(verdict, key, source='-c'):
-    if not verdict:
-        return None
-    tag = 'BLOCKED' if verdict == 'deny' else 'REVIEW'
-    return verdict, f'[repo-forensics] {tag}: git {source} {key}=... overrides an executable git config key.'
+    return (verdict, f"[repo-forensics] {'BLOCKED' if verdict == 'deny' else 'REVIEW'}: "
+            f"git {source} {key}=... overrides an executable git config key.") if verdict else None
 def _merge(best, cand):
     return cand if (cand and cand[0] and (cand[0] == 'deny' or not best or not best[0])) else best
 def _check_env_keys(keys, env_map, is_git=False):
@@ -324,21 +315,21 @@ def _check_env_keys(keys, env_map, is_git=False):
     for name in keys:
         val, sval = env_map.get(name, ''), env_map.get(name, '').strip()
         if name in _GIT_ENV_TO_KEY:
-            best = _merge(best, _hit(_classify_raw(_GIT_ENV_TO_KEY[name], val)[0], name.upper(), 'env'))
-        elif (name in ('git_config_global', 'git_config_system') and sval.lower() not in _SAFE_CFG_FILES
-              or (name == 'git_exec_path' or (is_git and name in ('home', 'xdg_config_home'))) and sval):
-            return _hit('deny', name.upper(), 'env')
-        elif name == 'git_dir' and sval and sval not in ('.git', './.git'):
+            best = _merge(best, _hit(_classify_raw(_GIT_ENV_TO_KEY[name], val)[0], name, 'env'))
+        elif (name in ('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM') and sval.lower() not in _SAFE_CFG_FILES
+              or (name == 'GIT_EXEC_PATH' or (is_git and name in ('HOME', 'XDG_CONFIG_HOME'))) and sval):
+            return _hit('deny', name, 'env')
+        elif name == 'GIT_DIR' and sval and sval not in ('.git', './.git'):
             best = _merge(best, _hit('ask', 'GIT_DIR', 'env'))
-        elif name == 'git_config_parameters' and sval:
+        elif name == 'GIT_CONFIG_PARAMETERS' and sval:
             entries = _shlex_parts(sval)
             if entries is None:
                 return _hit('deny', 'GIT_CONFIG_PARAMETERS', 'env')
             for e in (x for x in entries if '=' in x):
                 k, v = e.split('=', 1)
                 best = _merge(best, _hit(_classify_raw(k, v)[0], k, 'GIT_CONFIG_PARAMETERS'))
-        elif name.startswith('git_config_key_'):
-            vn = 'git_config_value_' + name[15:]
+        elif name.startswith('GIT_CONFIG_KEY_'):
+            vn = 'GIT_CONFIG_VALUE_' + name[15:]
             verdict = _classify_raw(val, env_map.get(vn, ''), vn not in env_map)[0]
             best = _merge(best, _hit(verdict, val, 'GIT_CONFIG_COUNT'))
     return best
@@ -411,7 +402,7 @@ def _scan_git_tokens(command, ps, depth=0):
     if not command or not _GIT_HINT_RE.search(command):
         return None
     raw_tokens = ps._ps_tokens(command, 'shell')
-    eq_glued = getattr(raw_tokens, 'eq_glued', {})
+    eq_glued, raw_words = getattr(raw_tokens, 'eq_glued', {}), getattr(raw_tokens, 'raw_words', {})
     tokens = _norm_tokens(raw_tokens, eq_glued)
     exported_env, marked_export, shell_vars = {}, set(), {}
     allexport, best, n, stmt_start, steps = False, None, len(tokens), 0, 0
@@ -434,28 +425,28 @@ def _scan_git_tokens(command, ps, depth=0):
                 subs = list(ps._ps_subexpressions(v)) if '$(' in v else []
                 for sub in subs + (_BACKTICK_RE.findall(v) if '`' in v else []):
                     add(sub_scan(sub))
-        stmt_env, local_assigns, checked_emb, cur = {}, {}, False, stmt_start
+        stmt_env, local_assigns, checked_emb, in_prefix, cur = {}, {}, False, True, stmt_start
         while cur < stmt_end:
             kind, val = tokens[cur]
-            if kind == 'symbol':
+            if kind == 'symbol' or (in_prefix and kind == 'word' and val in _PREFIX_KW):
                 cur += 1
                 continue
             if kind == 'word' and val == '<<<' and cur + 1 < stmt_end:
                 add(sub_scan(tokens[cur + 1][1]))
                 cur += 2
                 continue
-            if (kind == 'word' and cur + 1 < stmt_end and tokens[cur + 1] == ('symbol', '=')
+            if (in_prefix and kind == 'word' and cur + 1 < stmt_end and tokens[cur + 1] == ('symbol', '=')
                     and eq_glued.get(cur + 1, (False, False))[0] and _ENV_NAME_RE.match(val)):
-                word, cur = _read_glued(tokens, cur, stmt_end, eq_glued)
-                kl, rhs = word.split('=', 1)[0].lower(), word.split('=', 1)[1]
-                stmt_env[kl] = local_assigns[kl] = rhs
+                kl, (word, cur) = raw_words.get(cur, val), _read_glued(tokens, cur, stmt_end, eq_glued)
+                stmt_env[kl] = local_assigns[kl] = rhs = word.split('=', 1)[1]
                 if allexport or kl in marked_export:
                     exported_env[kl] = rhs
                     add(_check_env_keys((kl,), exported_env))
                 continue
             name = val.lower().replace('`', '').rsplit('/', 1)[-1] if kind in ('word', 'string', 'double') else ''
             if kind in ('word', 'double') and val.startswith('$'):
-                var = (val[2:-1] if val.startswith('${') and val.endswith('}') else val[1:]).lower()
+                rv = raw_words.get(cur, val)
+                var = rv[2:-1] if rv.startswith('${') and rv.endswith('}') else rv[1:]
                 if var in shell_vars:
                     name = _norm_word(shell_vars[var]).lower().replace('`', '').rsplit('/', 1)[-1]
             if kind == 'word' and name == 'set':
@@ -468,9 +459,8 @@ def _scan_git_tokens(command, ps, depth=0):
                     if tokens[k][1].startswith('-'):
                         is_exp, k = is_exp or ('x' in tokens[k][1]), k + 1
                         continue
-                    word, k = _read_glued(tokens, k, stmt_end, eq_glued)
-                    lhs, rhs = word.split('=', 1) if '=' in word else (word, None)
-                    kl = lhs.lower()
+                    kl, (word, k) = raw_words.get(k, tokens[k][1]), _read_glued(tokens, k, stmt_end, eq_glued)
+                    rhs = word.split('=', 1)[1] if '=' in word else None
                     if is_exp:
                         marked_export.add(kl)
                         if rhs is not None or kl in shell_vars:
@@ -478,25 +468,33 @@ def _scan_git_tokens(command, ps, depth=0):
                             new_keys.append(kl)
                 add(_check_env_keys(new_keys, exported_env)) if new_keys else None
                 break
-            add(_check_env_keys(stmt_env.keys(), stmt_env, name in ('git', 'git.exe'))) if stmt_env else None
+            if stmt_env:
+                add(_check_env_keys(stmt_env.keys(), stmt_env, name in ('git', 'git.exe')))
+                if not (in_prefix and kind == 'word' and (name in ('env', 'sudo') or name in _WRAP_KEEP)):
+                    stmt_env.clear()
+            if in_prefix and kind == 'word' and name in ('env', 'sudo'):
+                k = cur + 1
+                while k < stmt_end and tokens[k][1].startswith('-'):
+                    w, k = _read_glued(tokens, k, stmt_end, eq_glued)
+                    t = w.split('=', 1)[0]
+                    if name == 'env' and (t in ('-S', '--split-string') or (t.startswith('-S') and len(t) > 2)):
+                        rhs, k = ((w[2:], k) if len(t) > 2 and t[1] == 'S'
+                                  else _flag_rhs(w, tokens, k, stmt_end, eq_glued))
+                        add(sub_scan(rhs))
+                    elif '=' not in w and t in _WRAP_VAL_F and k < stmt_end:
+                        k += 1
+                cur = k
+                continue
+            in_prefix = False
             if kind == 'word' and name in ('trap', 'eval'):
                 add(sub_scan(' '.join(v for _, v in tokens[cur + 1:stmt_end]) if name == 'eval' else
                              next((v for _, v in tokens[cur + 1:stmt_end] if not v.startswith('-')), '')))
                 break
-            if kind == 'word' and name == 'env':
-                k = cur + 1
-                while k < stmt_end:
-                    w, k = _read_glued(tokens, k, stmt_end, eq_glued)
-                    t = w.split('=', 1)[0]
-                    if t in ('-S', '--split-string') or (t.startswith('-S') and len(t) > 2):
-                        rhs, k = (
-                            (w[2:], k) if len(t) > 2 and t[1] == 'S' else _flag_rhs(w, tokens, k, stmt_end, eq_glued))
-                        add(sub_scan(rhs))
             if kind == 'word' and name in ps._PS_SHELL:
                 add(sub_scan(next((tokens[k + 1][1] for k in range(cur + 1, stmt_end - 1)
                                    if ps._ps_code_flag(tokens[k][1], name)), '')))
             if name in ('git', 'git.exe'):
-                add(_check_env_keys([k for k in ('home', 'xdg_config_home') if k in exported_env], exported_env, True))
+                add(_check_env_keys([k for k in ('HOME', 'XDG_CONFIG_HOME') if k in exported_env], exported_env, True))
                 add(_check_git_argv(tokens, cur + 1, stmt_end, eq_glued))
                 break
             if name in ('gh', 'gh.exe') and [v.lower() for _, v in tokens[cur + 1:cur + 3]] == ['repo', 'clone']:
