@@ -857,6 +857,9 @@ def test_noise_differential_table(tmp_path, case_id, origin, files, expected_by_
     assert set(expected_by_scanner.keys()) == set(_ALL_SCANNERS)
     case_dir = tmp_path / case_id
     case_dir.mkdir()
+    # Mark case_dir as a repo root so skill_threats' fail-closed stdlib-shadow
+    # check (main commit c6c44a9) does not depend on whether TMPDIR is inside a git tree.
+    (case_dir / ".git").mkdir()
     for rel, content in files.items():
         target = case_dir / rel
         target.parent.mkdir(parents=True, exist_ok=True)
