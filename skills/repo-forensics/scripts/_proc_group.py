@@ -12,6 +12,8 @@ import time
 # arriving while the main thread updates _ACTIVE can never deadlock.
 _ACTIVE = {}
 _HANDLERS_INSTALLED = False
+_SHUTTING_DOWN = False
+_IN_SIGNAL_HANDLER = False
 
 
 def get_process_group_id(proc):
@@ -117,8 +119,15 @@ def kill_process_group(pgid, proc, grace=1.0):
 
 def register_child(pgid, proc):
     """Track an active child process (and optional distinct pgid) for signal cleanup."""
-    if proc is not None:
-        _ACTIVE[proc.pid] = (pgid, proc)
+    if proc is None:
+        return
+    if _SHUTTING_DOWN:
+        kill_process_group(pgid, proc, grace=0.0)
+        return
+    _ACTIVE[proc.pid] = (pgid, proc)
+    if _SHUTTING_DOWN:
+        _ACTIVE.pop(proc.pid, None)
+        kill_process_group(pgid, proc, grace=0.0)
 
 
 def unregister_child(proc):
@@ -201,7 +210,23 @@ def kill_registered_children(grace=0.5):
 
 
 def _handle_termination_signal(signum, _frame):
+    global _SHUTTING_DOWN, _IN_SIGNAL_HANDLER
+    if _IN_SIGNAL_HANDLER:
+        return
+    _IN_SIGNAL_HANDLER = True
+    _SHUTTING_DOWN = True
+    for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
     kill_registered_children(grace=0.5)
+    for _ in range(5):
+        if not _ACTIVE:
+            break
+        kill_registered_children(grace=0.0)
     os._exit(128 + signum)
 
 
@@ -223,9 +248,11 @@ def install_signal_handlers():
     _HANDLERS_INSTALLED = True
 
 
-def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=False):
+def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=True, env=None):
     """Run a subprocess while registering it for parent-signal cleanup."""
     import subprocess
+    if _SHUTTING_DOWN:
+        raise OSError("process group shutting down")
     kwargs = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
@@ -235,12 +262,16 @@ def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=False):
         "errors": "replace",
         "cwd": cwd,
     }
+    if env is not None:
+        kwargs["env"] = env
     if start_new_session and os.name != "nt":
         kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(cmd, **kwargs)
     pgid = get_process_group_id(proc) if start_new_session else None
     register_child(pgid, proc)
+    if _SHUTTING_DOWN:
+        raise OSError("process group shutting down")
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)

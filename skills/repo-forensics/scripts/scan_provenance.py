@@ -42,8 +42,11 @@ import subprocess
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _proc_group
 import forensics_core as core
 from _safe_exec import resolve_tool as _resolve_tool, safe_child_path as _safe_child_path
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
 
 SCANNER_NAME = "provenance"
 
@@ -117,15 +120,24 @@ def _run(cmd, cwd=None, deadline=None, env=None, scanned_root=None):
     run_env = dict(_SAFE_ENV if env is None else env)
     run_env["PATH"] = _safe_child_path(run_env.get("PATH"), scanned_root=scanned_root)
     try:
-        result = subprocess.run(
-            cmd,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=run_env,
-            check=False,
-        )
+        if subprocess.run is _ORIG_SUBPROCESS_RUN:
+            result = _proc_group.run_tracked_subprocess(
+                cmd,
+                timeout=timeout,
+                cwd=cwd,
+                start_new_session=True,
+                env=run_env,
+            )
+        else:
+            result = subprocess.run(
+                cmd,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=run_env,
+                check=False,
+            )
         return {
             "ran": True,
             "code": result.returncode,

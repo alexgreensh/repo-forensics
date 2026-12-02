@@ -2521,15 +2521,15 @@ def extract_clone_target(match):
         return None
     url = match.group(1)
     explicit_dir = match.group(2) if match.lastindex >= 2 else None
-
-    if explicit_dir:
-        resolved = os.path.realpath(explicit_dir)
-    else:
-        # Derive directory from URL
-        repo_name = url.rstrip('/').split('/')[-1]
-        if repo_name.endswith('.git'):
-            repo_name = repo_name[:-4]
-        resolved = os.path.realpath(repo_name)
+    target = explicit_dir or url.rstrip('/').split('/')[-1]
+    if not explicit_dir and target.endswith('.git'):
+        target = target[:-4]
+    if not target or '\x00' in target:
+        return None
+    try:
+        resolved = os.path.realpath(target)
+    except (ValueError, OSError):
+        return None
 
     # Path containment: refuse to scan outside CWD or /tmp
     if not _is_safe_scan_path(resolved):

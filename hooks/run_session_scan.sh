@@ -79,7 +79,7 @@ fi
 # into 16 concurrent trees and a load average of 175 before this guard existed.
 # A MISSING guard file degrades to the old unbounded behaviour on purpose: for a
 # security tool, silently not scanning is worse than scanning too often.
-GUARD="${CLAUDE_PLUGIN_ROOT}/hooks/scan_guard.sh"
+GUARD="${PLUGIN_ROOT}/hooks/scan_guard.sh"
 if [ -f "$GUARD" ]; then
     # shellcheck source=/dev/null
     . "$GUARD"

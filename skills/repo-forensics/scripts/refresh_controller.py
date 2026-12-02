@@ -31,6 +31,11 @@ import time
 from pathlib import Path
 from typing import Optional
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _proc_group
+
 
 # v2 names intentionally differ from the v2.11.4 launchd label.  A still-old
 # agent may recreate the legacy job, but it cannot replace or downgrade this
@@ -957,9 +962,6 @@ def _terminate_worker_tree(proc: subprocess.Popen) -> None:
         return
 
     if os.name == "nt":
-        _script_dir = os.path.dirname(os.path.abspath(__file__))
-        if _script_dir not in sys.path:
-            sys.path.insert(0, _script_dir)
         from _safe_exec import resolve_tool
         taskkill_bin = resolve_tool("taskkill")
         if taskkill_bin:
@@ -976,28 +978,7 @@ def _terminate_worker_tree(proc: subprocess.Popen) -> None:
             pass
         return
 
-    try:
-        pgid = os.getpgid(proc.pid)
-    except OSError:
-        pgid = None
-
-    if pgid is not None:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(pgid, sig)
-            except OSError:
-                break
-            try:
-                proc.wait(timeout=5)
-                return
-            except subprocess.TimeoutExpired:
-                continue
-
-    if proc.poll() is None:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+    _proc_group.kill_process_group(_proc_group.get_process_group_id(proc), proc)
 
 
 def run_active() -> dict:
@@ -1025,6 +1006,7 @@ def run_active() -> dict:
 
         # Start the worker in its own process group / session so a timeout can
         # take down the scanners it spawns, not just the worker itself.
+        _proc_group.install_signal_handlers()
         proc = None
         try:
             _kwargs = {"stdin": subprocess.DEVNULL, "env": env}
@@ -1035,6 +1017,8 @@ def run_active() -> dict:
             proc = subprocess.Popen(
                 [sys.executable, refresh_script, "--worker"], **_kwargs
             )
+            pgid = _proc_group.get_process_group_id(proc) if os.name != "nt" else None
+            _proc_group.register_child(pgid, proc)
             returncode = proc.wait(timeout=60)
         except subprocess.TimeoutExpired:
             if proc is not None:
@@ -1046,6 +1030,8 @@ def run_active() -> dict:
             _atomic_json(REFRESH_STATE, state)
             return {"ok": False, "operation_ok": False, "status": "timeout",
                     "refresh_healthy": False, "run_id": run_id}
+        finally:
+            _proc_group.unregister_child(proc)
         state = _load_json(REFRESH_STATE)
         terminal = state.get("status", "error")
         same_run = state.get("run_id") == run_id

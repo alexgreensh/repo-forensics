@@ -186,28 +186,35 @@ fi
 # added at the top of this script (appended, so caller priority wins); the
 # bounded sentinel + timeout remains the safety boundary here. Do not collapse
 # the two resolvers without accounting for that environment.
+_rf_perl_timeout() {
+    # Perl process-group supervisor: fork child into its own process group,
+    # alarm on timeout and forward TERM/INT/HUP -> brief grace -> KILL to -$p.
+    # Uses exec so backgrounded callers get perl's PID directly.
+    local _secs="$1"
+    shift
+    exec perl -e '
+use POSIX qw(setpgid);
+my $s=shift; my $p=fork;
+if(!defined $p){die"fork:$!"}
+if($p==0){setpgid(0,0)||die"setpgid:$!";exec @ARGV or die"exec:$!"}
+my $stop=sub{my $rc=shift; kill 15,-$p; select undef,undef,undef,0.3; kill 9,-$p; waitpid($p,0); exit $rc};
+$SIG{ALRM}=sub{$stop->(124)};
+$SIG{TERM}=sub{$stop->(143)};
+$SIG{INT}=sub{$stop->(130)};
+$SIG{HUP}=sub{$stop->(129)};
+alarm $s;
+waitpid($p,0);
+alarm 0;
+exit($?&127?128+($?&127):$?>>8)
+' "$_secs" "$@"
+}
 _rf_bounded() {
     # Run "$@" with a 5-second alarm. Uses timeout/gtimeout/perl in priority order.
     # Returns the candidate's exit status (124 if timed out).
     if [ -n "$_RF_TIMEOUT_CMD" ]; then
         "$_RF_TIMEOUT_CMD" 5 "$@"
     elif [ -n "$_RF_USE_PERL" ]; then
-        # Perl supervisor: fork child into its own process group, alarm in
-        # parent, TERM then KILL the whole process group on timeout. This
-        # kills the candidate AND any children it spawned (e.g. a shell stub
-        # that runs sleep). Plain alarm+exec only kills the exec'd process,
-        # leaving orphaned children holding the capture pipe open.
-        perl -e '
-use POSIX qw(setpgid);
-my $s=shift; my $p=fork;
-if(!defined $p){die"fork:$!"}
-if($p==0){setpgid(0,0)||die"setpgid:$!";exec @ARGV or die"exec:$!"}
-$SIG{ALRM}=sub{kill 15,-$p;select undef,undef,undef,0.5;kill 9,-$p;exit 124};
-alarm $s;
-waitpid($p,0);
-alarm 0;
-exit($?&127?128+($?&127):$?>>8)
-' 5 "$@"
+        ( _rf_perl_timeout 5 "$@" )
     else
         "$@"  # residual unbounded fallback (no timeout utility available)
     fi
@@ -256,7 +263,7 @@ if [ "$1" = "--inventory" ]; then
     INVENTORY_ARGS=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --target) INVENTORY_ARGS+=("--target" "$2"); shift 2 ;;
+            --target) [[ $# -ge 2 ]] || { echo "Error: --target requires a value" >&2; exit 1; }; INVENTORY_ARGS+=("--target" "$2"); shift 2 ;;
             --include-shadows) INVENTORY_ARGS+=("--include-shadows"); shift ;;
             --list-ecosystems) INVENTORY_ARGS+=("--list-ecosystems"); shift ;;
             *) echo "Unknown inventory arg: $1"; exit 1 ;;
@@ -393,9 +400,35 @@ if $UPDATE_VULNS && ! $OFFLINE; then
     "${PYTHON[@]}" "$SKILL_DIR/vuln_feed.py" --update || true
 fi
 TMPDIR=$(mktemp -d 2>/dev/null) && [ -n "$TMPDIR" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
+_RF_JOB_PIDS=()
 # shellcheck disable=SC2329  # invoked indirectly via trap
-cleanup() { local _saved=$?; trap - EXIT INT TERM; set +e; local _j; _j=$(jobs -p 2>/dev/null); [ -n "$_j" ] && kill -TERM $_j 2>/dev/null; wait 2>/dev/null; exec 3>&- 2>/dev/null; rm -rf "$TMPDIR" ${_RF_PRIVATE_HOME:+"$_RF_PRIVATE_HOME"}; exit "$_saved"; }
-trap cleanup EXIT INT TERM
+cleanup() {
+    local _saved=$?
+    trap - EXIT INT TERM HUP
+    set +e
+    local _p _alive _i=0
+    if [ ${#_RF_JOB_PIDS[@]} -gt 0 ]; then
+        kill -TERM "${_RF_JOB_PIDS[@]}" 2>/dev/null
+        while [ "$_i" -lt 16 ]; do
+            _alive=0
+            for _p in "${_RF_JOB_PIDS[@]}"; do
+                if kill -0 "$_p" 2>/dev/null; then
+                    _alive=1
+                    break
+                fi
+            done
+            [ "$_alive" -eq 0 ] && break
+            sleep 0.05 2>/dev/null || sleep 1
+            _i=$((_i + 1))
+        done
+        kill -KILL "${_RF_JOB_PIDS[@]}" 2>/dev/null
+    fi
+    wait 2>/dev/null
+    exec 3>&- 2>/dev/null
+    rm -rf "$TMPDIR" ${_RF_PRIVATE_HOME:+"$_RF_PRIVATE_HOME"}
+    exit "$_saved"
+}
+trap cleanup EXIT INT TERM HUP
 
 if ! $MACHINE_FORMAT; then
     echo "=========================================="
@@ -500,18 +533,35 @@ run_scanner() {
     fi
 
     local _child_pid=""
-    _rf_stop_scanner_child() { trap - TERM INT; [ -n "$_child_pid" ] && kill -TERM "$_child_pid" 2>/dev/null; exit 143; }
-    trap _rf_stop_scanner_child TERM INT
+    _rf_stop_scanner_child() {
+        trap - TERM INT HUP
+        if [ -n "$_child_pid" ]; then
+            kill -TERM -"$_child_pid" 2>/dev/null || true
+            kill -TERM "$_child_pid" 2>/dev/null || true
+            local _w=0
+            while [ "$_w" -lt 10 ] && kill -0 "$_child_pid" 2>/dev/null; do
+                sleep 0.05 2>/dev/null || sleep 1
+                _w=$((_w + 1))
+            done
+            kill -KILL -"$_child_pid" 2>/dev/null || true
+            kill -KILL "$_child_pid" 2>/dev/null || true
+            wait "$_child_pid" 2>/dev/null || true
+        fi
+        exit 143
+    }
+    trap _rf_stop_scanner_child TERM INT HUP
 
     if [ -n "$TIMEOUT_CMD" ]; then
         "$TIMEOUT_CMD" ${TIMEOUT_KILL_OPT:+-k 2} "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
+    elif [ -n "$_RF_USE_PERL" ]; then
+        _rf_perl_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
     else
         "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
     fi
     _child_pid=$!
     local exit_code=0
     wait "$_child_pid" || exit_code=$?
-    trap - TERM INT
+    trap - TERM INT HUP
     echo "$exit_code" > "$exit_file"
 
     # Per-scanner progress line (TTY only, silent in CI/piped output)
@@ -538,6 +588,7 @@ if $SKILL_SCAN; then
 
     for _focused_spec in "${FOCUSED_SCANNERS[@]}"; do
         throttled_run run_scanner "${_focused_spec%%:*}" "${_focused_spec##*:}" &
+        _RF_JOB_PIDS+=($!)
     done
     unset _focused_spec
     wait
@@ -554,6 +605,7 @@ else
         else
             throttled_run run_scanner "${_full_spec%%:*}" "${_full_spec##*:}" &
         fi
+        _RF_JOB_PIDS+=($!)
     done
     unset _full_spec
     wait

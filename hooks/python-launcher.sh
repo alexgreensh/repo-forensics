@@ -74,24 +74,34 @@ fi
 # Nix/XDG profile dirs — the user-owned entries carry the same trust level as
 # /opt/homebrew/bin and the Windows AppData prefixes below. NixOS has no
 # /usr/bin or /bin, so without these the launcher finds nothing there.
-_SAFE_PREFIXES="/usr/bin /usr/local/bin /opt/homebrew/bin /opt/homebrew/opt"
-_SAFE_PREFIXES="$_SAFE_PREFIXES /run/current-system/sw/bin /run/wrappers/bin /nix/var/nix/profiles/default/bin"
+_SAFE_PREFIXES=(
+    "/usr/bin"
+    "/usr/local/bin"
+    "/opt/homebrew/bin"
+    "/opt/homebrew/opt"
+    "/run/current-system/sw/bin"
+    "/run/wrappers/bin"
+    "/nix/var/nix/profiles/default/bin"
+)
 if [ -n "${HOME:-}" ]; then
-    _SAFE_PREFIXES="$_SAFE_PREFIXES $HOME/.nix-profile/bin $HOME/.local/bin $HOME/.local/state/nix/profile/bin"
+    _SAFE_PREFIXES+=(
+        "$HOME/.nix-profile/bin"
+        "$HOME/.local/bin"
+        "$HOME/.local/state/nix/profile/bin"
+    )
 fi
 _rf_profile_user="${USER:-}"
 if [ -z "$_rf_profile_user" ] && [ -n "${HOME:-}" ]; then
     _rf_profile_user="${HOME##*/}"
 fi
 if [ -n "$_rf_profile_user" ]; then
-    _SAFE_PREFIXES="$_SAFE_PREFIXES /etc/profiles/per-user/$_rf_profile_user/bin"
+    _SAFE_PREFIXES+=("/etc/profiles/per-user/$_rf_profile_user/bin")
 fi
 unset _rf_profile_user
 
 _is_safe_prefix() {
-    local IFS=$' \t\n'
     local binpath="$1" prefix
-    for prefix in $_SAFE_PREFIXES; do
+    for prefix in "${_SAFE_PREFIXES[@]}"; do
         case "$binpath" in
             "$prefix"/*) return 0 ;;
         esac

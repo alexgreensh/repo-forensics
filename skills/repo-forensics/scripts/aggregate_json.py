@@ -605,7 +605,7 @@ def _invoke_adjudication_bridge(all_findings, scanned_root=None):
     payload = json.dumps(payload_obj, separators=(",", ":"))
     # Sanitized environment: PATH plus the two opt-in command variables.
     from _safe_exec import safe_child_path
-    env = {"PATH": safe_child_path(scanned_root=scanned_root)}
+    env = {"PATH": safe_child_path(scanned_root=scanned_root), "PYTHONSAFEPATH": "1"}
     if confirm_cmd:
         env["REPO_FORENSICS_CONFIRM_COMMAND"] = confirm_cmd
     if refute_cmd:

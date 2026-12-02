@@ -372,18 +372,19 @@ def _run_hook_process(command, payload_input, env):
             timed_out = True
             stdout, stderr = exc.stdout or b"", exc.stderr or b""
     finally:
-        # Even a successful hook can leave a background child running after
-        # closing its pipes. The whole group belongs to this one invocation.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError as exc:
-            cleanup_errors.append(f"process group could not be killed: {exc}")
+        # Only signal the process group while the leader is still unreaped so
+        # its PID/PGID cannot have been recycled to an unrelated process.
+        if proc.returncode is None:
             try:
-                proc.kill()
-            except OSError as kill_exc:
-                cleanup_errors.append(f"launcher could not be killed: {kill_exc}")
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                cleanup_errors.append(f"process group could not be killed: {exc}")
+                try:
+                    proc.kill()
+                except OSError as kill_exc:
+                    cleanup_errors.append(f"launcher could not be killed: {kill_exc}")
         try:
             if timed_out:
                 # Never let an escaped child holding a pipe turn cleanup into
