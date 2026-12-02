@@ -6,6 +6,7 @@ and safe on Windows (where os.getpgid/os.killpg do not exist).
 """
 import os
 import signal
+import subprocess
 import time
 
 # Maps proc.pid -> (pgid_or_None, proc). Accessed without a lock so a signal
@@ -69,7 +70,6 @@ def _wait_without_reap(proc, timeout):
 
 def kill_process_group(pgid, proc, grace=1.0):
     """Terminate a POSIX process group (escalating to SIGKILL), or fall back to proc."""
-    import subprocess
     killpg = getattr(os, "killpg", None)
     getpgrp = getattr(os, "getpgrp", None)
     sigterm = getattr(signal, "SIGTERM", None)
@@ -142,7 +142,6 @@ def kill_registered_children(grace=0.5):
     Never signals our own process group so siblings and pipe consumers survive.
     Copies _ACTIVE without a lock so signals during registration cannot deadlock.
     """
-    import subprocess
     items = list(_ACTIVE.copy().values())
     _ACTIVE.clear()
     if not items:
@@ -250,7 +249,6 @@ def install_signal_handlers():
 
 def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=True, env=None):
     """Run a subprocess while registering it for parent-signal cleanup."""
-    import subprocess
     if _SHUTTING_DOWN:
         raise OSError("process group shutting down")
     kwargs = {
@@ -275,7 +273,7 @@ def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=True, env=None):
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
-    except subprocess.TimeoutExpired:
+    except BaseException:
         kill_process_group(pgid, proc)
         raise
     finally:

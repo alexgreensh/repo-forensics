@@ -43,10 +43,16 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import _safe_exec
 
 # One-process latch window: a burst of parallel commands bootstraps the refresh
 # daemon once, not N times (mirrors the bash wrapper's 4h window).
@@ -96,6 +102,8 @@ def _bootstrap_refresh(plugin_root):
     a missing/unrunnable bootstrap script is a silent no-op (e.g. on Windows,
     where there is no ensure_refresh_daemon.sh equivalent to run)."""
     try:
+        if _safe_exec.is_relative_home(os.environ.get("HOME", "")):
+            return
         ensure = os.path.join(plugin_root, "hooks", "ensure_refresh_daemon.sh")
         if not os.path.isfile(ensure):
             return
@@ -130,6 +138,7 @@ def _bootstrap_refresh(plugin_root):
                     ["/bin/sh", ensure],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL, start_new_session=True,
+                    env=_safe_exec.sanitize_child_env(),
                 )
             except OSError:
                 return
@@ -184,12 +193,16 @@ def _process_chain():
                     comm = fh.read().strip()
             except OSError:
                 try:
-                    out = subprocess.run(
-                        ["ps", "-o", "comm=", "-p", str(pid)],
-                        capture_output=True, text=True, timeout=2, check=False,
-                    )
-                    comm = (out.stdout or "").strip().splitlines()[0].strip() \
-                        if out.stdout.strip() else None
+                    ps_bin = _safe_exec.resolve_tool("ps")
+                    if ps_bin:
+                        out = subprocess.run(
+                            [ps_bin, "-o", "comm=", "-p", str(pid)],
+                            capture_output=True, text=True, timeout=2, check=False,
+                        )
+                        comm = (out.stdout or "").strip().splitlines()[0].strip() \
+                            if out.stdout.strip() else None
+                    else:
+                        comm = None
                 except Exception:
                     comm = None
             if not comm:
@@ -384,17 +397,32 @@ def _run_gate(script_path, stdin_bytes):
     interp = _resolve_python()
     if interp is None:
         return "", 127
+    tmp_home = None
+    created_tmp_home = False
+    if _safe_exec.is_relative_home(os.environ.get("HOME", "")):
+        try:
+            tmp_home = tempfile.mkdtemp(prefix="rf-cursor-home-")
+            created_tmp_home = True
+            _warn("[repo-forensics] Relative HOME ignored; using private temp folder for pre-scan.")
+        except OSError:
+            tmp_home = "/var/empty" if os.name != "nt" else tempfile.gettempdir()
+            _warn("[repo-forensics] Relative HOME ignored; mktemp failed, using fallback for pre-scan.")
+    child_env = _safe_exec.sanitize_child_env(relative_home_dir=tmp_home)
     try:
         proc = subprocess.run(
-            interp + [script_path, "--adapter", "cursor"],
+            interp + ["-I", script_path, "--adapter", "cursor"],
             input=stdin_bytes,
             stdout=subprocess.PIPE,
             stderr=None,  # inherit: scanner diagnostics go to our stderr
+            env=child_env,
             timeout=None,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return "", 127
+    finally:
+        if created_tmp_home and tmp_home:
+            shutil.rmtree(tmp_home, ignore_errors=True)
     out = (proc.stdout or b"").decode("utf-8", errors="replace")
     return out, proc.returncode
 

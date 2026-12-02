@@ -627,28 +627,9 @@ def _trigger_scheduler(platform_name: str) -> bool:
     return bool(args and _run(args).returncode == 0)
 
 
-# Interpreter-control variables that let a caller redirect imports or inject a
-# native library into a child Python (or a shelled-out hook). They are stripped
-# before spawning any refresh worker so the worker cannot be hijacked via a
-# poisoned parent env — the trusted-import guarantee on the controller side is
-# worthless if the child honours an attacker's PYTHONPATH/LD_PRELOAD/BASH_ENV.
-_UNSAFE_CHILD_ENV = (
-    "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONOPTIMIZE",
-    "PYTHONDONTWRITEBYTECODE", "PYTHONEXECUTABLE",
-    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
-    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
-    "DYLD_ROOT_PATH",
-    "BASH_ENV", "ENV",
-)
-
-
 def _sanitized_env(extra: Optional[dict] = None) -> dict:
-    from _safe_exec import safe_child_path
-    env = {k: v for k, v in os.environ.items() if k not in _UNSAFE_CHILD_ENV}
-    if extra:
-        env.update(extra)
-    env["PATH"] = safe_child_path(env.get("PATH"))
-    return env
+    from _safe_exec import sanitize_child_env
+    return sanitize_child_env(extra=extra, strip_pythonhome=True)
 
 
 def _detached_fallback(active: dict) -> bool:

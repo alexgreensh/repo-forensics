@@ -12,7 +12,7 @@ case "${PYTHONHOME:-}" in
         ;;
     [A-Za-z]:[\\/]*)
         case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+            *\;|*\;[!A-Za-z]*|*\;[A-Za-z]|*\;[A-Za-z][!:]*|*\;[A-Za-z]:|*\;[A-Za-z]:[!\\/]*) unset PYTHONHOME ;;
         esac
         ;;
     *) unset PYTHONHOME ;;
@@ -47,6 +47,9 @@ unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
+if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+    exit 0
+fi
 CALLER_PATH="${PATH:-}"
 # Trusted command roots for this wrapper's own utilities (dirname, cd, pwd):
 # FHS + NixOS system profiles (root-owned) + per-user Nix/XDG profile dirs

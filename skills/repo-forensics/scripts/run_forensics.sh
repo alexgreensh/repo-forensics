@@ -16,7 +16,7 @@ case "${PYTHONHOME:-}" in
         ;;
     [A-Za-z]:[\\/]*)
         case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+            *\;|*\;[!A-Za-z]*|*\;[A-Za-z]|*\;[A-Za-z][!:]*|*\;[A-Za-z]:|*\;[A-Za-z]:[!\\/]*) unset PYTHONHOME ;;
         esac
         ;;
     *) unset PYTHONHOME ;;
@@ -54,6 +54,15 @@ export PYTHONNOUSERSITE=1
 
 # Append trusted system roots as a floor for stripped/non-FHS environments.
 PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
+_RF_PRIVATE_HOME=""
+if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+    echo "[repo-forensics] Relative HOME ignored; using private temp folder for cache." >&2
+    _RF_PRIVATE_HOME="$(mktemp -d 2>/dev/null)" && [ -n "$_RF_PRIVATE_HOME" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
+    mkdir -p "$_RF_PRIVATE_HOME/cache"
+    export HOME="$_RF_PRIVATE_HOME"
+    export XDG_CACHE_HOME="$_RF_PRIVATE_HOME/cache"
+    trap 'rm -rf "$_RF_PRIVATE_HOME"' EXIT
+fi
 if [ -n "${HOME:-}" ]; then
     PATH="$PATH:$HOME/.nix-profile/bin"
 fi
@@ -294,16 +303,6 @@ for _rf_env_var in TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME; do
     esac
 done
 unset _rf_env_var _rf_env_val _rf_env_abs
-
-_RF_PRIVATE_HOME=""
-if [ "$_RF_RELATIVE_HOME" = "1" ]; then
-    echo "[repo-forensics] Relative HOME ignored; using private temp folder for cache." >&2
-    _RF_PRIVATE_HOME="$(mktemp -d 2>/dev/null)" && [ -n "$_RF_PRIVATE_HOME" ] || { echo "[repo-forensics] cannot create temp folder" >&2; exit 99; }
-    mkdir -p "$_RF_PRIVATE_HOME/cache"
-    export HOME="$_RF_PRIVATE_HOME"
-    export XDG_CACHE_HOME="$_RF_PRIVATE_HOME/cache"
-    trap 'rm -rf "$_RF_PRIVATE_HOME"' EXIT
-fi
 
 REPO_PATH=$(realpath "$1")
 cd /

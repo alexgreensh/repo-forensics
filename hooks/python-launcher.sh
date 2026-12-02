@@ -15,7 +15,7 @@ case "${PYTHONHOME:-}" in
         ;;
     [A-Za-z]:[\\/]*)
         case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+            *\;|*\;[!A-Za-z]*|*\;[A-Za-z]|*\;[A-Za-z][!:]*|*\;[A-Za-z]:|*\;[A-Za-z]:[!\\/]*) unset PYTHONHOME ;;
         esac
         ;;
     *) unset PYTHONHOME ;;
@@ -120,6 +120,9 @@ find_interpreter() {
     local name="$1"
     local IFS=:
     local dir binpath ext
+    local _rf_noglob=0
+    case $- in *f*) _rf_noglob=1 ;; esac
+    set -f
     for dir in ${PATH:-}; do
         case "$dir" in
             /*) ;;
@@ -139,10 +142,12 @@ find_interpreter() {
                     fi
                     ;;
             esac
+            [ "$_rf_noglob" = "0" ] && set +f
             printf "%s\n" "$binpath"
             return 0
         done
     done
+    [ "$_rf_noglob" = "0" ] && set +f
     return 1
 }
 

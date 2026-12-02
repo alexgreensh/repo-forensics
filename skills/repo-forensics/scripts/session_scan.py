@@ -1068,18 +1068,16 @@ def _etime_seconds(etime):
 
 
 def _kill_stale_scanners():
-    """Stop orphaned scanners left by a crashed run of THIS install.
-
-    Only processes whose parent is gone (PPID 1), whose command runs a
-    scan_*.py from this script's own directory, and that outlived
-    STALE_SCANNER_KILL_SEC. Scans still owned by another live session keep
-    their parent and are never touched.
-    """
+    """Stop orphaned scanners left by a crashed run of THIS install."""
+    import _safe_exec
+    ps_bin = _safe_exec.resolve_tool("ps")
+    if not ps_bin:
+        return []
     own_prefix = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_")
     killed = []
     try:
         result = subprocess.run(
-            ["ps", "ax", "-o", "pid=,ppid=,etime=,command="],
+            [ps_bin, "ax", "-o", "pid=,ppid=,etime=,command="],
             capture_output=True, text=True, timeout=5,
         )
         for line in result.stdout.splitlines():

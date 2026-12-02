@@ -25,7 +25,7 @@ case "${PYTHONHOME:-}" in
         ;;
     [A-Za-z]:[\\/]*)
         case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*) unset PYTHONHOME ;;
+            *\;|*\;[!A-Za-z]*|*\;[A-Za-z]|*\;[A-Za-z][!:]*|*\;[A-Za-z]:|*\;[A-Za-z]:[!\\/]*) unset PYTHONHOME ;;
         esac
         ;;
     *) unset PYTHONHOME ;;

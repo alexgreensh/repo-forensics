@@ -8,7 +8,86 @@ and on POSIX when PATH contains empty or relative entries.
 """
 
 import os
+import re
 import shutil
+
+
+# Shared denylist matching the shell python-env-sanitize block plus native
+# loader and shell startup variables. Used by every Python launcher.
+UNSAFE_CHILD_ENV_VARS = (
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONPLATLIBDIR",
+    "PYTHONPYCACHEPREFIX",
+    "PYTHONEXECUTABLE",
+    "PYTHON_HISTORY",
+    "PYTHONBREAKPOINT",
+    "PYTHONINSPECT",
+    "PYTHONOPTIMIZE",
+    "PYTHONDONTWRITEBYTECODE",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_ROOT_PATH",
+    "BASH_ENV",
+    "ENV",
+)
+
+_WIN_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _is_abs_any_os(path):
+    """Return True if *path* is absolute on POSIX (/*) or Windows (X:\\ or X:/)."""
+    if not path:
+        return False
+    return path.startswith("/") or bool(_WIN_DRIVE_ABS_RE.match(path))
+
+
+def is_relative_home(home_val):
+    """Return True if *home_val* is non-empty and not absolute on POSIX/Windows."""
+    return bool(home_val) and not _is_abs_any_os(home_val)
+
+
+def _is_safe_pythonhome(val):
+    """Validate PYTHONHOME with the same rules as the shell sanitize block."""
+    if not val:
+        return False
+    if val.startswith("/"):
+        return all(seg.startswith("/") for seg in val.split(":"))
+    if _WIN_DRIVE_ABS_RE.match(val):
+        return all(bool(_WIN_DRIVE_ABS_RE.match(seg)) for seg in val.split(";"))
+    return False
+
+
+def sanitize_child_env(
+    base_env=None,
+    extra=None,
+    scanned_root=None,
+    strip_pythonhome=False,
+    relative_home_dir=None,
+):
+    """Return a sanitized child environment matching the shell sanitize block."""
+    source = os.environ if base_env is None else base_env
+    env = {k: v for k, v in source.items() if k not in UNSAFE_CHILD_ENV_VARS}
+    if strip_pythonhome or not _is_safe_pythonhome(env.get("PYTHONHOME", "")):
+        env.pop("PYTHONHOME", None)
+    if is_relative_home(env.get("HOME", "")):
+        if relative_home_dir:
+            env["HOME"] = relative_home_dir
+            if not _is_abs_any_os(env.get("XDG_CACHE_HOME", "")):
+                env["XDG_CACHE_HOME"] = os.path.join(relative_home_dir, ".cache")
+        else:
+            env.pop("HOME", None)
+    if extra:
+        env.update(extra)
+    env["PATH"] = safe_child_path(env.get("PATH"), scanned_root=scanned_root)
+    env["PYTHONSAFEPATH"] = "1"
+    env["PYTHONNOUSERSITE"] = "1"
+    return env
 
 
 def _inside_dir(candidate, root):
