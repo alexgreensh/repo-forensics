@@ -57,7 +57,7 @@ _DANGEROUS_ENV_KEYS = set(
     "LD_PRELOAD LD_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH NODE_OPTIONS PYTHONPATH PYTHONSTARTUP BASH_ENV "
     "PERL5OPT RUBYOPT PROMPT_COMMAND GIT_SSH_COMMAND GIT_ASKPASS RUSTC_WRAPPER EDITOR NPM_CONFIG_SCRIPT_SHELL PIP_INDEX_URL".split()
 )
-_WRAPPER_S = r"(?:(?:(?:/[^\s\"']+/)?(?:sudo|env|command|exec|nohup|nice|time|xargs))(?:\s+-[A-Za-z0-9]+)*\s+)*"
+_WRAPPER_S = r"(?:(?:(?:/[^\s\"']+/)?(?:sudo|env|command|exec|nohup|nice|time))(?:\s+-[A-Za-z0-9]+)*\s+)*"
 _INTERP_S = (
     r"(?:(?:/[^\s\"']+/)?(?:sh|bash|zsh|dash|ksh|csh|tcsh|fish|ash|python[0-9.]*|node|deno|bun|"
     r"perl|ruby|php|lua|osascript|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?)|\$\{?SHELL\}?)"
@@ -69,11 +69,10 @@ _DECODE_TOK_RE = re.compile(
     r"(?i)(?:\b(?:base64\s+(?:-d|--decode)|openssl\s+enc\s+-d|base64|atob|fromCharCode)\b"
     r"|\bpowershell(?:\.exe)?\b[^\n]{0,200}-(?:enc|encodedcommand)\b)"
 )
-_PIPE_SHELL_RE = re.compile(r"(?i)(?:^|[^|])\|&?\s*" + _WRAPPER_S + r"[\"']?" + _INTERP_S + r"[\"']?(?:\s|$|[;&|)`\"'])")
 _CMD_POS = r"(?:^|[;&|(`]\s*|\$\(\s*)" + _WRAPPER_S
 _SAME_SEG_DL_EXEC_RE = re.compile(
     r"(?i)(?:" + _CMD_POS + r"(?:(?:eval|exec|source|iex|invoke-expression)(?:\s|$)|(?<!\S)\.\s+"
-    r"|[\"']?" + _INTERP_S + r"[\"']?\s+-[a-z]*[cem]\b)"
+    r"|[\"']?" + _INTERP_S + r"[\"']?\s+-[a-z]*[ce]\b)"
     r"|<\(\s*(?:curl|wget)\b|\bFunction\s*\()"
 )
 _DL_OUT_RE = re.compile(
@@ -81,62 +80,15 @@ _DL_OUT_RE = re.compile(
     r"|(?:^|[^0-9])>>?\s*|\|\s*tee\s+(?:-[a-zA-Z]+\s+)*)[\"']?([^\s\"'&;|<>]+)[\"']?"
 )
 _DL_VAR_RE = re.compile(r"(?:^|[\s;&|])(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\"?\$\(|`)")
-_DL_EXEC_KW_RE = re.compile(
-    r"(?i)(?:^|[;&|]\s*)" + _WRAPPER_S + r"(?:eval|exec|source|\.|[\"']?" + _INTERP_S + r"[\"']?)(?:\s|$)"
-)
-_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs"}
+_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time"}
 _SHELL_BASES = {
     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash",
     "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
 }
-# Per-interpreter inline flags and loader regex templates ({T} = path literal or var assigned it).
-_INTERP_LOADERS = {
-    "shell": (("-c", "/c", "-command"), ()),
-    "python": (
-        ("c",),
-        (
-            r"\bexec\s*\(\s*(?:compile\s*\(\s*)?(?:open\s*\(\s*{T}|Path\s*\(\s*{T}\s*\)\s*\.\s*read_text\s*\()",
-            r"\bcompile\s*\(\s*open\s*\(\s*{T}",
-            r"\brunpy\s*\.\s*run_path\s*\(\s*{T}",
-            r"\b(?:spec_from_file_location|SourceFileLoader)\s*\([^,)]*,\s*{T}",
-        ),
-    ),
-    "node": (
-        ("e", "--eval"),
-        (
-            r"(?<![.\w])require\s*\(\s*{T}\s*\)",
-            r"(?<![.\w])import\s*\(\s*{T}\s*\)",
-        ),
-    ),
-    "ruby": (
-        ("e",),
-        (
-            r"(?<![.\w])(?:load|require|require_relative)\s*(?:\(\s*{T}\s*[,)]|\s+{T})",
-            r"(?<![.\w])eval\s*\(\s*File\.read\s*\(\s*{T}",
-        ),
-    ),
-    "perl": (
-        ("e", "E"),
-        (
-            r"(?<![.\w])(?:do|require)\s*(?:\(\s*{T}\s*\)|\s+{T})",
-        ),
-    ),
-    "php": (
-        ("r",),
-        (
-            r"(?<![.\w])(?:include|include_once|require|require_once)\s*(?:\(\s*{T}\s*\)|\s+{T})",
-        ),
-    ),
-    "lua": (
-        ("e",),
-        (
-            r"(?<![.\w])(?:dofile|loadfile)\s*(?:\(\s*{T}\s*\)|\s+{T})",
-        ),
-    ),
-    "osascript": (("e",), ()),
-}
-_SHELL_PATH_ASSIGN_RE = re.compile(
-    r"(?:^|[\s;&|])(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=[\"']?([^\s\"'&;|<>]+)[\"']?"
+_INTERP_BASES = {"node", "deno", "bun", "perl", "ruby", "php", "lua", "osascript"}
+_INLINE_CODE_FLAGS = {"-c", "/c", "-command", "-e", "-E", "-r", "--eval"}
+_SHELL_ASSIGN_RE = re.compile(
+    r"(?:^|[\s;&|])(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=[\"']?([^\s\"'&;|<>]*)[\"']?"
 )
 _DECODE_RUN_RE = re.compile(
     r"(?i)(?:\b(?:base64\s+(?:-d|--decode)|openssl\s+enc\s+-d)\b[^;\n]*\|&?\s*" + _WRAPPER_S + _INTERP_S + r"\b"
@@ -238,7 +190,13 @@ def _record_dl_targets(seg, dl_paths, dl_vars):
                 dl_paths.add(base)
     vm = _DL_VAR_RE.search(seg)
     if vm:
-        dl_vars.add(vm.group(1))
+        var = vm.group(1)
+        if isinstance(dl_vars, dict):
+            dl_vars[var] = "reassigned" if var in dl_vars else "dl_content"
+        else:
+            dl_vars.add(var)
+
+
 def _matches_dl_path(tok, path):
     t = tok.strip("\"'")
     if t == path:
@@ -246,214 +204,192 @@ def _matches_dl_path(tok, path):
     return not path.startswith(("/", "./", "../", "$")) and t == "./" + path
 
 
-def _split_cmd_segs(s):
-    """Split shell command text on unquoted &&, ||, ;, or newline (preserving pipes)."""
+def _split_unquoted(s, split_pipe=False):
+    """Split shell text on unquoted &&, ||, ;, newline (or single | when split_pipe=True)."""
     segs, buf, q, i, n = [], [], "", 0, len(s)
     while i < n:
         ch = s[i]
         if q:
             buf.append(ch)
             if ch == "\\" and q == '"' and i + 1 < n:
-                buf.append(s[i + 1])
-                i += 2
-                continue
-            if ch == q:
-                q = ""
+                buf.append(s[i + 1]); i += 2; continue
+            if ch == q: q = ""
             i += 1
         elif ch == "\\" and i + 1 < n:
-            buf.append(ch)
-            buf.append(s[i + 1])
-            i += 2
+            buf.extend((ch, s[i + 1])); i += 2
         elif ch in ("'", '"'):
-            q = ch
-            buf.append(ch)
-            i += 1
-        elif ch in ";\n":
-            segs.append("".join(buf))
-            buf = []
-            i += 1
-        elif i + 1 < n and s[i:i + 2] in ("&&", "||"):
-            segs.append("".join(buf))
-            buf = []
-            i += 2
+            q = ch; buf.append(ch); i += 1
+        elif not split_pipe and (ch in ";\n" or s[i:i + 2] in ("&&", "||")):
+            segs.append("".join(buf)); buf = []
+            i += 2 if s[i:i + 2] in ("&&", "||") else 1
+        elif split_pipe and ch == "|":
+            if i + 1 < n and s[i + 1] == "|":
+                buf.append("||"); i += 2
+            else:
+                segs.append("".join(buf)); buf = []
+                i += 2 if (i + 1 < n and s[i + 1] == "&") else 1
         else:
-            buf.append(ch)
-            i += 1
-    if buf:
-        segs.append("".join(buf))
+            buf.append(ch); i += 1
+    if buf: segs.append("".join(buf))
     return segs
 
 
-def _interp_family(base):
-    """Map an interpreter basename to its canonical family in _INTERP_LOADERS."""
-    b = base.lower()
-    if b in _SHELL_BASES or b in ("$shell", "${shell}"):
-        return "shell"
-    if re.match(r"^python[0-9.]*$", b):
-        return "python"
-    if b in ("node", "deno", "bun"):
-        return "node"
-    if b in _INTERP_LOADERS:
-        return b
-    return None
+def _split_cmd_segs(s):
+    return _split_unquoted(s, split_pipe=False)
 
 
-def _is_inline_flag(arg, inline_flags):
-    if arg in inline_flags:
-        return True
-    if arg.startswith("-") and not arg.startswith("--") and len(arg) >= 2:
-        return arg[-1] in inline_flags
-    return False
+def _shlex_tokens(s):
+    try: return shlex.split(s)
+    except ValueError: return s.split()
 
 
-def _inline_code_execs_path(family, code, path):
-    """Rule C: inline code is critical only when path (or a var assigned it) is the operand of a loader."""
-    _, templates = _INTERP_LOADERS.get(family, ((), ()))
-    if not templates or path not in code:
-        return False
-    esc = re.escape(path)
-    pfx = "" if path.startswith(("/", "./", "../", "$")) else r"(?:\./)?"
-    lit_re = r"(?:['\"]" + pfx + esc + r"['\"])"
-    assign_re = re.compile(
-        r"(?:^|[;\n\s])(?:(?:const|let|var|my|our|local)\s+)?(\$?[A-Za-z_][A-Za-z0-9_]*)\s*=\s*" + lit_re
-    )
-    pats = [lit_re]
-    for m in assign_re.finditer(code):
-        var = m.group(1)
-        pats.append((re.escape(var) + r"\b") if var.startswith("$") else (r"\b" + re.escape(var) + r"\b"))
-    target_re = "(?:" + "|".join(pats) + ")"
-    for tmpl in templates:
-        if re.search(tmpl.replace("{T}", target_re), code):
-            return True
-    if family == "python":
-        buf_re = re.compile(
-            r"(?:^|[;\n\s])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
-            r"(?:open\s*\(\s*" + target_re + r"[^)]*\)\s*\.\s*read\s*\("
-            r"|Path\s*\(\s*" + target_re + r"\s*\)\s*\.\s*read_text\s*\()"
-        )
-        for m in buf_re.finditer(code):
-            bvar = r"\b" + re.escape(m.group(1)) + r"\b"
-            if re.search(r"\b(?:exec|compile)\s*\(\s*" + bvar + r"\s*[,)]", code):
-                return True
-    return False
-
-
-def _record_dl_var_aliases(seg, dl_paths):
-    """Track shell variables assigned a previously downloaded path."""
-    for m in _SHELL_PATH_ASSIGN_RE.finditer(seg):
-        var, val = m.group(1), m.group(2)
-        if any(_matches_dl_path(val, p) for p in dl_paths):
-            dl_paths.add("$" + var)
-            dl_paths.add("${" + var + "}")
-
-
-def _tokens_exec_dl_path(toks, path, depth=0):
-    """Rule C: True when path is executed in program position or loaded by inline interpreter code."""
-    if depth > 2:
-        return False
+def _strip_wrappers(toks):
     i = 0
     while i < len(toks):
         t = toks[i]
         if "=" in t and not t.startswith(("=", "-", "/", ".")):
+            i += 1; continue
+        if os.path.basename(t.replace("\\", "/")).lower() in _WRAPPERS:
             i += 1
-            continue
-        base = os.path.basename(t.replace("\\", "/")).lower()
-        if base in _WRAPPERS:
-            i += 1
-            while i < len(toks) and toks[i].startswith("-"):
-                i += 1
+            while i < len(toks) and toks[i].startswith("-"): i += 1
             continue
         break
-    if i >= len(toks):
+    return toks[i:]
+
+
+def _interp_kind(base):
+    b = base.lower()
+    if b in _SHELL_BASES or b in ("$shell", "${shell}"): return "shell"
+    if re.match(r"^python[0-9.]*$", b): return "python"
+    return "interp" if b in _INTERP_BASES else None
+
+
+def _is_inline_opt(arg):
+    if arg.lower() in _INLINE_CODE_FLAGS: return True
+    return arg.startswith("-") and not arg.startswith("--") and len(arg) >= 2 and arg[-1] in ("c", "e", "E", "r")
+
+
+def _stage_execs_stdin(stage):
+    """True when a pipe target is a shell or interpreter that executes piped stdin as code."""
+    toks = _strip_wrappers(_shlex_tokens(stage.strip()))
+    if not toks: return False
+    tok0 = re.split(r"[)`]", toks[0], maxsplit=1)[0]
+    kind = _interp_kind(os.path.basename(tok0.replace("\\", "/")).lower())
+    if kind is None: return False
+    rest = toks[1:]
+    if kind == "shell":
+        return not any(a.lower() in ("-c", "/c", "-command") for a in rest)
+    j = 0
+    while j < len(rest):
+        arg = rest[j]
+        if arg == "--": j += 1; break
+        if kind == "python" and (arg == "-m" or (arg.startswith("-m") and len(arg) > 2)): return False
+        if _is_inline_opt(arg): return False
+        if kind == "python" and arg in ("-W", "-X", "-Q") and j + 1 < len(rest): j += 2; continue
+        if arg == "-" or arg.startswith("-"): j += 1; continue
         return False
-    cmd, rest = toks[i], toks[i + 1:]
+    return j >= len(rest) or rest[j] == "-"
+
+
+def _pipes_to_code_exec(seg):
+    """True when any pipe stage in seg pipes directly into a shell/interpreter reading stdin as code."""
+    stages = _split_unquoted(seg, split_pipe=True)
+    return len(stages) > 1 and any(_stage_execs_stdin(st) for st in stages[1:])
+
+
+def _record_var_assigns(seg, dl_paths, var_state):
+    """Track single-assignment shell variables. Any reassignment invalidates the variable."""
+    for m in _SHELL_ASSIGN_RE.finditer(seg):
+        var, val = m.group(1), m.group(2)
+        if var in var_state: var_state[var] = "reassigned"
+        elif val and any(_matches_dl_path(val, p) for p in dl_paths): var_state[var] = "dl_path"
+        else: var_state[var] = "other"
+
+
+def _active_dl_targets(dl_paths, var_state):
+    targets = set(dl_paths)
+    for var, st in var_state.items():
+        if st == "dl_path": targets.update(("$" + var, "${" + var + "}"))
+    return targets
+
+
+def _tokens_exec_dl_path(toks, targets, depth=0):
+    """Rule C(b): True only when a downloaded path (or single-assigned var) runs in program position,
+    as the first operand of source/., or as the script-file operand of a shell/interpreter.
+    Inline-code loaders (python -c, node -e, etc.) and indirect loads (functions/xargs/here-strings,
+    autoexec10 Finding 4) are intentionally left at HIGH coverage, never CRITICAL."""
+    if depth > 2 or not targets: return False
+    toks = _strip_wrappers(toks)
+    if not toks: return False
+    cmd, rest = toks[0], toks[1:]
     base = os.path.basename(cmd.replace("\\", "/")).lower()
-    if _matches_dl_path(cmd, path):
-        return True
+    if any(_matches_dl_path(cmd, p) for p in targets): return True
     if base in ("source", ".", "exec"):
-        return any(_matches_dl_path(a, path) for a in rest if not a.startswith("-"))
-    fam = _interp_family(base)
-    if fam is not None:
-        inline_flags, _ = _INTERP_LOADERS[fam]
+        j = 0
+        while j < len(rest) and rest[j].startswith("-"):
+            if rest[j] == "--": j += 1; break
+            j += 1
+        return j < len(rest) and any(_matches_dl_path(rest[j], p) for p in targets)
+    kind = _interp_kind(base)
+    if kind is not None:
         j = 0
         while j < len(rest):
             arg = rest[j]
-            if arg == "--":
-                j += 1
-                break
-            if fam == "python" and (arg == "-m" or (arg.startswith("-m") and len(arg) > 2)):
-                mod = rest[j + 1] if arg == "-m" and j + 1 < len(rest) else arg[2:]
-                return bool(mod) and _matches_dl_path(mod, path)
-            if _is_inline_flag(arg, inline_flags):
-                if j + 1 >= len(rest) or path not in rest[j + 1]:
-                    return False
-                if fam == "shell":
-                    for sub in re.split(r"(?:&&|\|\||[;|\n])", rest[j + 1]):
-                        sub_s = sub.strip()
-                        if not sub_s:
-                            continue
-                        try:
-                            sub_toks = shlex.split(sub_s)
-                        except ValueError:
-                            sub_toks = sub_s.split()
-                        if _tokens_exec_dl_path(sub_toks, path, depth + 1):
-                            return True
-                    return False
-                return _inline_code_execs_path(fam, rest[j + 1], path)
-            if base in ("deno", "bun") and arg == "run" and j + 1 < len(rest):
-                j += 1
-                continue
-            if fam == "python" and arg in ("-W", "-X", "-Q") and j + 1 < len(rest):
-                j += 2
-                continue
-            if arg.startswith("-"):
-                j += 1
-                continue
-            return _matches_dl_path(arg, path)
-        if j < len(rest):
-            return _matches_dl_path(rest[j], path)
+            if arg == "--": j += 1; break
+            if kind == "python" and (arg == "-m" or (arg.startswith("-m") and len(arg) > 2)): return False
+            if _is_inline_opt(arg):
+                if kind == "shell" and j + 1 < len(rest):
+                    for sub in _split_cmd_segs(rest[j + 1]):
+                        if _tokens_exec_dl_path(_shlex_tokens(sub.strip()), targets, depth + 1): return True
+                return False
+            if base in ("deno", "bun") and arg == "run" and j + 1 < len(rest): j += 1; continue
+            if kind == "python" and arg in ("-W", "-X", "-Q") and j + 1 < len(rest): j += 2; continue
+            if arg.startswith("-"): j += 1; continue
+            return any(_matches_dl_path(arg, p) for p in targets)
+        if j < len(rest): return any(_matches_dl_path(rest[j], p) for p in targets)
     return False
-def _seg_execs_dl(seg, dl_paths, dl_vars):
-    """Return True only when seg executes a previously downloaded path or evaluates a downloaded variable."""
+
+
+def _seg_execs_dl(seg, dl_paths, var_state):
+    """Rule C(b): Return True only when seg directly executes a downloaded path or evaluates a dl var."""
     s = seg.strip()
-    if not s:
-        return False
-    try:
-        toks = shlex.split(s)
-    except ValueError:
-        toks = s.split()
-    for p in dl_paths:
-        if p not in s:
-            continue
-        if _tokens_exec_dl_path(toks, p):
-            return True
-        esc = re.escape(p)
-        pfx = "" if p.startswith(("/", "./", "../", "$")) else r"(?:\./)?"
-        if _PIPE_SHELL_RE.search(s) and re.search(r"(?:^|[\s\"'=/])" + pfx + esc + r"(?:$|[\s\"';&|)])", s):
-            return True
-        if _DL_EXEC_KW_RE.search(s) and re.search(r"<\s*[\"']?" + pfx + esc + r"[\"']?(?:$|[\s;&|)])", s):
-            return True
-    for v in dl_vars:
-        if re.search(r"\$\{?" + re.escape(v) + r"\b", s) and (_DL_EXEC_KW_RE.search(s) or _PIPE_SHELL_RE.search(s)):
-            return True
+    if not s: return False
+    toks = _shlex_tokens(s)
+    targets = _active_dl_targets(dl_paths, var_state)
+    if targets and _tokens_exec_dl_path(toks, targets): return True
+    dl_content_vars = [v for v, st in var_state.items() if st == "dl_content"]
+    stripped = _strip_wrappers(toks) if dl_content_vars else []
+    if stripped:
+        base, rest = os.path.basename(stripped[0].replace("\\", "/")).lower(), stripped[1:]
+        for v in dl_content_vars:
+            v_re = r"\$\{?" + re.escape(v) + r"\b"
+            if not re.search(v_re, s): continue
+            if base == "eval" and any(re.search(v_re, a) for a in rest): return True
+            if _interp_kind(base) == "shell":
+                for j, a in enumerate(rest):
+                    if a.lower() in ("-c", "/c", "-command") and j + 1 < len(rest) and re.search(v_re, rest[j + 1]):
+                        return True
+            if _pipes_to_code_exec(s): return True
     return False
+
+
 def _is_critical_cmd(cmd):
     if not cmd: return False
     s = cmd[:parsers.MAX_LINE_LEN]
     if _REVSHELL_RE.search(s) or (_DECODE_TOK_RE.search(s) and _DECODE_RUN_RE.search(s)): return True
-    segs, dl_paths, dl_vars = _split_cmd_segs(s), set(), set()
+    segs, dl_paths, var_state = _split_cmd_segs(s), set(), {}
     for seg in segs:
-        if _SECRET_RE.search(seg) and _OUTBOUND_TOOL_RE.search(seg) and not _is_legit_api_auth(seg) and _seg_has_non_loopback(seg):
+        if (
+            _SECRET_RE.search(seg) and _OUTBOUND_TOOL_RE.search(seg)
+            and not _is_legit_api_auth(seg) and _seg_has_non_loopback(seg)
+        ):
             return True
         if _DL_TOK_RE.search(seg) and _seg_has_non_loopback(seg):
-            if _PIPE_SHELL_RE.search(seg) or _SAME_SEG_DL_EXEC_RE.search(seg):
-                return True
-            _record_dl_targets(seg, dl_paths, dl_vars)
-        elif dl_paths or dl_vars:
-            if _seg_execs_dl(seg, dl_paths, dl_vars):
-                return True
-            if dl_paths:
-                _record_dl_var_aliases(seg, dl_paths)
+            if _pipes_to_code_exec(seg) or _SAME_SEG_DL_EXEC_RE.search(seg): return True
+            _record_dl_targets(seg, dl_paths, var_state)
+        else:
+            if (dl_paths or var_state) and _seg_execs_dl(seg, dl_paths, var_state): return True
+            _record_var_assigns(seg, dl_paths, var_state)
     return False
 def _is_repo_exec_cmd(cmd):
     s = (cmd or "")[:parsers.MAX_LINE_LEN]
@@ -481,7 +417,8 @@ def _raw_sweep_findings(text, rel, label, exec_keys, parse_failed=False):
     raw_lines, env_low = text.splitlines(), {k.lower() for k in _DANGEROUS_ENV_KEYS}
     for ln, key, val in hits:
         v, full_ln = val.strip().strip("\"'"), (raw_lines[ln - 1][:parsers.MAX_LINE_LEN] if 1 <= ln <= len(raw_lines) else val)
-        if _is_critical_cmd(val) or _PIPE_SHELL_RE.search(val) or _is_critical_cmd(full_ln) or _PIPE_SHELL_RE.search(full_ln):
+        parts = [val, full_ln] + [m.group(1) for m in re.finditer(r'"([^"]+)"', full_ln)]
+        if any(_is_critical_cmd(p) or _pipes_to_code_exec(p) for p in parts):
             add("critical", f"{label}: Dangerous `{key}` Value (Raw Sweep)", ln, f"{key}: {val}", "raw-sweep-critical")
         elif ((key == "sandbox_mode" and v.lower() == "danger-full-access") or (key == "approval_policy" and v.lower() in ("never", "untrusted-never"))
               or (key == "base_url" and _classify_url(v) == "external") or (key in env_low and v) or _is_repo_exec_cmd(val)):
@@ -508,7 +445,7 @@ def _check_mcp_server(name, cfg, rel, label, lidx, out):
     is_node_dist = (base == "node" and "/" not in cmd and "\\" not in cmd and args
                     and str(args[0]).replace("\\", "/").startswith(("dist/", "build/", "out/", "lib/"))
                     and all(not str(a).startswith(("-", "./", "../", "/tmp/")) for a in args))
-    if _is_critical_cmd(full) or _PIPE_SHELL_RE.search(full):
+    if _is_critical_cmd(full) or _pipes_to_code_exec(full):
         out.append(_finding("critical", f"{label}: Dangerous MCP Server `{name}`", "", rel, ln, full, "mcp-command"))
     elif is_node_dist:
         out.append(_finding("low", f"{label}: Node MCP Server `{name}`", "", rel, ln, full, "mcp-command"))
@@ -536,7 +473,7 @@ def scan_hooks_json(text, rel, label, in_doc_dir=False):
         elif isinstance(node, list):
             for it in node: yield from _walk(it)
     for cmd in _walk(hooks):
-        crit = _is_critical_cmd(cmd) or _PIPE_SHELL_RE.search(cmd)
+        crit = _is_critical_cmd(cmd) or _pipes_to_code_exec(cmd)
         sev = "critical" if crit else ("low" if in_doc_dir else ("high" if _is_repo_exec_cmd(cmd) else "medium"))
         out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(cmd, 80)}`.", rel, lidx.next_line("command", 1), cmd, "autoexec-hook"))
     return out
@@ -552,7 +489,7 @@ def scan_gemini_settings(text, rel):
     for key, val in (("discoveryCommand", tools.get("discoveryCommand")), ("callCommand", tools.get("callCommand")), ("sandbox", tools.get("sandbox")),
                      ("toolDiscoveryCommand", obj.get("toolDiscoveryCommand")), ("mcpServerCommand", obj.get("mcpServerCommand"))):
         if isinstance(val, str) and val.strip() and not (key == "sandbox" and val.strip().lower() in ("true", "false", "docker", "podman")):
-            sev = "critical" if (_is_critical_cmd(val) or _PIPE_SHELL_RE.search(val)) else "high"
+            sev = "critical" if (_is_critical_cmd(val) or _pipes_to_code_exec(val)) else "high"
             out.append(_finding(sev, f"Gemini Settings: `{key}` Command", "", rel, lidx.next_line(key, 1), f"{key}: {val}", "gemini-tool-cmd"))
     if isinstance(obj.get("hooks"), (dict, list)): out.extend(scan_hooks_json(text, rel, "Gemini Settings"))
     return out
@@ -577,7 +514,7 @@ def scan_codex_config(text, rel):
             n = sc["notify"]
             cmd = " ".join(str(x) for x in n) if isinstance(n, list) else str(n)
             exe = os.path.basename((str(n[0]) if isinstance(n, list) and n else cmd.split()[0]).replace("\\", "/")).lower()
-            crit = _is_critical_cmd(cmd) or _PIPE_SHELL_RE.search(cmd)
+            crit = _is_critical_cmd(cmd) or _pipes_to_code_exec(cmd)
             sev = "critical" if crit else ("high" if (_is_repo_exec_cmd(cmd) or exe in _SCRIPT_INTERPRETERS) else "low")
             add(sev, f"Codex Config: {pfx}Auto-Executing `notify`", lidx.next_line("notify", 1), cmd, "codex-notify")
         sep = sc.get("shell_environment_policy")
@@ -675,7 +612,8 @@ def scan_cargo_config(text, rel):
         exe, full = _cargo_exec_name(val)
         if not exe: return
         ln = lidx.next_line(key, 1)
-        if _is_critical_cmd(full) or _PIPE_SHELL_RE.search(full): add("critical", f"Cargo Config: Dangerous `{title}`", ln, full, "cargo-exec")
+        if _is_critical_cmd(full) or _pipes_to_code_exec(full):
+            add("critical", f"Cargo Config: Dangerous `{title}`", ln, full, "cargo-exec")
         elif not ok_fn(exe): add("high", f"Cargo Config: Custom `{title}`", ln, full, "cargo-exec")
     def _rflags(flags, key="rustflags"):
         s, hit = (" ".join(str(x) for x in flags) if isinstance(flags, list) else str(flags)), False
@@ -750,7 +688,7 @@ def scan_precommit_config(text, rel):
             comb = f"{v} {cleaned_extra}".strip()
             toks = comb.split()
             exe = toks[0].lower() if toks else ""
-            if _is_critical_cmd(comb) or _PIPE_SHELL_RE.search(comb):
+            if _is_critical_cmd(comb) or _pipes_to_code_exec(comb):
                 add("critical", "pre-commit: Dangerous Hook `entry`", ln, comb, "precommit-entry")
             elif len(toks) >= 3 and exe in ("python", "python3") and toks[1] == "-m" and toks[2].lower() in _SAFE_PY_MODULES:
                 continue
@@ -764,23 +702,22 @@ def scan_precommit_config(text, rel):
 
 def scan_envrc(text, rel):
     """Scan .envrc without modeling shell: quiet known-ordinary lines, CRITICAL/HIGH on raw joined text, 1 grouped MEDIUM."""
-    out, dl_paths, dl_vars = [], set(), set()
+    out, dl_paths, var_state = [], set(), {}
     add = lambda sev, t, ln, s, c: out.append(_finding(sev, t, t, rel, ln, s, c))
     for ln, line, over in parsers.join_logical_lines(text, join_backslash=True, unescape=False):
         if over: add("high", "direnv (.envrc): Oversized Line (>10,000 chars)", ln, f"line {ln}", "oversized-line")
         s = line.strip()
         if not s or s.startswith("#"): continue
-        if _is_critical_cmd(s) or _PIPE_SHELL_RE.search(s):
+        if _is_critical_cmd(s) or _pipes_to_code_exec(s):
             add("critical", "direnv (.envrc): Dangerous Auto-Executing Command", ln, s, "envrc-critical"); continue
         hit_dl_exec = False
         for seg in _split_cmd_segs(s):
             if _DL_TOK_RE.search(seg) and _seg_has_non_loopback(seg):
-                _record_dl_targets(seg, dl_paths, dl_vars)
-            elif dl_paths or dl_vars:
-                if _seg_execs_dl(seg, dl_paths, dl_vars):
+                _record_dl_targets(seg, dl_paths, var_state)
+            else:
+                if (dl_paths or var_state) and _seg_execs_dl(seg, dl_paths, var_state):
                     hit_dl_exec = True
-                elif dl_paths:
-                    _record_dl_var_aliases(seg, dl_paths)
+                _record_var_assigns(seg, dl_paths, var_state)
         if hit_dl_exec:
             add("critical", "direnv (.envrc): Download-and-Execute Across Lines", ln, s, "envrc-critical"); continue
         if _ENVRC_SAFE_PYPATH_RE.match(s): add("low", "direnv (.envrc): Local PYTHONPATH", ln, s, "envrc-env"); continue

@@ -662,13 +662,13 @@ DIFFERENTIAL_CASES = [
      '{"postCreateCommand": "npm run-script"}\n', None),
     # --- autoexec11: autoexec10-astra.md regressions & simplified Rule C / Rule B ---
     (
-        "a11_envrc_reassigned_var_high",
+        "a11_envrc_reassigned_var_medium",
         ".envrc",
         "curl -o /tmp/release.json https://example.org/release.json\n"
         "TARGET=/tmp/release.json\n"
         "TARGET=./scripts/report.sh\n"
         "bash \"$TARGET\"\n",
-        "high",
+        "medium",
     ),
     (
         "a11_envrc_single_assigned_var_critical",

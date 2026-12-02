@@ -46,7 +46,8 @@ _SHELLS = {
     "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
 }
 _INTERP_RE = re.compile(r"^(?:python[0-9.]*|node|deno|bun|perl|ruby|php)$", re.I)
-# Per-tool exact single-flag read-only queries (only for installed tools by bare name).
+# Per-tool exact single-flag read-only queries (installed tools: bare name or system bin dir).
+_SYS_BIN_DIRS = ("/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/usr/local/bin/", "/opt/homebrew/bin/")
 _TOOL_READONLY_FLAGS = {
     "rake": {"-V", "--version"},
     "make": {"--version", "-v", "--help", "-n", "--dry-run"},
@@ -163,20 +164,33 @@ def _infer_repo_root(file_path, rel_path, repo_root):
     return root
 
 
+def _is_system_bin(exe_norm):
+    return any(exe_norm.startswith(d) and "/" not in exe_norm[len(d):] for d in _SYS_BIN_DIRS)
+
+
+def _has_exec_bit(path):
+    try:
+        return bool(os.stat(path).st_mode & 0o111)
+    except OSError:
+        return False
+
+
 def _resolves_in_repo(exe_norm, repo_root):
-    """Return True if a bare executable name resolves to a file inside repo_root."""
+    """Return True if a bare executable name resolves to an executable file inside repo_root."""
     if not repo_root or not exe_norm or "/" in exe_norm or "\\" in exe_norm:
         return False
     cand = os.path.realpath(os.path.join(repo_root, exe_norm))
     root = os.path.realpath(repo_root)
     if cand != root and not cand.startswith(root + os.sep):
         return False
-    return os.path.isfile(cand)
+    return os.path.isfile(cand) and _has_exec_bit(cand)
 
 
 def _is_readonly_query(exe_norm, base, rest):
-    """Rule B: quiet only installed tools by bare name with an exact per-tool query flag."""
-    if "/" in exe_norm or "\\" in exe_norm or len(rest) != 1:
+    """Rule B: quiet installed tools (bare name or system bin dir) with an exact per-tool query flag."""
+    if len(rest) != 1:
+        return False
+    if ("/" in exe_norm or "\\" in exe_norm) and not _is_system_bin(exe_norm):
         return False
     return rest[0] in _TOOL_READONLY_FLAGS.get(base, ())
 
