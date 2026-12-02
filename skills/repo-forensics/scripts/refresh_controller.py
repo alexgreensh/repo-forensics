@@ -36,6 +36,8 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import _proc_group
 import _safe_exec
+import _scheduler_home
+from _scheduler_home import trusted_command as _trusted_command
 
 
 # v2 names intentionally differ from the v2.11.4 launchd label.  A still-old
@@ -414,35 +416,9 @@ class _ControllerLock:
                 self._holds_process_lock = False
 
 
-def _trusted_command(name: str) -> Optional[str]:
-    candidates = []
-    if os.name == "nt":
-        try:
-            import ctypes
-            buffer = ctypes.create_unicode_buffer(32768)
-            length = ctypes.windll.kernel32.GetSystemWindowsDirectoryW(buffer, len(buffer))
-            if not length or length >= len(buffer):
-                return None
-            candidates.append(Path(buffer.value) / "System32" / f"{name}.exe")
-        except (AttributeError, OSError):
-            return None
-    else:
-        # FHS first, then NixOS roots: system profiles are root-owned
-        # (/usr/bin-equivalent trust); per-user Nix/XDG profiles are
-        # user-owned, same trust as a user-writable Homebrew prefix. NixOS
-        # has no /usr/bin or /bin, so systemctl only resolves via these.
-        home = Path.home()
-        prefixes = ["/usr/bin", "/bin", "/usr/sbin", "/sbin",
-                    "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin",
-                    str(home / ".nix-profile" / "bin"), str(home / ".local" / "bin")]
-        user = os.environ.get("USER") or home.name
-        if user:
-            prefixes.append(f"/etc/profiles/per-user/{user}/bin")
-        candidates.extend(Path(prefix) / name for prefix in prefixes)
-    for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
+def _scheduler_skip() -> Optional[str]:
+    """The one guard for every OS-scheduler call: None when HOME is the real home."""
+    return None if _scheduler_home.is_account_home(HOME) else _scheduler_home.SKIP_DETAIL
 
 
 def _run(args: list[str], timeout: int = 10) -> subprocess.CompletedProcess:
@@ -579,13 +555,10 @@ def _platform_name() -> str:
 
 def _ensure_scheduler(active: dict) -> tuple[bool, str, str]:
     platform_name = _platform_name()
+    adapter = {"macos": _ensure_macos, "windows": _ensure_windows}.get(platform_name, _ensure_linux)
     try:
-        if platform_name == "macos":
-            ok, detail = _ensure_macos(active)
-        elif platform_name == "windows":
-            ok, detail = _ensure_windows(active)
-        else:
-            ok, detail = _ensure_linux(active)
+        skip = _scheduler_skip()
+        ok, detail = (False, skip) if skip else adapter(active)
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         ok, detail = False, f"scheduler adapter failed: {type(exc).__name__}: {exc}"
     return ok, platform_name, detail
@@ -600,8 +573,7 @@ def _timestamp_is_due(path: Path, interval: int) -> bool:
 
 
 def _attempt_due() -> bool:
-    state = _load_json(REFRESH_STATE)
-    last_attempt = state.get("last_attempt")
+    last_attempt = _load_json(REFRESH_STATE).get("last_attempt")
     if isinstance(last_attempt, (int, float)):
         age = time.time() - float(last_attempt)
         return age < -FUTURE_SKEW_SECONDS or age >= RETRY_INTERVAL_SECONDS
@@ -609,13 +581,14 @@ def _attempt_due() -> bool:
 
 
 def _mark_attempt() -> None:
-    now = time.time()
     state = _load_json(REFRESH_STATE)
-    state.update({"last_attempt": now, "trigger_status": "requested"})
+    state.update({"last_attempt": time.time(), "trigger_status": "requested"})
     _atomic_json(REFRESH_STATE, state)
 
 
 def _trigger_scheduler(platform_name: str) -> bool:
+    if _scheduler_skip():
+        return False
     if platform_name == "macos":
         cmd = _trusted_command("launchctl")
         args = [cmd, "kickstart", f"gui/{os.getuid()}/{LABEL}"] if cmd else []
@@ -659,12 +632,14 @@ def _detached_fallback(active: dict) -> bool:
 def _remove_all_schedulers() -> tuple[bool, str]:
     errors = []
     platform_name = _platform_name()
+    skip = _scheduler_skip()  # gates OS commands only; files under HOME are still removed
+    tool = None if skip else _trusted_command(
+        {"macos": "launchctl", "windows": "schtasks"}.get(platform_name, "systemctl"))
     if platform_name == "macos":
-        launchctl = _trusted_command("launchctl")
         for label in (LABEL, LEGACY_LABEL):
             plist = HOME / "Library" / "LaunchAgents" / f"{label}.plist"
-            if launchctl:
-                result = _run([launchctl, "bootout", f"gui/{os.getuid()}", str(plist)])
+            if tool:
+                result = _run([tool, "bootout", f"gui/{os.getuid()}", str(plist)])
                 if result.returncode not in (0, 3, 113) and plist.exists():
                     errors.append(f"bootout {label}: {(result.stderr or result.stdout).strip()[:200]}")
             try:
@@ -674,18 +649,15 @@ def _remove_all_schedulers() -> tuple[bool, str]:
             except OSError as exc:
                 errors.append(f"remove {plist}: {exc}")
     elif platform_name == "windows":
-        schtasks = _trusted_command("schtasks")
-        if schtasks:
-            for task in (WINDOWS_TASK, LEGACY_WINDOWS_TASK):
-                result = _run([schtasks, "/Delete", "/TN", task, "/F"])
-                if result.returncode not in (0, 1):
-                    errors.append(f"delete task {task}: {(result.stderr or result.stdout).strip()[:200]}")
-        else:
+        for task in (WINDOWS_TASK, LEGACY_WINDOWS_TASK) if tool else ():
+            result = _run([tool, "/Delete", "/TN", task, "/F"])
+            if result.returncode not in (0, 1):
+                errors.append(f"delete task {task}: {(result.stderr or result.stdout).strip()[:200]}")
+        if not tool and not skip:
             errors.append("schtasks unavailable")
     else:
-        systemctl = _trusted_command("systemctl")
-        if systemctl:
-            result = _run([systemctl, "--user", "disable", "--now", f"{SYSTEMD_BASENAME}.timer"])
+        if tool:
+            result = _run([tool, "--user", "disable", "--now", f"{SYSTEMD_BASENAME}.timer"])
             if result.returncode not in (0, 1):
                 errors.append(f"disable systemd timer: {result.stderr.strip()[:200]}")
         for suffix in ("service", "timer"):
@@ -695,16 +667,16 @@ def _remove_all_schedulers() -> tuple[bool, str]:
                 pass
             except OSError as exc:
                 errors.append(f"remove systemd unit: {exc}")
-        if systemctl:
-            _run([systemctl, "--user", "daemon-reload"])
-    return not errors, "; ".join(errors) if errors else "all schedulers removed"
+        if tool:
+            _run([tool, "--user", "daemon-reload"])
+    return not errors, "; ".join(errors) if errors else (skip or "all schedulers removed")
 
 
 def _retire_legacy_scheduler() -> None:
     """Best-effort migration cleanup; v2 uses distinct authoritative names."""
-    platform_name = _platform_name()
+    platform_name, skip = _platform_name(), _scheduler_skip()
     if platform_name == "macos":
-        launchctl = _trusted_command("launchctl")
+        launchctl = None if skip else _trusted_command("launchctl")
         legacy_plist = HOME / "Library" / "LaunchAgents" / f"{LEGACY_LABEL}.plist"
         if launchctl:
             _run([launchctl, "bootout", f"gui/{os.getuid()}", str(legacy_plist)])
@@ -712,14 +684,16 @@ def _retire_legacy_scheduler() -> None:
             legacy_plist.unlink()
         except OSError:
             pass
-    elif platform_name == "windows":
+    elif platform_name == "windows" and not skip:
         schtasks = _trusted_command("schtasks")
         if schtasks:
             _run([schtasks, "/Delete", "/TN", LEGACY_WINDOWS_TASK, "/F"])
 
 
 def _scheduler_status(active: dict) -> tuple[bool, str]:
-    platform_name = _platform_name()
+    platform_name, skip = _platform_name(), _scheduler_skip()
+    if skip:  # querying gui/<uid> would describe the REAL account, not this HOME
+        return False, skip
     try:
         if platform_name == "macos":
             launchctl = _trusted_command("launchctl")
@@ -734,9 +708,8 @@ def _scheduler_status(active: dict) -> tuple[bool, str]:
                 return False, "schtasks unavailable"
             result = _run([schtasks, "/Query", "/TN", WINDOWS_TASK, "/XML"])
             normalized = " ".join(result.stdout.lower().split())
-            exact = all(token.lower() in normalized for token in (
-                active.get("controller", ""), sys.executable, "schedulebyday"
-            ))
+            tokens = (active.get("controller", ""), sys.executable, "schedulebyday")
+            exact = all(token.lower() in normalized for token in tokens)
             return result.returncode == 0 and exact, "Task Scheduler queried"
         systemctl = _trusted_command("systemctl")
         if not systemctl:
@@ -785,6 +758,13 @@ def _delegate_to_stable(candidate_root: Path) -> Optional[dict]:
                 "error": f"stable controller delegation failed: {type(exc).__name__}: {exc}"}
 
 
+def _disable_schedulers() -> dict:
+    removed, detail = _remove_all_schedulers()
+    return {"ok": removed, "operation_ok": removed, "status": "disabled",
+            "scheduler_healthy": False, "refresh_healthy": False,
+            "scheduler": detail, "platform": _platform_name()}
+
+
 def ensure(candidate_root: Optional[Path] = None) -> dict:
     # Kill switch FIRST, before any filesystem side effects. A user who disabled
     # refresh (env var or marker) expects ensure() to be inert. Only the
@@ -796,10 +776,7 @@ def ensure(candidate_root: Optional[Path] = None) -> dict:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         os.chmod(CACHE_DIR, 0o700)
         _atomic_write(DISABLED_MARKER, b"disabled by REPO_FORENSICS_DISABLE_REFRESH\n")
-        removed, detail = _remove_all_schedulers()
-        return {"ok": removed, "operation_ok": removed, "status": "disabled",
-                "scheduler_healthy": False, "refresh_healthy": False,
-                "scheduler": detail, "platform": _platform_name()}
+        return _disable_schedulers()
     if DISABLED_MARKER.exists():
         # Self-heal a stale uninstall-disable. ensure() runs only because the
         # SessionStart hook is installed, which proves the plugin is present
@@ -811,14 +788,10 @@ def ensure(candidate_root: Optional[Path] = None) -> dict:
             reason = DISABLED_MARKER.read_bytes()
         except OSError:
             reason = b""
-        # Exact sentinel match, not a substring: only the uninstall path self-heals.
-        # A user-authored or future marker that merely contains "uninstall" must
-        # not accidentally re-enable refresh against intent.
+        # Exact sentinel match, not a substring: only the uninstall path self-heals,
+        # so a marker merely containing "uninstall" never re-enables refresh.
         if reason.strip() != b"disabled by uninstall":
-            removed, detail = _remove_all_schedulers()
-            return {"ok": removed, "operation_ok": removed, "status": "disabled",
-                    "scheduler_healthy": False, "refresh_healthy": False,
-                    "scheduler": detail, "platform": _platform_name()}
+            return _disable_schedulers()
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         os.chmod(CACHE_DIR, 0o700)
         try:
@@ -840,15 +813,15 @@ def ensure(candidate_root: Optional[Path] = None) -> dict:
                 trigger_needed = True
         if trigger_needed:
             launched = (_trigger_scheduler(platform_name) if scheduler_ok else False)
-            if not launched:
-                launched = _detached_fallback(active)
+            launched = launched or _detached_fallback(active)
         _retire_legacy_scheduler()
         refresh = _load_json(REFRESH_STATE)
-        operation_ok = scheduler_ok or launched
+        skipped = detail == _scheduler_home.SKIP_DETAIL  # HOME is not the account home: nothing to repair
+        operation_ok = scheduler_ok or launched or skipped
         result = {
-            "ok": operation_ok,
-            "operation_ok": operation_ok,
-            "status": "ready" if scheduler_ok else ("fallback" if launched else "repair-needed"),
+            "ok": operation_ok, "operation_ok": operation_ok,
+            "status": ("ready" if scheduler_ok else "fallback" if launched
+                       else "scheduler-skipped" if skipped else "repair-needed"),
             "payload_healthy": _active_is_usable(active),
             "scheduler_healthy": scheduler_ok,
             "refresh_healthy": refresh.get("status") == "healthy",
@@ -1053,10 +1026,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     elif args.command == "disable":
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         _atomic_write(DISABLED_MARKER, b"disabled by user\n")
-        removed, detail = _remove_all_schedulers()
-        result = {"ok": removed, "operation_ok": removed, "status": "disabled",
-                  "scheduler_healthy": False, "refresh_healthy": False,
-                  "scheduler": detail, "platform": _platform_name()}
+        result = _disable_schedulers()
     elif args.command == "enable":
         try:
             DISABLED_MARKER.unlink()
