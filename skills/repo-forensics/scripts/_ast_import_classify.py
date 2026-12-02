@@ -127,26 +127,6 @@ def _target_names(target, dotted_memo):
     return names
 
 
-def _record_enclosing_calls(tree, call_enclosing, lambda_names):
-    """Iteratively map each Call's (lineno, col_offset) to its innermost enclosing function key."""
-    stack = [(tree, None)]
-    while stack:
-        node, enclosing = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            key = node.name
-            for child in node.body:
-                stack.append((child, key))
-            continue
-        if isinstance(node, ast.Lambda):
-            key = lambda_names.get(id(node), ("__lambda__", node.lineno, node.col_offset))
-            stack.append((node.body, key))
-            continue
-        if isinstance(node, ast.Call) and enclosing is not None:
-            call_enclosing[(node.lineno, node.col_offset)] = enclosing
-        for child in ast.iter_child_nodes(node):
-            stack.append((child, enclosing))
-
-
 def _func_param_names(func_node, is_method_call=False):
     args = func_node.args
     pos = [a.arg for a in getattr(args, "posonlyargs", [])] + [a.arg for a in args.args]
@@ -210,63 +190,43 @@ def _collect_func_deps(fnode, dotted_memo):
     return fdeps
 
 
-def _collect_module_safe_names(tree, suspicious_names, dotted_memo):
-    """Collect names safely bound to plain string literals/collections in module scope only."""
-    safe_names = set()
-    mod_deps = defaultdict(list)
-    if not isinstance(tree, ast.Module):
-        return safe_names
+def _finalize_module_safe_names(literal_safe, mod_bound, mod_deps, suspicious_names):
+    """Compute module-scope names proven safe (flow-insensitive, conservative)."""
+    unsound = set(suspicious_names)
+    for src in mod_deps:
+        if src not in mod_bound:
+            unsound.add(src)
+    uq = deque(unsound)
+    while uq:
+        src = uq.popleft()
+        for dst in mod_deps.get(src, ()):
+            if dst not in unsound:
+                unsound.add(dst)
+                uq.append(dst)
 
-    def _record_mod(names, value, allow_str_collection=False):
-        if not names or value is None:
-            return
-        if is_plain_str_literal(value):
-            safe_names.update(n for n in names if n not in suspicious_names)
-            return
-        if allow_str_collection and _is_plain_str_collection(value):
-            safe_names.update(n for n in names if n not in suspicious_names)
-            return
-        if isinstance(value, ast.Name):
-            for name in names:
-                mod_deps[value.id].append(name)
-
-    skip_scopes = (
-        ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
-        ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
-    )
-    stack = list(tree.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, skip_scopes):
-            continue
-        if isinstance(node, ast.Assign) and node.value is not None:
-            for tgt in node.targets:
-                _record_mod(_target_names(tgt, dotted_memo), node.value)
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            _record_mod(_target_names(node.target, dotted_memo), node.value)
-        elif hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr):
-            _record_mod(_target_names(node.target, dotted_memo), node.value)
-        elif isinstance(node, (ast.For, ast.AsyncFor)):
-            _record_mod(
-                _target_names(node.target, dotted_memo),
-                node.iter,
-                allow_str_collection=True,
-            )
-        stack.extend(ast.iter_child_nodes(node))
-
+    safe_names = literal_safe - unsound
     sq = deque(safe_names)
     while sq:
         src = sq.popleft()
         for dst in mod_deps.get(src, ()):
-            if dst not in suspicious_names and dst not in safe_names:
+            if dst not in unsound and dst not in safe_names:
                 safe_names.add(dst)
                 sq.append(dst)
     return safe_names
 
 
+def _is_pure_dotted_target(target, dotted_memo):
+    """True when target is a bare Name or pure Name.attr chain (no embedded calls)."""
+    if isinstance(target, ast.Name):
+        return True
+    if isinstance(target, ast.Attribute):
+        return _dotted_name(target, dotted_memo) is not None
+    return False
+
+
 def collect_suspicious_names(tree):
-    """Linear-time worklist collecting names assigned from anything other than a
-    plain string literal or clean bare Name, plus one-hop helper call-site metadata."""
+    """Linear-time single-traversal worklist collecting suspicious names,
+    enclosing call metadata, one-hop helper taint, and module-scope safe names."""
     ctx = SuspiciousContext()
     deps = defaultdict(list)
     worklist = deque()
@@ -274,6 +234,9 @@ def collect_suspicious_names(tree):
     lambda_names = {}   # id(Lambda) -> assigned name
     all_calls = []
     dotted_memo = {}
+    mod_literal_safe = set()
+    mod_bound = set()
+    mod_deps = defaultdict(list)
 
     def _mark_suspicious(names):
         for name in names:
@@ -281,16 +244,24 @@ def collect_suspicious_names(tree):
                 ctx.add(name)
                 worklist.append(name)
 
-    def _record_assign(names, value, allow_str_collection=False):
+    def _record_assign(names, value, allow_str_collection=False, in_mod=False):
         if not names or value is None:
             return
+        if in_mod:
+            mod_bound.update(names)
         if is_plain_str_literal(value):
+            if in_mod:
+                mod_literal_safe.update(names)
             return
         if allow_str_collection and _is_plain_str_collection(value):
+            if in_mod:
+                mod_literal_safe.update(names)
             return
         if isinstance(value, ast.Name):
             for name in names:
                 deps[value.id].append(name)
+                if in_mod:
+                    mod_deps[value.id].append(name)
             return
         _mark_suspicious(names)
 
@@ -299,34 +270,96 @@ def collect_suspicious_names(tree):
         if len(lst) < _MAX_DEFS_PER_NAME:
             lst.append(fnode)
 
-    for node in ast.walk(tree):
+    def _push_func_defaults(fnode, enclosing):
+        args = fnode.args
+        for d in args.defaults:
+            stack.append((d, enclosing, False))
+        for d in args.kw_defaults:
+            if d is not None:
+                stack.append((d, enclosing, False))
+
+    non_mod_scopes = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+    stack = [(tree, None, isinstance(tree, ast.Module))]
+    while stack:
+        node, enclosing, in_mod = stack.pop()
+        if isinstance(node, (ast.Name, ast.Constant)):
+            continue
         if isinstance(node, ast.Call):
             all_calls.append(node)
-        elif isinstance(node, ast.Assign) and node.value is not None:
+            if enclosing is not None:
+                ctx.call_enclosing[(node.lineno, node.col_offset)] = enclosing
+            for child in ast.iter_child_nodes(node):
+                stack.append((child, enclosing, in_mod))
+            continue
+        if isinstance(node, ast.Assign):
+            if node.value is not None:
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and isinstance(node.value, ast.Lambda):
+                        lambda_names[id(node.value)] = tgt.id
+                        _add_func_def(tgt.id, node.value)
+                    else:
+                        _record_assign(
+                            _target_names(tgt, dotted_memo), node.value, in_mod=in_mod
+                        )
+                if not isinstance(node.value, (ast.Name, ast.Constant)):
+                    stack.append((node.value, enclosing, in_mod))
             for tgt in node.targets:
-                if isinstance(tgt, ast.Name) and isinstance(node.value, ast.Lambda):
-                    lambda_names[id(node.value)] = tgt.id
-                    _add_func_def(tgt.id, node.value)
+                if not _is_pure_dotted_target(tgt, dotted_memo):
+                    stack.append((tgt, enclosing, in_mod))
+            continue
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                if isinstance(node.target, ast.Name) and isinstance(node.value, ast.Lambda):
+                    lambda_names[id(node.value)] = node.target.id
+                    _add_func_def(node.target.id, node.value)
                 else:
-                    _record_assign(_target_names(tgt, dotted_memo), node.value)
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            if isinstance(node.target, ast.Name) and isinstance(node.value, ast.Lambda):
-                lambda_names[id(node.value)] = node.target.id
-                _add_func_def(node.target.id, node.value)
-            else:
-                _record_assign(_target_names(node.target, dotted_memo), node.value)
-        elif isinstance(node, ast.AugAssign):
+                    _record_assign(
+                        _target_names(node.target, dotted_memo), node.value, in_mod=in_mod
+                    )
+                if not isinstance(node.value, (ast.Name, ast.Constant)):
+                    stack.append((node.value, enclosing, in_mod))
+            if not _is_pure_dotted_target(node.target, dotted_memo):
+                stack.append((node.target, enclosing, in_mod))
+            continue
+        if isinstance(node, ast.AugAssign):
             _mark_suspicious(_target_names(node.target, dotted_memo))
-        elif hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr):
-            _record_assign(_target_names(node.target, dotted_memo), node.value)
+            if not isinstance(node.value, (ast.Name, ast.Constant)):
+                stack.append((node.value, enclosing, in_mod))
+            if not _is_pure_dotted_target(node.target, dotted_memo):
+                stack.append((node.target, enclosing, in_mod))
+            continue
+        if hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr):
+            _record_assign(_target_names(node.target, dotted_memo), node.value, in_mod=in_mod)
         elif isinstance(node, (ast.For, ast.AsyncFor)):
-            _record_assign(_target_names(node.target, dotted_memo), node.iter, allow_str_collection=True)
+            _record_assign(
+                _target_names(node.target, dotted_memo),
+                node.iter,
+                allow_str_collection=True,
+                in_mod=in_mod,
+            )
         elif isinstance(node, ast.comprehension):
-            _record_assign(_target_names(node.target, dotted_memo), node.iter, allow_str_collection=True)
+            _record_assign(
+                _target_names(node.target, dotted_memo),
+                node.iter,
+                allow_str_collection=True,
+            )
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 if item.optional_vars is not None:
                     _mark_suspicious(_target_names(item.optional_vars, dotted_memo))
+        elif isinstance(node, ast.Import):
+            _mark_suspicious([
+                alias.asname or alias.name.split(".")[0] for alias in node.names
+            ])
+            continue
+        elif isinstance(node, ast.ImportFrom):
+            _mark_suspicious([
+                alias.asname or alias.name
+                for alias in node.names if alias.name != "*"
+            ])
+            continue
+        elif isinstance(node, ast.ExceptHandler) and isinstance(node.name, str):
+            _mark_suspicious([node.name])
         elif isinstance(node, ast.ClassDef):
             for stmt in node.body:
                 if isinstance(stmt, ast.Assign) and stmt.value is not None:
@@ -336,11 +369,33 @@ def collect_suspicious_names(tree):
                 elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                     if isinstance(stmt.target, ast.Name):
                         _record_assign([f"{node.name}.{stmt.target.id}"], stmt.value)
+            for child in ast.iter_child_nodes(node):
+                stack.append((child, enclosing, False))
+            continue
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             _add_func_def(node.name, node)
+            for dec in node.decorator_list:
+                stack.append((dec, enclosing, False))
+            _push_func_defaults(node, enclosing)
+            for child in node.body:
+                stack.append((child, node.name, False))
+            continue
         elif isinstance(node, ast.Lambda):
             if id(node) not in lambda_names:
-                _add_func_def(("__lambda__", node.lineno, node.col_offset), node)
+                lkey = ("__lambda__", node.lineno, node.col_offset)
+                _add_func_def(lkey, node)
+            else:
+                lkey = lambda_names[id(node)]
+            _push_func_defaults(node, enclosing)
+            stack.append((node.body, lkey, False))
+            continue
+        elif isinstance(node, non_mod_scopes):
+            for child in ast.iter_child_nodes(node):
+                stack.append((child, enclosing, False))
+            continue
+
+        for child in ast.iter_child_nodes(node):
+            stack.append((child, enclosing, in_mod))
 
     while worklist:
         src = worklist.popleft()
@@ -348,8 +403,6 @@ def collect_suspicious_names(tree):
             if dst not in ctx:
                 ctx.add(dst)
                 worklist.append(dst)
-
-    _record_enclosing_calls(tree, ctx.call_enclosing, lambda_names)
 
     base_snapshot = frozenset(ctx)
     param_cache = {}
@@ -423,7 +476,9 @@ def collect_suspicious_names(tree):
                         q.append(dst)
 
     # Only module-scope bindings can explain a module-level dynamic import name.
-    ctx.safe_bound_names = _collect_module_safe_names(tree, ctx, dotted_memo)
+    ctx.safe_bound_names = _finalize_module_safe_names(
+        mod_literal_safe, mod_bound, mod_deps, ctx
+    )
 
     return ctx
 

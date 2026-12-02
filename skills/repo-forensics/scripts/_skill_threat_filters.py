@@ -8,9 +8,41 @@ import tokenize
 import forensics_core as core
 
 _WORD_RE = re.compile(r'[\w]+', re.UNICODE)
-_URL_FULL_RE = re.compile(
-    r'(?:https?://|//)([^/\s"\'<>()?#:]+)([^\s"\'<>()]*)', re.IGNORECASE
+_URL_HOST_RE = re.compile(
+    r'(?:https?://|//)([^/\s"\'<>()?#:]+)', re.IGNORECASE
 )
+_URL_STOP_CHARS = frozenset(' \t\r\n"\'<>')
+
+
+def _find_url_spans(line):
+    """Return (full_start, full_end, host_start, host_end) tuples in O(len(line)).
+
+    Accepts balanced parentheses in path/query segments (RFC 3986) while stopping
+    before an unbalanced closing ')' such as a Markdown link delimiter.
+    """
+    spans = []
+    n = len(line)
+    last_end = 0
+    for m in _URL_HOST_RE.finditer(line):
+        start = m.start(0)
+        if start < last_end:
+            continue
+        pos = m.end(1)
+        paren_depth = 0
+        while pos < n:
+            ch = line[pos]
+            if ch in _URL_STOP_CHARS:
+                break
+            if ch == '(':
+                paren_depth += 1
+            elif ch == ')':
+                if paren_depth == 0:
+                    break
+                paren_depth -= 1
+            pos += 1
+        spans.append((start, pos, m.start(1), m.end(1)))
+        last_end = pos
+    return spans
 _TLD_AFTER_RE = re.compile(r'\.[A-Za-z]{2,24}\b')
 _MD_EXTS = frozenset({'.md', '.markdown', '.mdx'})
 _MD_FENCE_OPEN_RE = re.compile(r'^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_+-]*)')
@@ -275,10 +307,7 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
 
             if url_spans is None:
                 # Track full URL spans and host spans so non-ASCII path segments stay quiet.
-                url_spans = [
-                    (u.start(0), u.end(0), u.start(1), u.end(1))
-                    for u in _URL_FULL_RE.finditer(line)
-                ]
+                url_spans = _find_url_spans(line)
             while url_idx < len(url_spans) and url_spans[url_idx][1] <= m.start():
                 url_idx += 1
             in_full_url = (

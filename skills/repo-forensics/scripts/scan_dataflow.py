@@ -549,8 +549,10 @@ def _has_import_time_side_effect(content, lang):
             for sub in ast.walk(node)
         )
 
+    # Hooks that execute at subclass/class definition (import) time; __new__ on
+    # a non-metaclass only runs on instance construction, not subclass definition.
     _CLASS_HOOK_NAMES = frozenset({
-        '__init_subclass__', '__set_name__', '__new__', '__prepare__',
+        '__init_subclass__', '__set_name__', '__prepare__',
     })
     local_classes = {}
     rebound_names = set()
