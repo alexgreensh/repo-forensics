@@ -518,10 +518,18 @@ class TestAstraReviewRound3Fixes:
                 for f in findings
             ), f"Expected MEDIUM container-side finding for {key}, got {findings}"
 
+        dc_npm_run = _write(
+            tmp_path / "npm_run",
+            ".devcontainer/devcontainer.json",
+            json.dumps({"postCreateCommand": "npm install && npm run build"}),
+        )
+        f_npm_run = devc.scan_devcontainer(str(dc_npm_run), ".devcontainer/devcontainer.json")
+        assert any(f.severity == "medium" for f in f_npm_run), f"Expected MEDIUM for npm run build, got {f_npm_run}"
+
         dc_safe = _write(
             tmp_path / "safe",
             ".devcontainer/devcontainer.json",
-            json.dumps({"postCreateCommand": "npm install && npm run build"}),
+            json.dumps({"postCreateCommand": "npm --version"}),
         )
         assert devc.scan_devcontainer(str(dc_safe), ".devcontainer/devcontainer.json") == []
 

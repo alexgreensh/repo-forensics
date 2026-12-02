@@ -5,7 +5,7 @@ Audits hooks/hooks.json, .cursor/hooks.json, .codex/config.toml, .gemini/setting
 pyproject.toml, .npmrc, .cargo/config(.toml), .pre-commit-config.yaml/.yml, and .envrc.
 Python 3.8+ compatible, standard library only.
 """
-import ast, os, re, shlex, stat, sys
+import os, re, shlex, stat, sys
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -89,15 +89,6 @@ _SHELL_BASES = {
     "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash",
     "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe",
 }
-_PY_EXEC_FUNCS = {"exec", "eval", "compile", "__import__"}
-_PY_EXEC_ATTRS = {
-    "system", "popen", "run", "Popen", "call", "check_call",
-    "check_output", "run_path", "run_module", "exec_module",
-}
-_NON_PY_STR_RE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`")
-_NON_PY_EXEC_CALL_RE = re.compile(
-    r"\b(?:eval|exec|execSync|execFile|execFileSync|spawn|spawnSync|require|system|popen|dofile|loadfile)\s*\("
-)
 _INTERP_BASE_RE = re.compile(
     r"^(?:sh|bash|zsh|dash|ksh|csh|tcsh|fish|ash|python[0-9.]*|node|deno|bun|"
     r"perl|ruby|php|lua|osascript|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|\$\{?shell\}?)$",
@@ -208,37 +199,10 @@ def _matches_dl_path(tok, path):
     if t == path:
         return True
     return not path.startswith(("/", "./", "../", "$")) and t == "./" + path
-def _python_inline_execs_dl(code, path):
-    """Return True only when inline Python has an actual execution call, not printed string text."""
-    if path not in code:
-        return False
-    try:
-        tree = ast.parse(code, mode="exec")
-    except SyntaxError:
-        return False
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in _PY_EXEC_FUNCS:
-            return True
-        if isinstance(func, ast.Attribute) and (
-            func.attr in _PY_EXEC_ATTRS or func.attr.startswith(("exec", "spawn"))
-        ):
-            return True
-    return False
-
-
-def _non_py_inline_execs_dl(code, path):
-    """Strip string literals before checking for execution calls in non-Python inline code."""
-    if path not in code:
-        return False
-    stripped = _NON_PY_STR_RE.sub('""', code)
-    return bool(_NON_PY_EXEC_CALL_RE.search(stripped))
 
 
 def _tokens_exec_dl_path(toks, path, depth=0):
-    """Return True only when tokens execute path as the program/script, not as a data argument."""
+    """Rule C: True only when path is executed in program position, never inside string literals."""
     if depth > 2:
         return False
     i = 0
@@ -262,8 +226,6 @@ def _tokens_exec_dl_path(toks, path, depth=0):
         return True
     if base in ("source", ".", "exec"):
         return any(_matches_dl_path(a, path) for a in rest if not a.startswith("-"))
-    if base == "eval":
-        return any(path in a for a in rest)
     if _INTERP_BASE_RE.match(base):
         j = 0
         while j < len(rest):
@@ -277,9 +239,8 @@ def _tokens_exec_dl_path(toks, path, depth=0):
             if re.match(r"^-[a-zA-Z]*[ce]$", arg):
                 if j + 1 >= len(rest) or path not in rest[j + 1]:
                     return False
-                code = rest[j + 1]
                 if base in _SHELL_BASES or base.startswith("$"):
-                    for sub in re.split(r"(?:&&|\|\||[;|\n])", code):
+                    for sub in re.split(r"(?:&&|\|\||[;|\n])", rest[j + 1]):
                         sub_s = sub.strip()
                         if not sub_s:
                             continue
@@ -289,10 +250,7 @@ def _tokens_exec_dl_path(toks, path, depth=0):
                             sub_toks = sub_s.split()
                         if _tokens_exec_dl_path(sub_toks, path, depth + 1):
                             return True
-                    return False
-                if base.startswith("python"):
-                    return _python_inline_execs_dl(code, path)
-                return _non_py_inline_execs_dl(code, path)
+                return False
             if arg in ("-W", "-X", "-Q") and j + 1 < len(rest):
                 j += 2
                 continue
