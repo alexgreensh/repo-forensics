@@ -55,32 +55,32 @@ HOOK_EVENTS = (
     ("sessionStart", "run_session_scan.sh", 25, False),
 )
 
+def _repo_root():
+    return Path(__file__).resolve().parents[1]
+
+
+def _trust_base_manifest_files():
+    """Derive gate trust-base paths from cursor_pre_scan.TRUST_BASE_SPEC."""
+    scripts_dir = str(_repo_root() / "skills" / "repo-forensics" / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import cursor_pre_scan
+    return tuple(rel for _, rel in cursor_pre_scan.TRUST_BASE_SPEC)
+
+
 # Files the installed hooks depend on at runtime, relative to the plugin root.
 # This is the R8 tamper oracle: if one of these is gone while the manifest still
 # claims it, the blocking wrapper denies instead of degrading to approve.
 INSTALL_MANIFEST_NAME = "install-manifest.json"
-MANIFEST_FILES = (
+_WRAPPER_MANIFEST_FILES = (
     "hooks/cursor/run_pre_scan.sh",
     "hooks/cursor/run_auto_scan.sh",
     "hooks/cursor/run_session_scan.sh",
-    "hooks/python-launcher.sh",
     "hooks/ensure_refresh_daemon.sh",
-    # The blocking beforeShellExecution gate is now this cross-platform Python
-    # entrypoint (the port of run_pre_scan.sh). It is the file the failClosed
-    # hook actually launches, so it belongs in the R8 tamper oracle: deleting it
-    # while the manifest claims it must DENY, not silently degrade to approve.
-    "skills/repo-forensics/scripts/cursor_pre_scan.py",
-    "skills/repo-forensics/scripts/pre_scan.py",
-    "skills/repo-forensics/scripts/pre_scan_extras.py",
     "skills/repo-forensics/scripts/auto_scan.py",
     "skills/repo-forensics/scripts/session_scan.py",
-    "skills/repo-forensics/scripts/hook_adapter.py",
-    "skills/repo-forensics/scripts/ioc_manager.py",
 )
-
-
-def _repo_root():
-    return Path(__file__).resolve().parents[1]
+MANIFEST_FILES = tuple(dict.fromkeys(_WRAPPER_MANIFEST_FILES + _trust_base_manifest_files()))
 
 
 def _dq(value):

@@ -57,7 +57,8 @@ def _eval_adapter(adapter, command):
             "cwd": "",
             "workspace_roots": [],
         })
-    req = hook_adapter.parse_request(raw, adapter)
+    req = hook_adapter.parse_request(adapter, raw)
+    assert req.ok and req.command == command
     perm, msg = pre_scan.decide(req.command)
     payload, rc = hook_adapter.render_verdict(adapter, perm, msg)
     return perm, rc, payload
@@ -100,10 +101,12 @@ def _discover_gate_repo_modules():
         "            if hasattr(finder, 'find_spec'):\n"
         "                spec = finder.find_spec(fullname, path, target)\n"
         "                if spec:\n"
-        "                    if spec.origin and os.path.abspath(spec.origin).startswith(repo_root):\n"
-        "                        rel = os.path.relpath(os.path.abspath(spec.origin), repo_root).replace(os.sep, '/')\n"
-        "                        if rel not in loaded:\n"
-        "                            loaded.append(rel)\n"
+        "                    if spec.origin and os.path.isabs(spec.origin) and os.path.isfile(spec.origin):\n"
+        "                        origin = os.path.abspath(spec.origin)\n"
+        "                        if origin.startswith(repo_root + os.sep):\n"
+        "                            rel = os.path.relpath(origin, repo_root).replace(os.sep, '/')\n"
+        "                            if rel not in loaded:\n"
+        "                                loaded.append(rel)\n"
         "                    break\n"
         "        return None\n"
         "sys.meta_path.insert(0, Recorder())\n"

@@ -311,8 +311,8 @@ DIFFERENTIAL_CASES = [
     # --- gitexec6-astra.md: read-only package help with global flags ---------
     ("r6_pip_quiet_help", "python3 -m pip --quiet help install", ALLOW, ALLOW),
     ("r6_composer_noplug_help", "composer --no-plugins help require", ALLOW, ALLOW),
-    ("r6_npm_silent_help", "npm --silent help install", ALLOW, ALLOW),
-    ("r6_npm_prefix_help", "npm --prefix d help install", ALLOW, ALLOW),
+    ("r6_npm_silent_help", "npm --silent help install", ALLOW, DENY),
+    ("r6_npm_prefix_help", "npm --prefix d help install", ALLOW, DENY),
     ("r6_composer_wd_help", "composer --working-dir d help require", ALLOW, ALLOW),
     ("r6_pip_direct_quiet_help", "pip --quiet help install", ALLOW, ALLOW),
     ("r6_pip_quiet_install", "python3 -m pip --quiet install requests", ALLOW, DENY),
@@ -325,10 +325,10 @@ DIFFERENTIAL_CASES = [
     ("r7_npm_retries_ls", "npm --fetch-retries 2 ls", ALLOW, ALLOW),
     ("r7_npm_retries_install", "npm --fetch-retries 2 install lodash", ALLOW, DENY),
     ("r7_npm_registry_ls", "npm --registry https://example.invalid ls", ALLOW, ALLOW),
-    ("r7_npm_unknown_help", "npm --unknown-flag foo help", ALLOW, DENY),
+    ("r7_npm_unknown_help", "npm --unknown-flag foo help", ALLOW, ALLOW),
     ("r7_npm_unknown_install", "npm --unknown-flag install lodash", ALLOW, DENY),
-    ("r7_pnpm_unknown_ls", "pnpm --unknown-flag ls", ALLOW, DENY),
-    ("r7_yarn_unknown_ls", "yarn --unknown-flag ls", ALLOW, DENY),
+    ("r7_pnpm_unknown_ls", "pnpm --unknown-flag ls", ALLOW, ALLOW),
+    ("r7_yarn_unknown_ls", "yarn --unknown-flag ls", ALLOW, ALLOW),
     ("r7_pip_unknown_help", "pip --unknown-flag help", ALLOW, DENY),
     ("r7_composer_unknown_help", "composer --unknown-flag help", ALLOW, DENY),
 
@@ -568,44 +568,53 @@ def test_differential_missing_helper(monkeypatch, case_id, command, expected_ins
 
 
 @pytest.mark.parametrize(
-    "command,expected_action,expected_ok",
+    "command,expected_deny",
     [
-        ("npm --heading reports help", "help", True),
-        ("npm --heading reports install lodash", "install", True),
-        ("npm --fetch-retries 2 ls", "ls", True),
-        ("npm --fetch-retries 2 install lodash", "install", True),
-        ("npm --silent help install", "help", True),
-        ("npm --silent install lodash", "install", True),
-        ("npm --unknown-flag reports help", "", False),
-        ("npm --color ls", "ls", True),
-        ("npm --color install lodash", "install", True),
-        ("npm --color always ls", "ls", True),
-        ("npm --color always install lodash", "install", True),
-        ("npm --color true ls", "ls", True),
-        ("npm --color false ls", "ls", True),
-        ("npm --color=false ls", "ls", True),
-        ("npm --color=false install lodash", "install", True),
-        ("npm --color val ls", "val", True),
-        ("npm --versions", "", True),
-        ("npm --package-lock-only ls", "ls", True),
-        ("npm --package-lock-only install lodash", "install", True),
-        ("npm --save-dev ls", "ls", True),
-        ("npm --save-dev install lodash", "install", True),
+        ("npm --heading reports help", False),
+        ("npm --heading reports install lodash", True),
+        ("npm --fetch-retries 2 ls", False),
+        ("npm --fetch-retries 2 install lodash", True),
+        ("npm --silent help install", True),
+        ("npm --silent install lodash", True),
+        ("npm --unknown-flag reports help", False),
+        ("npm --unknown-flag reports", True),
+        ("npm --color ls", False),
+        ("npm --color install lodash", True),
+        ("npm --color always ls", False),
+        ("npm --color always install lodash", True),
+        ("npm --color true ls", False),
+        ("npm --color false ls", False),
+        ("npm --color=false ls", False),
+        ("npm --color=false install lodash", True),
+        ("npm --color val ls", False),
+        ("npm --versions", False),
+        ("npm --package-lock-only ls", False),
+        ("npm --package-lock-only install lodash", True),
+        ("npm --package-lock-only true ls", False),
+        ("npm --package-lock-only true install lodash", True),
+        ("npm --save-dev ls", False),
+        ("npm --save-dev install lodash", True),
+        ("npm --offline false ls", False),
+        ("npm --offline false install lodash", True),
+        ("npm --no-browser=false ls", False),
+        ("npm --no-browser=false install lodash", True),
     ],
 )
-def test_fallback_parsed_action_option_arity(command, expected_action, expected_ok):
+def test_fallback_parsed_action_option_arity(command, expected_deny):
     tokens = pre_scan._ps_tokens(command, "shell")
     eq_glued = getattr(tokens, "eq_glued", {})
-    pos, ok = hook_adapter._fallback_collect_pos("npm", tokens, 1, len(tokens), eq_glued)
-    assert ok is expected_ok
-    assert (pos[0] if pos else "") == expected_action
+    assert hook_adapter._fallback_pkg_deny("npm", tokens, 1, len(tokens), eq_glued) is expected_deny
 
 
 @pytest.mark.parametrize("opt", _NPM_BOOL_GLOBAL_OPTS)
 def test_fallback_npm_bool_options_preserve_action(opt):
-    for cmd, expected in ((f"npm {opt} ls", "ls"), (f"npm {opt} install lodash", "install")):
+    for cmd, expected_deny in (
+        (f"npm {opt} ls", False),
+        (f"npm {opt} false ls", False),
+        (f"npm {opt} install lodash", True),
+        (f"npm {opt} false install lodash", True),
+    ):
         tokens = pre_scan._ps_tokens(cmd, "shell")
         eq_glued = getattr(tokens, "eq_glued", {})
-        pos, ok = hook_adapter._fallback_collect_pos("npm", tokens, 1, len(tokens), eq_glued)
-        assert ok is True, f"expected ok=True for {cmd!r}"
-        assert (pos[0] if pos else "") == expected, f"expected {expected!r} for {cmd!r}, got {pos!r}"
+        got = hook_adapter._fallback_pkg_deny("npm", tokens, 1, len(tokens), eq_glued)
+        assert got is expected_deny, f"expected deny={expected_deny} for {cmd!r}, got {got!r}"

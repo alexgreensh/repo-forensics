@@ -310,6 +310,26 @@ def _load_checksum_map(checksums_path):
     return flat
 
 
+# Canonical list of runtime integrity files checked by both Cursor blocking
+# wrappers (cursor_pre_scan.py and hooks/cursor/run_pre_scan.sh) and included
+# in scripts/cursor_install.py's MANIFEST_FILES.
+# Each entry is (checksums_key, plugin_root_relpath).
+# TRUST_BASE_START
+TRUST_BASE_SPEC = (
+    ("scripts/cursor_pre_scan.py", "skills/repo-forensics/scripts/cursor_pre_scan.py"),
+    ("scripts/pre_scan.py", "skills/repo-forensics/scripts/pre_scan.py"),
+    ("scripts/pre_scan_extras.py", "skills/repo-forensics/scripts/pre_scan_extras.py"),
+    ("scripts/hook_adapter.py", "skills/repo-forensics/scripts/hook_adapter.py"),
+    ("scripts/_fallback_pkg_tables.py", "skills/repo-forensics/scripts/_fallback_pkg_tables.py"),
+    ("scripts/ioc_manager.py", "skills/repo-forensics/scripts/ioc_manager.py"),
+    ("scripts/forensics_core.py", "skills/repo-forensics/scripts/forensics_core.py"),
+    ("scripts/rule_loader.py", "skills/repo-forensics/scripts/rule_loader.py"),
+    ("data/compromised_versions.json", "skills/repo-forensics/data/compromised_versions.json"),
+    ("hooks/python-launcher.sh", "hooks/python-launcher.sh"),
+)
+# TRUST_BASE_END
+
+
 def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
     """Return a tampered/unverifiable relpath (caller DENIES); _CANNOT_VERIFY
     when integrity cannot be established (caller decides degrade vs deny); or ""
@@ -326,21 +346,8 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
     if checks is None:
         return _CANNOT_VERIFY
 
-    # (checksums.json key, absolute path). Skill files are skill-root-relative;
-    # python-launcher.sh is plugin-root-relative and RUNS the scanner (it can
-    # emit a verdict itself), so it is in the trust base.
-    trust_base = [
-        ("scripts/pre_scan.py", os.path.join(skill_dir, "scripts", "pre_scan.py")),
-        ("scripts/pre_scan_extras.py", os.path.join(skill_dir, "scripts", "pre_scan_extras.py")),
-        ("scripts/hook_adapter.py", os.path.join(skill_dir, "scripts", "hook_adapter.py")),
-        ("scripts/ioc_manager.py", os.path.join(skill_dir, "scripts", "ioc_manager.py")),
-        ("scripts/forensics_core.py", os.path.join(skill_dir, "scripts", "forensics_core.py")),
-        ("scripts/rule_loader.py", os.path.join(skill_dir, "scripts", "rule_loader.py")),
-        ("data/compromised_versions.json", os.path.join(skill_dir, "data", "compromised_versions.json")),
-        ("hooks/python-launcher.sh", os.path.join(plugin_root, "hooks", "python-launcher.sh")),
-    ]
-
-    for key, abspath in trust_base:
+    for key, rel in TRUST_BASE_SPEC:
+        abspath = os.path.join(plugin_root, *rel.split("/"))
         if not os.path.isfile(abspath):
             continue  # absent -> skipped (not tamper)
         want = checks.get(key)

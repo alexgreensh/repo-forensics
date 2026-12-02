@@ -494,32 +494,34 @@ def _fs(words):
 
 # Minimal fail-closed fallback if _fallback_pkg_tables.py is absent alongside hook_adapter.py.
 _MINIMAL_BOOL = _fs("-h --help -v -V --version")
+_JS_PKG_MANAGERS = frozenset(("npm", "yarn", "pnpm", "bun"))
 _MINIMAL_FALLBACK_PKG_TABLE = {
-    "npx": (frozenset(), frozenset(), {}, None, ()),
-    "bunx": (frozenset(), frozenset(), {}, None, ()),
-    "uvx": (frozenset(), frozenset(), {}, None, ()),
-    "npm": (frozenset(), _MINIMAL_BOOL, {}, _fs("install i add update exec x create init"), ()),
-    "pnpm": (frozenset(), _MINIMAL_BOOL, {}, _fs("install i add update dlx create"), ()),
-    "bun": (frozenset(), _MINIMAL_BOOL, {}, _fs("install i add update x"), ()),
-    "yarn": (frozenset(), _MINIMAL_BOOL, {}, _fs("install add dlx create"), ()),
-    "pip": (frozenset(), _MINIMAL_BOOL, {}, _fs("install"), ()),
-    "pipx": (frozenset(), _MINIMAL_BOOL, {}, _fs("install run"), ()),
-    "uv": (frozenset(), _MINIMAL_BOOL, {}, _fs("add run"),
+    "npx": (frozenset(), frozenset(), None, ()),
+    "bunx": (frozenset(), frozenset(), None, ()),
+    "uvx": (frozenset(), frozenset(), None, ()),
+    "pip": (frozenset(), _MINIMAL_BOOL, _fs("install"), ()),
+    "pipx": (frozenset(), _MINIMAL_BOOL, _fs("install run"), ()),
+    "uv": (frozenset(), _MINIMAL_BOOL, _fs("add run"),
            frozenset((("pip", "install"), ("tool", "install"), ("tool", "run")))),
-    "gem": (frozenset(), _MINIMAL_BOOL, {}, _fs("install update"), ()),
-    "cargo": (frozenset(), _MINIMAL_BOOL, {}, _fs("install"), ()),
-    "go": (frozenset(), _fs("-h --help"), {}, _fs("get install"), ()),
-    "brew": (frozenset(), _MINIMAL_BOOL, {}, _fs("install upgrade"), ()),
-    "clawhub": (frozenset(), _MINIMAL_BOOL, {}, _fs("install publish"), ()),
-    "openclaw": (frozenset(), _MINIMAL_BOOL, {}, frozenset(),
+    "gem": (frozenset(), _MINIMAL_BOOL, _fs("install update"), ()),
+    "cargo": (frozenset(), _MINIMAL_BOOL, _fs("install"), ()),
+    "go": (frozenset(), _fs("-h --help"), _fs("get install"), ()),
+    "brew": (frozenset(), _MINIMAL_BOOL, _fs("install upgrade"), ()),
+    "clawhub": (frozenset(), _MINIMAL_BOOL, _fs("install publish"), ()),
+    "openclaw": (frozenset(), _MINIMAL_BOOL, frozenset(),
                  frozenset((("skills", "install"), ("skills", "update"),
                             ("plugins", "install"), ("plugins", "update")))),
-    "composer": (frozenset(), _MINIMAL_BOOL, {}, frozenset(), ()),
+    "composer": (frozenset(), _MINIMAL_BOOL, frozenset(), ()),
 }
 try:
-    from _fallback_pkg_tables import FALLBACK_PKG_TABLE as _FALLBACK_PKG_TABLE
+    from _fallback_pkg_tables import (
+        FALLBACK_PKG_TABLE as _FALLBACK_PKG_TABLE,
+        JS_PKG_MANAGERS as _JS_PKG_MANAGERS,
+        fallback_js_pkg_deny as _fallback_js_pkg_deny,
+    )
 except ImportError:
     _FALLBACK_PKG_TABLE = _MINIMAL_FALLBACK_PKG_TABLE
+    _fallback_js_pkg_deny = None
 _FALLBACK_PIP_RE = re.compile(r"^pip(?:3(?:\.\d+)?)?(?:\.exe)?$")
 _FALLBACK_PYTHON_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$")
 _FALLBACK_COMPOSER_GLOBAL_RE = re.compile(r"^g(?:l(?:o(?:b(?:a(?:l)?)?)?)?)?$")
@@ -633,12 +635,8 @@ def _fallback_is_known_bool(flag, bool_flags):
 
 
 def _fallback_collect_pos(tool, tokens, start, stop, eq_glued):
-    """Parse global options fail-closed until the action positional(s) are found.
-
-    Returns (pos_list, ok). Any unknown global option before the action returns
-    ([], False) so the caller denies instead of guessing.
-    """
-    val_flags, bool_flags, optval_flags, _, sub2_set = _FALLBACK_PKG_TABLE[tool]
+    """Parse global options fail-closed until the action positional(s) are found."""
+    val_flags, bool_flags, _, sub2_set = _FALLBACK_PKG_TABLE[tool]
     sub2_heads = frozenset(p[0] for p in sub2_set)
     pos, k, need = [], start, 1
     while k < stop and len(pos) < need:
@@ -655,19 +653,13 @@ def _fallback_collect_pos(tool, tokens, start, stop, eq_glued):
         if w.startswith("-"):
             flag = w.split("=", 1)[0]
             if "=" in w:
-                if flag in val_flags or flag in optval_flags or _fallback_is_known_bool(flag, bool_flags):
+                if flag in val_flags or _fallback_is_known_bool(flag, bool_flags):
                     continue
                 return [], False
             if w in val_flags:
                 if k >= stop:
                     return [], False
                 _, k = _fallback_read_glued(tokens, k, stop, eq_glued)
-                continue
-            if w in optval_flags:
-                if k < stop:
-                    nxt, next_k = _fallback_read_glued(tokens, k, stop, eq_glued)
-                    if nxt in optval_flags[w]:
-                        k = next_k
                 continue
             if len(w) > 2 and w[1] != "-" and w[:2] in val_flags:
                 continue
@@ -685,10 +677,14 @@ def _fallback_collect_pos(tool, tokens, start, stop, eq_glued):
 def _fallback_pkg_deny(base, tokens, start, stop, eq_glued):
     """Decide whether a package-manager command is denied in missing-helper mode."""
     tool = _fallback_pkg_key(base)
+    if tool in _JS_PKG_MANAGERS:
+        if _fallback_js_pkg_deny is not None:
+            return _fallback_js_pkg_deny(tokens, start, stop, eq_glued, _fallback_read_glued)
+        return not (start < stop and all(tokens[k][1] in _MINIMAL_BOOL for k in range(start, stop)))
     spec = _FALLBACK_PKG_TABLE.get(tool)
     if spec is None:
         return False
-    _, _, _, sub1_set, sub2_set = spec
+    _, _, sub1_set, sub2_set = spec
     if sub1_set is None:
         return True
     pos, ok = _fallback_collect_pos(tool, tokens, start, stop, eq_glued)

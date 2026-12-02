@@ -218,25 +218,20 @@ _critical_file_tampered() {
     # budget; output preserves argument order so results match by line index,
     # robust to spaces in paths.
     [ -f "$CHECKSUMS" ] || { printf '__CANNOT_VERIFY__'; return 0; }
-    local sd="$PLUGIN_ROOT/skills/repo-forensics" pair k p
-    # key|abspath. Skill files are skill-root-relative; python-launcher.sh is
-    # plugin-root-relative and RUNS the scanner (it can emit a verdict itself),
-    # so it is in the trust base. A missing launcher is a legit python3-fallback
-    # config, not tamper, so it is skipped when absent.
+    local sd="$PLUGIN_ROOT/skills/repo-forensics" spec_file k rel p
+    spec_file="$sd/scripts/cursor_pre_scan.py"
+    [ -f "$spec_file" ] || { printf 'scripts/cursor_pre_scan.py'; return 0; }
+    # Derive the trust base from cursor_pre_scan.py (single source of truth).
     local -a keys=() abses=()
-    for pair in \
-        "scripts/pre_scan.py|$sd/scripts/pre_scan.py" \
-        "scripts/pre_scan_extras.py|$sd/scripts/pre_scan_extras.py" \
-        "scripts/hook_adapter.py|$sd/scripts/hook_adapter.py" \
-        "scripts/ioc_manager.py|$sd/scripts/ioc_manager.py" \
-        "scripts/forensics_core.py|$sd/scripts/forensics_core.py" \
-        "scripts/rule_loader.py|$sd/scripts/rule_loader.py" \
-        "data/compromised_versions.json|$sd/data/compromised_versions.json" \
-        "hooks/python-launcher.sh|$PLUGIN_ROOT/hooks/python-launcher.sh"; do
-        k="${pair%%|*}"; p="${pair#*|}"
+    while IFS='|' read -r k rel; do
+        [ -n "$k" ] && [ -n "$rel" ] || continue
+        p="$PLUGIN_ROOT/$rel"
         [ -f "$p" ] || continue
         keys+=("$k"); abses+=("$p")
-    done
+    done < <(sed -n \
+        '/# TRUST_BASE_START/,/# TRUST_BASE_END/s/^[[:space:]]*("\([^"]*\)",[[:space:]]*"\([^"]*\)").*/\1|\2/p' \
+        "$spec_file")
+    [ "${#keys[@]}" -gt 0 ] || { printf 'scripts/cursor_pre_scan.py'; return 0; }
     [ "${#abses[@]}" -gt 0 ] || return 0
     local hasher; hasher="$(_resolve_hasher)" || { printf '__CANNOT_VERIFY__'; return 0; }
     local hashout; hashout="$($hasher "${abses[@]}" 2>/dev/null)"
