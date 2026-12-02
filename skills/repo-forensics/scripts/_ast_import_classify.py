@@ -210,6 +210,60 @@ def _collect_func_deps(fnode, dotted_memo):
     return fdeps
 
 
+def _collect_module_safe_names(tree, suspicious_names, dotted_memo):
+    """Collect names safely bound to plain string literals/collections in module scope only."""
+    safe_names = set()
+    mod_deps = defaultdict(list)
+    if not isinstance(tree, ast.Module):
+        return safe_names
+
+    def _record_mod(names, value, allow_str_collection=False):
+        if not names or value is None:
+            return
+        if is_plain_str_literal(value):
+            safe_names.update(n for n in names if n not in suspicious_names)
+            return
+        if allow_str_collection and _is_plain_str_collection(value):
+            safe_names.update(n for n in names if n not in suspicious_names)
+            return
+        if isinstance(value, ast.Name):
+            for name in names:
+                mod_deps[value.id].append(name)
+
+    skip_scopes = (
+        ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+        ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+    )
+    stack = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, skip_scopes):
+            continue
+        if isinstance(node, ast.Assign) and node.value is not None:
+            for tgt in node.targets:
+                _record_mod(_target_names(tgt, dotted_memo), node.value)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            _record_mod(_target_names(node.target, dotted_memo), node.value)
+        elif hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr):
+            _record_mod(_target_names(node.target, dotted_memo), node.value)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            _record_mod(
+                _target_names(node.target, dotted_memo),
+                node.iter,
+                allow_str_collection=True,
+            )
+        stack.extend(ast.iter_child_nodes(node))
+
+    sq = deque(safe_names)
+    while sq:
+        src = sq.popleft()
+        for dst in mod_deps.get(src, ()):
+            if dst not in suspicious_names and dst not in safe_names:
+                safe_names.add(dst)
+                sq.append(dst)
+    return safe_names
+
+
 def collect_suspicious_names(tree):
     """Linear-time worklist collecting names assigned from anything other than a
     plain string literal or clean bare Name, plus one-hop helper call-site metadata."""
@@ -231,10 +285,8 @@ def collect_suspicious_names(tree):
         if not names or value is None:
             return
         if is_plain_str_literal(value):
-            ctx.safe_bound_names.update(names)
             return
         if allow_str_collection and _is_plain_str_collection(value):
-            ctx.safe_bound_names.update(names)
             return
         if isinstance(value, ast.Name):
             for name in names:
@@ -370,14 +422,8 @@ def collect_suspicious_names(tree):
                         tainted_set.add(dst)
                         q.append(dst)
 
-    # Propagate safe_bound_names through plain Name-to-Name assignments.
-    sq = deque(ctx.safe_bound_names)
-    while sq:
-        src = sq.popleft()
-        for dst in deps.get(src, ()):
-            if dst not in ctx and dst not in ctx.safe_bound_names:
-                ctx.safe_bound_names.add(dst)
-                sq.append(dst)
+    # Only module-scope bindings can explain a module-level dynamic import name.
+    ctx.safe_bound_names = _collect_module_safe_names(tree, ctx, dotted_memo)
 
     return ctx
 

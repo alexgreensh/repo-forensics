@@ -549,7 +549,60 @@ def _has_import_time_side_effect(content, lang):
             for sub in ast.walk(node)
         )
 
-    def _stmt_has_effect(stmt):
+    _CLASS_HOOK_NAMES = frozenset({
+        '__init_subclass__', '__set_name__', '__new__', '__prepare__',
+    })
+    local_classes = {}
+    rebound_names = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef):
+            if stmt.name in local_classes:
+                rebound_names.add(stmt.name)
+            else:
+                local_classes[stmt.name] = stmt
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            rebound_names.add(stmt.name)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                rebound_names.add(alias.asname or alias.name.split('.')[0])
+        elif isinstance(stmt, ast.Assign):
+            for tgt in stmt.targets:
+                if isinstance(tgt, ast.Name):
+                    rebound_names.add(tgt.id)
+        elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+            if isinstance(stmt.target, ast.Name):
+                rebound_names.add(stmt.target.id)
+
+    def _class_defines_hook(cls_node):
+        for s in cls_node.body:
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if s.name in _CLASS_HOOK_NAMES:
+                    return True
+            elif isinstance(s, ast.Assign):
+                for tgt in s.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id in _CLASS_HOOK_NAMES:
+                        return True
+            elif isinstance(s, ast.AnnAssign):
+                if isinstance(s.target, ast.Name) and s.target.id in _CLASS_HOOK_NAMES:
+                    return True
+        return False
+
+    def _is_inert_base(base, visiting):
+        if not isinstance(base, ast.Name):
+            return False
+        if base.id == 'object':
+            return True
+        if base.id in rebound_names or base.id not in local_classes or base.id in visiting:
+            return False
+        cls_node = local_classes[base.id]
+        if cls_node.decorator_list or cls_node.keywords or _class_defines_hook(cls_node):
+            return False
+        next_visiting = visiting | {base.id}
+        if not all(_is_inert_base(b, next_visiting) for b in cls_node.bases):
+            return False
+        return not any(_stmt_has_effect(s, next_visiting) for s in cls_node.body)
+
+    def _stmt_has_effect(stmt, visiting=frozenset()):
         if isinstance(stmt, (ast.Import, ast.ImportFrom, ast.Pass)):
             return False
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -562,10 +615,10 @@ def _has_import_time_side_effect(content, lang):
         if isinstance(stmt, ast.ClassDef):
             if stmt.decorator_list or stmt.keywords:
                 return True
-            # Any non-object base may run __init_subclass__ or a custom metaclass.
-            if any(not (isinstance(b, ast.Name) and b.id == 'object') for b in stmt.bases):
+            # Any base not proven to be object or an inert local class may run hooks.
+            if any(not _is_inert_base(b, visiting | {stmt.name}) for b in stmt.bases):
                 return True
-            return any(_stmt_has_effect(s) for s in stmt.body)
+            return any(_stmt_has_effect(s, visiting | {stmt.name}) for s in stmt.body)
         if isinstance(stmt, ast.Expr):
             val = stmt.value
             if isinstance(val, ast.Constant) and isinstance(val.value, str):
@@ -578,7 +631,7 @@ def _has_import_time_side_effect(content, lang):
                 return False
             if _expr_has_effect_call(stmt.test):
                 return True
-            return any(_stmt_has_effect(s) for s in stmt.body + stmt.orelse)
+            return any(_stmt_has_effect(s, visiting) for s in stmt.body + stmt.orelse)
         if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             if any(not isinstance(tgt, ast.Name) for tgt in targets):

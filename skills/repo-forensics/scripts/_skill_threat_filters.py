@@ -8,7 +8,9 @@ import tokenize
 import forensics_core as core
 
 _WORD_RE = re.compile(r'[\w]+', re.UNICODE)
-_URL_HOST_RE = re.compile(r'(?:https?://|//)([^/\s"\'<>()?#:]+)', re.IGNORECASE)
+_URL_FULL_RE = re.compile(
+    r'(?:https?://|//)([^/\s"\'<>()?#:]+)([^\s"\'<>()]*)', re.IGNORECASE
+)
 _TLD_AFTER_RE = re.compile(r'\.[A-Za-z]{2,24}\b')
 _MD_EXTS = frozenset({'.md', '.markdown', '.mdx'})
 _MD_FENCE_OPEN_RE = re.compile(r'^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_+-]*)')
@@ -272,15 +274,23 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
                 )]
 
             if url_spans is None:
-                # Match only URL hostnames so benign path segments stay prose.
-                url_spans = [u.span(1) for u in _URL_HOST_RE.finditer(line)]
+                # Track full URL spans and host spans so non-ASCII path segments stay quiet.
+                url_spans = [
+                    (u.start(0), u.end(0), u.start(1), u.end(1))
+                    for u in _URL_FULL_RE.finditer(line)
+                ]
             while url_idx < len(url_spans) and url_spans[url_idx][1] <= m.start():
                 url_idx += 1
-            in_url = (
+            in_full_url = (
                 url_idx < len(url_spans)
                 and url_spans[url_idx][0] <= m.start() < url_spans[url_idx][1]
             )
-            has_tld = _TLD_AFTER_RE.match(line, m.end()) is not None
+            in_url = (
+                in_full_url
+                and url_spans[url_idx][2] <= m.start() < url_spans[url_idx][3]
+            )
+            in_url_path = in_full_url and not in_url
+            has_tld = (not in_url_path) and (_TLD_AFTER_RE.match(line, m.end()) is not None)
             if import_words is None:
                 import_words = _line_import_target_words(line)
             in_import = word in import_words
