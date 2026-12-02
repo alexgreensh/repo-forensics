@@ -717,6 +717,11 @@ def _run_hook_in_pgroup(script_path, payload, env, timeout=10):
     )
     try:
         stdout, stderr = proc.communicate(payload, timeout=timeout)
+        if os.name == "nt" and "no usable Python 3 interpreter found" in stderr:
+            # Same as powershell_hook.py: the launcher only trusts standard Python install
+            # folders, and Windows CI keeps Python in hostedtoolcache. A fail-closed block here
+            # would pass the DENY cases by accident, so skip rather than count it.
+            pytest.skip("hook launcher rejects the Windows CI hostedtoolcache Python location")
         return proc.returncode, stdout, stderr
     finally:
         try:
