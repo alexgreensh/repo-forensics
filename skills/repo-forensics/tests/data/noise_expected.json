@@ -768,8 +768,8 @@
     },
     "noise6_4_unrelated_local_import": {
       "ast_analysis": {
-        "expected": [["Dynamic Import: importlib.import_module(variable)", "high"]],
-        "reason": "Unrelated function-local import does not taint module-scope literal binding."
+        "expected": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+        "reason": "Reverted to main severity: function-local binding of module_name disqualifies the strict module-level literal allowlist."
       }
     },
     "ordinary_bits_ok": {
@@ -798,8 +798,8 @@
     },
     "ordinary_loader_ok": {
       "ast_analysis": {
-        "expected": [["Dynamic Import: importlib.import_module(variable)", "high"]],
-        "reason": "Generic helper taking a parameter without tainted caller downgrades to high."
+        "expected": [["Dynamic Import: importlib.import_module(variable)", "critical"]],
+        "reason": "Reverted to main severity: function parameters are never presumed literal under the narrowed allowlist."
       }
     },
     "ordinary_privacy_ok": {

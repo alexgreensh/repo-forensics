@@ -296,11 +296,12 @@ class TestFinding4ImportModule:
         assert len(findings) >= 1, f"Expected finding for {label}"
         assert findings[0].severity == "critical"
 
-    @pytest.mark.parametrize("label,code", [
-        ("bare_param", "import importlib\ndef load(name):\n    return importlib.import_module(name)\n"),
-        ("plain_str_var", "import importlib\nmod = 'json'\nimportlib.import_module(mod)\n"),
+    @pytest.mark.parametrize("label,code,expected_sev", [
+        # Function parameters are never presumed literal; module-level str literals downgrade.
+        ("bare_param", "import importlib\ndef load(name):\n    return importlib.import_module(name)\n", "critical"),
+        ("plain_str_var", "import importlib\nmod = 'json'\nimportlib.import_module(mod)\n", "high"),
     ])
-    def test_benign_bare_param_or_literal_stays_high(self, tmp_path, label, code):
+    def test_benign_bare_param_or_literal_stays_high(self, tmp_path, label, code, expected_sev):
         f = tmp_path / f"{label}.py"
         f.write_text(code)
         findings = [
@@ -308,7 +309,7 @@ class TestFinding4ImportModule:
             if x.title == "Dynamic Import: importlib.import_module(variable)"
         ]
         assert len(findings) == 1
-        assert findings[0].severity == "high"
+        assert findings[0].severity == expected_sev
 
 
 # =========================================================================

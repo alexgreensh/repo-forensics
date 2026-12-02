@@ -150,7 +150,8 @@ class TestAstra3CliParamAssignedToLocal:
             if "import_module" in x.title.lower() or "dynamic" in x.category.lower()
         ]
         assert len(findings) >= 1
-        assert findings[0].severity == "high"
+        # Function parameters are never presumed literal under the narrowed allowlist.
+        assert findings[0].severity == "critical"
 
 
 # =========================================================================

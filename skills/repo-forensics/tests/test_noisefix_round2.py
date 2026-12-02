@@ -76,7 +76,8 @@ class TestAstDynamicImportRound2:
             if x.title == "Dynamic Import: importlib.import_module(variable)"
         ]
         assert len(findings) == 1
-        assert findings[0].severity == "high"
+        # Function parameters are never presumed literal under the narrowed allowlist.
+        assert findings[0].severity == "critical"
 
     def test_two_helper_hops_does_not_chase_deeper(self, tmp_path):
         f = tmp_path / "twohop.py"
@@ -93,7 +94,8 @@ class TestAstDynamicImportRound2:
             if x.title == "Dynamic Import: importlib.import_module(variable)"
         ]
         assert len(findings) == 1
-        assert findings[0].severity == "high"
+        # Function parameters are never presumed literal under the narrowed allowlist.
+        assert findings[0].severity == "critical"
 
 
 # =========================================================================

@@ -39,10 +39,11 @@ def _run_dataflow_dir(tmp_path):
 class TestAstDynamicImport:
     def test_benign_plain_variable_is_high_not_critical(self, tmp_path):
         f = tmp_path / "loader.py"
+        # Module-level plain str-literal variable downgrades to high; params stay critical.
         f.write_text(
             "import importlib\n"
-            "def load(pkg_name):\n"
-            "    return importlib.import_module(pkg_name)\n"
+            "pkg_name = 'json'\n"
+            "mod = importlib.import_module(pkg_name)\n"
         )
         findings = [
             x for x in scan_ast.scan_file(str(f), "loader.py")
