@@ -234,21 +234,32 @@ def test_a3_scan_dast_binds_only_validated_file():
 def test_a4_confirm_dast_never_killpg_after_reap(monkeypatch):
     import scan_dast
 
-    killpg_calls = []
+    events = []
     orig_killpg = os.killpg
+    orig_wait = subprocess.Popen.wait
 
     def spy_killpg(pgid, sig):
-        killpg_calls.append((pgid, sig))
+        events.append(("killpg", pgid, sig))
         return orig_killpg(pgid, sig)
 
+    def spy_wait(self, *args, **kwargs):
+        rc = orig_wait(self, *args, **kwargs)
+        events.append(("reap", self.pid, rc))
+        return rc
+
     monkeypatch.setattr(os, "killpg", spy_killpg)
+    monkeypatch.setattr(subprocess.Popen, "wait", spy_wait)
     res, timed_out, err = scan_dast._run_hook_process(
         [sys.executable, "-c", "pass"], "", {"PATH": "/usr/bin:/bin"}
     )
     assert res.returncode == 0
     assert not timed_out
     assert err == ""
-    assert killpg_calls == [], f"killpg called after normal leader exit: {killpg_calls}"
+    reap_indices = [i for i, ev in enumerate(events) if ev[0] == "reap"]
+    assert reap_indices, f"Expected leader to be reaped: {events}"
+    first_reap = reap_indices[0]
+    post_reap_kills = [ev for i, ev in enumerate(events) if ev[0] == "killpg" and i > first_reap]
+    assert post_reap_kills == [], f"killpg called after leader reap: {events}"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")

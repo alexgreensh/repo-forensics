@@ -9,9 +9,19 @@ set -euo pipefail
 # --- repo-forensics: python-env-sanitize begin ---
 unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
 _RF_RELATIVE_HOME=0
-case "${HOME:-}" in
-    ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win*)
+        case "${HOME:-}" in
+            ""|/*|[A-Za-z]:[\\/]*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
+    *)
+        case "${HOME:-}" in
+            ""|/*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
 esac
 _rf_clean_path=""
 _rf_had_ifs=0
@@ -97,9 +107,110 @@ _rf_filter_path_excluding_target() {
     export PATH
 }
 
+_rf_resolve_file_phys() {
+    local _p="$1" _dir="" _base="" _link="" _depth=0 _rl=""
+    [ -n "$_p" ] || return 1
+    if [ -x /usr/bin/readlink ]; then
+        _rl=/usr/bin/readlink
+    elif [ -x /bin/readlink ]; then
+        _rl=/bin/readlink
+    else
+        _rl="readlink"
+    fi
+    while [ "$_depth" -lt 40 ]; do
+        if [ -d "$_p" ] && [ ! -L "$_p" ]; then
+            cd -P -- "$_p" 2>/dev/null && pwd -P && return 0
+            return 1
+        fi
+        _dir="${_p%/*}"
+        _base="${_p##*/}"
+        if [ "$_dir" = "$_p" ]; then
+            _dir="."
+        elif [ -z "$_dir" ]; then
+            _dir="/"
+        fi
+        _dir=$(cd -P -- "$_dir" 2>/dev/null && pwd -P) || return 1
+        _p="${_dir%/}/${_base}"
+        if [ -L "$_p" ]; then
+            _link=$("$_rl" "$_p" 2>/dev/null) || return 1
+            case "$_link" in
+                /*) _p="$_link" ;;
+                *) _p="${_dir%/}/${_link}" ;;
+            esac
+            _depth=$((_depth + 1))
+            continue
+        fi
+        printf '%s\n' "$_p"
+        return 0
+    done
+    return 1
+}
+
+_rf_resolve_safe_cmd() {
+    local _name="$1" _dir="" _cand="" _phys="" _had_ifs=0 _old_ifs=""
+    if [ "${IFS+x}" = "x" ]; then
+        _had_ifs=1
+        _old_ifs="$IFS"
+    fi
+    set -f
+    IFS=:
+    for _dir in ${PATH:-}; do
+        case "$_dir" in
+            /*) ;;
+            *) continue ;;
+        esac
+        _cand="${_dir%/}/${_name}"
+        if [ ! -f "$_cand" ] || [ ! -x "$_cand" ]; then
+            continue
+        fi
+        if [ -n "${_RF_TARGET_PHYS:-}" ] && [ "$_RF_TARGET_PHYS" != "/" ]; then
+            _phys=$(_rf_resolve_file_phys "$_cand") || continue
+            case "$_phys" in
+                "$_RF_TARGET_PHYS"|"$_RF_TARGET_PHYS"/*) continue ;;
+            esac
+        fi
+        set +f
+        if [ "$_had_ifs" = "1" ]; then
+            IFS="$_old_ifs"
+        else
+            unset IFS
+        fi
+        printf '%s\n' "$_cand"
+        return 0
+    done
+    set +f
+    if [ "$_had_ifs" = "1" ]; then
+        IFS="$_old_ifs"
+    else
+        unset IFS
+    fi
+    return 1
+}
+
+_RF_TARGET_RAW=""
+if [ "${1:-}" = "--inventory" ]; then
+    _rf_i=2
+    while [ "$_rf_i" -le "$#" ]; do
+        eval "_rf_arg=\${$_rf_i}"
+        if [ "$_rf_arg" = "--target" ]; then
+            _rf_next=$((_rf_i + 1))
+            if [ "$_rf_next" -le "$#" ]; then
+                eval "_RF_TARGET_RAW=\${$_rf_next}"
+            fi
+            break
+        fi
+        case "$_rf_arg" in
+            --target=*) _RF_TARGET_RAW="${_rf_arg#--target=}"; break ;;
+        esac
+        _rf_i=$((_rf_i + 1))
+    done
+    unset _rf_i _rf_next _rf_arg
+elif [ -n "${1:-}" ]; then
+    _RF_TARGET_RAW="$1"
+fi
 _RF_TARGET_PHYS=""
-if [ -n "${1:-}" ] && [ "$1" != "--inventory" ]; then
-    _RF_TARGET_PHYS=$(_rf_resolve_phys "$1" || true)
+if [ -n "$_RF_TARGET_RAW" ]; then
+    _RF_TARGET_PHYS=$(_rf_resolve_phys "$_RF_TARGET_RAW" || true)
     _rf_filter_path_excluding_target "$_RF_TARGET_PHYS"
 fi
 
@@ -253,7 +364,7 @@ _rf_perl_timeout() {
     # Uses exec so backgrounded callers get perl's PID directly.
     local _secs="$1"
     shift
-    exec perl -e '
+    exec "${_RF_PERL_CMD:-perl}" -e '
 use POSIX qw(setpgid);
 my $s=shift; my $p=fork;
 if(!defined $p){die"fork:$!"}
@@ -269,49 +380,108 @@ alarm 0;
 exit($?&127?128+($?&127):$?>>8)
 ' "$_secs" "$@"
 }
+_rf_bash_timeout() {
+    local _secs="$1"
+    shift
+    local _cmd_pid="" _killer_pid="" _rc=0 _timed_out=0 _flag=""
+    _flag=$(mktemp "${TMPDIR:-/tmp}/rf-to.XXXXXX" 2>/dev/null || true)
+    [ -n "$_flag" ] && rm -f "$_flag" 2>/dev/null || true
+    _rf_bt_abort() {
+        trap - TERM INT HUP
+        if [ -n "$_killer_pid" ]; then
+            kill -KILL "$_killer_pid" 2>/dev/null || true
+        fi
+        if [ -n "$_cmd_pid" ]; then
+            kill -TERM "$_cmd_pid" 2>/dev/null || true
+            sleep 0.2 2>/dev/null || true
+            kill -KILL "$_cmd_pid" 2>/dev/null || true
+        fi
+        [ -n "$_flag" ] && rm -f "$_flag" 2>/dev/null || true
+        exit 143
+    }
+    trap _rf_bt_abort TERM INT HUP
+    "$@" &
+    _cmd_pid=$!
+    if command -v sleep >/dev/null 2>&1; then
+        (
+            sleep "$_secs" 2>/dev/null
+            if kill -0 "$_cmd_pid" 2>/dev/null; then
+                [ -n "$_flag" ] && : > "$_flag" 2>/dev/null || true
+                kill -TERM "$_cmd_pid" 2>/dev/null || true
+                sleep 1 2>/dev/null || true
+                kill -KILL "$_cmd_pid" 2>/dev/null || true
+            fi
+        ) </dev/null >/dev/null 2>&1 &
+        _killer_pid=$!
+    fi
+    wait "$_cmd_pid" 2>/dev/null || _rc=$?
+    trap - TERM INT HUP
+    if [ -n "$_killer_pid" ]; then
+        kill -KILL "$_killer_pid" 2>/dev/null || true
+        wait "$_killer_pid" 2>/dev/null || true
+    fi
+    if [ -n "$_flag" ] && [ -f "$_flag" ]; then
+        _timed_out=1
+        rm -f "$_flag" 2>/dev/null || true
+    fi
+    if [ "$_timed_out" -eq 1 ] && { [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; }; then
+        return 124
+    fi
+    return "$_rc"
+}
 _rf_bounded() {
-    # Run "$@" with a 5-second alarm. Uses timeout/gtimeout/perl in priority order.
+    # Run "$@" with a 5-second alarm. Uses timeout/gtimeout/perl/bash watchdog.
     # Returns the candidate's exit status (124 if timed out).
     if [ -n "$_RF_TIMEOUT_CMD" ]; then
         "$_RF_TIMEOUT_CMD" 5 "$@"
-    elif [ -n "$_RF_USE_PERL" ]; then
+    elif [ -n "$_RF_PERL_CMD" ]; then
         ( _rf_perl_timeout 5 "$@" )
     else
-        "$@"  # residual unbounded fallback (no timeout utility available)
+        ( _rf_bash_timeout 5 "$@" )
     fi
 }
 _RF_TIMEOUT_CMD=""
 _RF_TIMEOUT_KILL=""
-if command -v timeout >/dev/null 2>&1; then
-    _RF_TIMEOUT_CMD="timeout"
-elif command -v gtimeout >/dev/null 2>&1; then
-    _RF_TIMEOUT_CMD="gtimeout"
+if _rf_t=$(_rf_resolve_safe_cmd timeout); then
+    _RF_TIMEOUT_CMD="$_rf_t"
+elif _rf_t=$(_rf_resolve_safe_cmd gtimeout); then
+    _RF_TIMEOUT_CMD="$_rf_t"
 fi
+unset _rf_t
 if [ -n "$_RF_TIMEOUT_CMD" ] && "$_RF_TIMEOUT_CMD" -k 1 1 true >/dev/null 2>&1; then
     _RF_TIMEOUT_KILL="-k"
 fi
 _RF_USE_PERL=""
-if [ -z "$_RF_TIMEOUT_CMD" ] && command -v perl >/dev/null 2>&1; then
-    _RF_USE_PERL=1
+_RF_PERL_CMD=""
+if [ -z "$_RF_TIMEOUT_CMD" ]; then
+    if _rf_p=$(_rf_resolve_safe_cmd perl); then
+        _RF_PERL_CMD="$_rf_p"
+        _RF_USE_PERL=1
+    fi
+    unset _rf_p
 fi
 _PY_PROBE='import sys; print("PY3OK") if sys.version_info >= (3, 8) else print("NO")'
 _py_check() {
-    # $1 = candidate command (single word like python3)
+    # $1 = candidate command (resolved safe executable path)
     local out
     out=$(_rf_bounded "$1" -I -c "$_PY_PROBE" 2>/dev/null) || return 1
     [ "$out" = "PY3OK" ]
 }
 PYTHON=()
 for candidate in python3 python; do
-    if command -v "$candidate" >/dev/null 2>&1 && _py_check "$candidate"; then
-        PYTHON=("$candidate")
+    if _rf_py=$(_rf_resolve_safe_cmd "$candidate") && _py_check "$_rf_py"; then
+        PYTHON=("$_rf_py")
         break
     fi
 done
-if [ ${#PYTHON[@]} -eq 0 ] && command -v py >/dev/null 2>&1; then
-    if _rf_bounded py -3 -I -c "$_PY_PROBE" 2>/dev/null | grep -q '^PY3OK$'; then
-        PYTHON=(py -3)
+unset _rf_py
+if [ ${#PYTHON[@]} -eq 0 ]; then
+    if _rf_py=$(_rf_resolve_safe_cmd py); then
+        if _rf_bounded "$_rf_py" -3 -I -c "$_PY_PROBE" 2>/dev/null | grep -q '^PY3OK$'; then
+            PYTHON=("$_rf_py" -3)
+        fi
     fi
+    unset _rf_py
 fi
 if [ ${#PYTHON[@]} -eq 0 ]; then
     echo "[repo-forensics] ERROR: Python 3.8+ not found (tried python3, python, py -3)" >&2
@@ -462,29 +632,38 @@ cleanup() {
     local _saved=$?
     trap - EXIT INT TERM HUP
     set +e
-    local _p _alive _i=0 _stopped=0 _errf _sname
+    local _p _i=0 _stopped=0 _errf _sname
+    local -a _live_pids=() _still_live=()
     if [ ${#_RF_JOB_PIDS[@]} -gt 0 ]; then
+        # Only signal workers that are still unreaped and alive (still ours).
         for _p in "${_RF_JOB_PIDS[@]}"; do
             if kill -0 "$_p" 2>/dev/null; then
-                _stopped=$((_stopped + 1))
+                _live_pids+=("$_p")
             fi
         done
-        kill -TERM "${_RF_JOB_PIDS[@]}" 2>/dev/null
-        while [ "$_i" -lt 16 ]; do
-            _alive=0
-            for _p in "${_RF_JOB_PIDS[@]}"; do
-                if kill -0 "$_p" 2>/dev/null; then
-                    _alive=1
-                    break
-                fi
+        _stopped=${#_live_pids[@]}
+        if [ "$_stopped" -gt 0 ]; then
+            kill -TERM "${_live_pids[@]}" 2>/dev/null
+            while [ "$_i" -lt 16 ]; do
+                _still_live=()
+                for _p in "${_live_pids[@]}"; do
+                    if kill -0 "$_p" 2>/dev/null; then
+                        _still_live+=("$_p")
+                    fi
+                done
+                [ ${#_still_live[@]} -eq 0 ] && break
+                sleep 0.05 2>/dev/null || sleep 1
+                _i=$((_i + 1))
             done
-            [ "$_alive" -eq 0 ] && break
-            sleep 0.05 2>/dev/null || sleep 1
-            _i=$((_i + 1))
+            if [ ${#_still_live[@]} -gt 0 ]; then
+                kill -KILL "${_still_live[@]}" 2>/dev/null
+            fi
+        fi
+        for _p in "${_RF_JOB_PIDS[@]}"; do
+            wait "$_p" 2>/dev/null
         done
-        kill -KILL "${_RF_JOB_PIDS[@]}" 2>/dev/null
+        _RF_JOB_PIDS=()
     fi
-    wait 2>/dev/null
     if [ -n "$_RF_CLEANUP_SIGNAL" ]; then
         echo "[repo-forensics] Scan interrupted by SIG${_RF_CLEANUP_SIGNAL}; stopped ${_stopped} active scanner(s)." >&2
         for _errf in "$TMPDIR"/*.err; do
@@ -555,6 +734,15 @@ _rf_launch_scanner() {
         run_scanner "$@"
     ) &
     _RF_JOB_PIDS+=($!)
+}
+
+_rf_wait_all_jobs() {
+    local _p
+    while [ ${#_RF_JOB_PIDS[@]} -gt 0 ]; do
+        _p="${_RF_JOB_PIDS[0]}"
+        wait "$_p" 2>/dev/null || true
+        _RF_JOB_PIDS=("${_RF_JOB_PIDS[@]:1}")
+    done
 }
 
 # Reuse the timeout probe from interpreter resolution above.
@@ -643,7 +831,9 @@ run_scanner() {
     elif [ -n "$_RF_USE_PERL" ]; then
         _rf_perl_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
     else
-        "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} 3>&- > "$output_file" 2>> "$error_file" &
+        _rf_bash_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" \
+            --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} \
+            3>&- > "$output_file" 2>> "$error_file" &
     fi
     _child_pid=$!
     local exit_code=0
@@ -680,7 +870,7 @@ if $SKILL_SCAN; then
         _rf_launch_scanner "${_focused_spec%%:*}" "${_focused_spec##*:}"
     done
     unset _focused_spec
-    wait
+    _rf_wait_all_jobs
 
 else
     # Full audit: all scanners in parallel
@@ -696,7 +886,7 @@ else
         fi
     done
     unset _full_spec
-    wait
+    _rf_wait_all_jobs
 fi
 
 # Scanners ran in JSON format internally so the correlation engine can see

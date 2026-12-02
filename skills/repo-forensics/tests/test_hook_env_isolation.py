@@ -318,7 +318,7 @@ def test_pythonuserbase_and_relative_home_blocked_in_hooks_and_scanner(tmp_path)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX hook shell wrappers")
-def test_pythonhome_relative_dropped_and_absolute_preserved(tmp_path):
+def test_pythonhome_cleared_by_shell_launcher(tmp_path):
     repo_dir = tmp_path / "repo"
     log_file = tmp_path / "pythonhome_marker.log"
     _populate_site_and_home_markers(repo_dir, log_file)
@@ -751,15 +751,36 @@ def test_first_run_nudge_drops_relative_and_empty_path_entries(tmp_path, tainted
     assert hits == [], "first-run-nudge.sh executed cwd marker under PATH=%r: %r" % (tainted_path, hits)
 
 
-def test_first_run_nudge_exits_early_on_relative_home():
-    """Low 2: first-run-nudge.sh must exit 0 right after the sanitize block when
-    _RF_RELATIVE_HOME=1 (checked by reading the file, never by running with a
-    relative HOME)."""
-    nudge_path = os.path.join(HOOKS_DIR, "first-run-nudge.sh")
-    lines = open(nudge_path, "r", encoding="utf-8").read().splitlines()
-    end_idx = lines.index(_SANITIZE_END)
-    after_block = [line.strip() for line in lines[end_idx + 1 :] if line.strip() and not line.strip().startswith("#")]
-    assert after_block, "No executable lines found after sanitize block in first-run-nudge.sh"
-    assert '_RF_RELATIVE_HOME' in after_block[0] and 'HOME' in after_block[0], (
-        "Expected relative/empty HOME guard right after sanitize block, got %r" % (after_block[0],)
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell hook")
+@pytest.mark.parametrize("bad_home", ["", "rel/home", "C:/winhome"])
+def test_first_run_nudge_exits_early_on_empty_or_relative_home(tmp_path, bad_home):
+    """first-run-nudge.sh must exit 0 before discovery or state access when
+    HOME is empty or relative (including Windows drive-letter paths on POSIX)."""
+    import shutil
+    cache_hooks = tmp_path / "plugins" / "cache" / "repo-forensics" / "hooks"
+    cache_hooks.mkdir(parents=True)
+    nudge_copy = cache_hooks / "first-run-nudge.sh"
+    shutil.copy2(os.path.join(HOOKS_DIR, "first-run-nudge.sh"), nudge_copy)
+    work = tmp_path / "work"
+    work.mkdir()
+    state_probe = tmp_path / "stub_codex"
+    state_probe.mkdir()
+    env = _isolated_env(tmp_path, {
+        "HOME": bad_home,
+        "CODEX_HOME": str(state_probe),
+        "CURSOR_HOME": str(tmp_path / "stub_cursor"),
+        "KIMI_CODE_HOME": str(tmp_path / "stub_kimi"),
+        "REPO_FORENSICS_NUDGE": "1",
+    })
+    res = _run_in_pgroup(
+        ["/bin/bash", str(nudge_copy)],
+        cwd=work,
+        env=env,
+        timeout=15,
     )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == "", f"Expected no nudge output, got: {res.stdout!r}"
+    assert "HOME" in res.stderr, f"Expected HOME skip diagnostic, got: {res.stderr!r}"
+    assert not list(tmp_path.rglob(".marketplace-nudge-shown"))
+    assert not (work / "rel").exists()
+    assert not (work / "C:").exists()

@@ -7,14 +7,21 @@ and safe on Windows (where os.getpgid/os.killpg do not exist).
 import os
 import signal
 import subprocess
+import threading
 import time
 
 # Maps proc.pid -> (pgid_or_None, proc). Accessed without a lock so a signal
 # arriving while the main thread updates _ACTIVE can never deadlock.
 _ACTIVE = {}
+# Maps opaque token -> thread_ident while a thread is between Popen and register.
+_LAUNCH_TOKENS = {}
+# Optional test hook invoked between Popen and register_child.
+_ON_BEFORE_REGISTER_HOOK = None
 _HANDLERS_INSTALLED = False
 _SHUTTING_DOWN = False
 _IN_SIGNAL_HANDLER = False
+
+_TERM_SIGNAL_NAMES = ("SIGTERM", "SIGINT", "SIGHUP")
 
 
 def get_process_group_id(proc):
@@ -93,7 +100,7 @@ def _reap_with_deadline(proc, deadline):
 def _teardown_entries(entries, grace, reap_budget):
     """Shared two-phase teardown (SIGTERM -> grace -> SIGKILL -> bounded reap).
 
-    Returns the number of non-None child entries stopped.
+    Returns the number of children actually signalled (not merely attempted).
     """
     if not entries:
         return 0
@@ -105,6 +112,7 @@ def _teardown_entries(entries, grace, reap_budget):
 
     own_groups = []
     direct_procs = []
+    signalled = set()
     for pgid, proc in entries:
         if proc is None:
             continue
@@ -113,12 +121,14 @@ def _teardown_entries(entries, grace, reap_budget):
             if sigterm is not None:
                 try:
                     killpg(pgid, sigterm)
+                    signalled.add(id(proc))
                 except OSError:
                     pass
         else:
             direct_procs.append(proc)
             try:
                 proc.terminate()
+                signalled.add(id(proc))
             except OSError:
                 pass
 
@@ -130,6 +140,7 @@ def _teardown_entries(entries, grace, reap_budget):
         if sigkill is not None:
             try:
                 killpg(pgid, sigkill)
+                signalled.add(id(proc))
             except OSError:
                 pass
 
@@ -142,6 +153,7 @@ def _teardown_entries(entries, grace, reap_budget):
     for proc in unexited_direct:
         try:
             proc.kill()
+            signalled.add(id(proc))
         except OSError:
             pass
 
@@ -151,7 +163,7 @@ def _teardown_entries(entries, grace, reap_budget):
     for proc in unexited_direct:
         _reap_with_deadline(proc, reap_deadline)
 
-    return len(own_groups) + len(direct_procs)
+    return len(signalled)
 
 
 def kill_process_group(pgid, proc, grace=1.0):
@@ -209,23 +221,41 @@ def _signal_name(signum):
         return str(signum)
 
 
+def _term_signals():
+    sigs = set()
+    for sig_name in _TERM_SIGNAL_NAMES:
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            sigs.add(sig)
+    return sigs
+
+
+def _other_threads_launching():
+    my_tid = threading.get_ident()
+    return any(tid != my_tid for tid in list(_LAUNCH_TOKENS.values()))
+
+
 def _handle_termination_signal(signum, _frame):
     global _SHUTTING_DOWN, _IN_SIGNAL_HANDLER
     if _IN_SIGNAL_HANDLER:
         return
     _IN_SIGNAL_HANDLER = True
     _SHUTTING_DOWN = True
-    for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
-            try:
-                signal.signal(sig, signal.SIG_IGN)
-            except (OSError, ValueError):
-                pass
+    for sig in _term_signals():
+        try:
+            signal.signal(sig, signal.SIG_IGN)
+        except (OSError, ValueError):
+            pass
     stopped = kill_registered_children(grace=0.5)
-    for _ in range(5):
-        if not _ACTIVE:
-            break
+    # Wait briefly for any worker thread mid-launch (between Popen and register)
+    # so it registers or kills its child before we call os._exit().
+    wait_deadline = time.monotonic() + 1.0
+    while _ACTIVE or (_other_threads_launching() and time.monotonic() < wait_deadline):
+        if _ACTIVE:
+            stopped += kill_registered_children(grace=0.0)
+        else:
+            time.sleep(0.005)
+    if _ACTIVE:
         stopped += kill_registered_children(grace=0.0)
     try:
         msg = (
@@ -243,23 +273,64 @@ def install_signal_handlers():
     global _HANDLERS_INSTALLED
     if _HANDLERS_INSTALLED:
         return
-    import threading
     if threading.current_thread() is not threading.main_thread():
         return
-    for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
-            try:
-                signal.signal(sig, _handle_termination_signal)
-            except (OSError, ValueError):
-                pass
+    for sig in _term_signals():
+        try:
+            signal.signal(sig, _handle_termination_signal)
+        except (OSError, ValueError):
+            pass
     _HANDLERS_INSTALLED = True
+
+
+def launch_tracked_subprocess(popen_fn, start_new_session=True):
+    """Atomically launch via *popen_fn* and register the child against signals.
+
+    Blocks termination signals on the main thread (via pthread_sigmask) and
+    tracks an in-flight launch token for worker threads so the signal handler
+    cannot snapshot _ACTIVE and os._exit() between Popen and register_child.
+    Returns (proc, pgid).
+    """
+    token = object()
+    _LAUNCH_TOKENS[token] = threading.get_ident()
+    sigmask = getattr(signal, "pthread_sigmask", None)
+    on_main = threading.current_thread() is threading.main_thread()
+    blocked_sigs = set()
+    try:
+        if _SHUTTING_DOWN:
+            raise OSError("process group shutting down")
+        if on_main and sigmask is not None:
+            sigs = _term_signals()
+            if sigs:
+                try:
+                    prev = sigmask(signal.SIG_BLOCK, sigs)
+                    blocked_sigs = sigs - set(prev)
+                except OSError:
+                    blocked_sigs = set()
+        if _SHUTTING_DOWN:
+            raise OSError("process group shutting down")
+        proc = popen_fn()
+        pgid = get_process_group_id(proc) if start_new_session else None
+        hook = _ON_BEFORE_REGISTER_HOOK
+        if hook is not None:
+            hook(pgid, proc)
+        register_child(pgid, proc)
+        if _SHUTTING_DOWN:
+            unregister_child(proc)
+            kill_process_group(pgid, proc, grace=0.0)
+            raise OSError("process group shutting down")
+        return proc, pgid
+    finally:
+        _LAUNCH_TOKENS.pop(token, None)
+        if blocked_sigs and sigmask is not None:
+            try:
+                sigmask(signal.SIG_UNBLOCK, blocked_sigs)
+            except OSError:
+                pass
 
 
 def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=True, env=None):
     """Run a subprocess while registering it for parent-signal cleanup."""
-    if _SHUTTING_DOWN:
-        raise OSError("process group shutting down")
     kwargs = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
@@ -274,11 +345,10 @@ def run_tracked_subprocess(cmd, timeout, cwd, start_new_session=True, env=None):
     if start_new_session and os.name != "nt":
         kwargs["start_new_session"] = True
 
-    proc = subprocess.Popen(cmd, **kwargs)
-    pgid = get_process_group_id(proc) if start_new_session else None
-    register_child(pgid, proc)
-    if _SHUTTING_DOWN:
-        raise OSError("process group shutting down")
+    proc, pgid = launch_tracked_subprocess(
+        lambda: subprocess.Popen(cmd, **kwargs),
+        start_new_session=start_new_session,
+    )
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)

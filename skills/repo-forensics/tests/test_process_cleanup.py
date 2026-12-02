@@ -420,22 +420,34 @@ def test_c4_run_active_registers_worker_and_handles_sigterm(tmp_path):
 def test_c5_scan_dast_does_not_killpg_after_reap(tmp_path):
     import scan_dast
 
-    killpg_calls = []
+    events = []
     real_killpg = os.killpg
+    real_wait = subprocess.Popen.wait
 
     def _spy_killpg(pgid, sig):
-        killpg_calls.append((pgid, sig))
+        events.append(("killpg", pgid, sig))
         return real_killpg(pgid, sig)
 
-    with mock.patch.object(os, "killpg", side_effect=_spy_killpg):
+    def _spy_wait(self, *args, **kwargs):
+        rc = real_wait(self, *args, **kwargs)
+        events.append(("reap", self.pid, rc))
+        return rc
+
+    with mock.patch.object(os, "killpg", side_effect=_spy_killpg), \
+         mock.patch.object(subprocess.Popen, "wait", _spy_wait):
         completed, timed_out, cleanup_errors = scan_dast._run_hook_process(
             [sys.executable, "-c", "print('ok')"],
             "",
             scan_dast.build_safe_env({"HOME": str(tmp_path)}),
         )
     assert timed_out is False
+    assert cleanup_errors == ""
     assert "ok" in completed.stdout
-    assert killpg_calls == [], "scan_dast called os.killpg after proc was already reaped: %r" % (killpg_calls,)
+    reap_indices = [i for i, ev in enumerate(events) if ev[0] == "reap"]
+    assert reap_indices, f"Expected leader to be reaped: {events}"
+    first_reap = reap_indices[0]
+    post_reap_kills = [ev for i, ev in enumerate(events) if ev[0] == "killpg" and i > first_reap]
+    assert post_reap_kills == [], "scan_dast called os.killpg after proc was reaped: %r" % (events,)
 
 
 # --- I1 & I3: PYTHONSAFEPATH=1 for refresh_controller, adjudication_bridge, aggregate_json, and all entry scripts ---

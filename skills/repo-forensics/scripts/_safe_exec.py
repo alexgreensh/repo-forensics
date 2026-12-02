@@ -55,29 +55,31 @@ def ensure_scripts_dir_on_path(script_file):
     return script_dir
 
 
-def _is_abs_any_os(path):
-    """Return True if *path* is absolute on POSIX (/*) or Windows (X:\\ or X:/)."""
+def _is_native_abs(path):
+    """Return True if *path* is absolute under native OS path rules."""
     if not path:
         return False
-    return path.startswith("/") or bool(_WIN_DRIVE_ABS_RE.match(path))
+    if os.name == "nt":
+        return bool(_WIN_DRIVE_ABS_RE.match(path)) or path.startswith(("\\\\", "//"))
+    return path.startswith("/")
 
 
 def is_relative_home(home_val):
-    """Return True if *home_val* is non-empty and not absolute on POSIX/Windows."""
-    return bool(home_val) and not _is_abs_any_os(home_val)
+    """Return True if *home_val* is non-empty and not absolute on this OS."""
+    return bool(home_val) and not _is_native_abs(home_val)
 
 
 def safe_child_home(home_val=None, fallback=None):
     """Return an absolute HOME for child tools, never empty or relative."""
     val = os.environ.get("HOME", "") if home_val is None else home_val
-    if _is_abs_any_os(val):
+    if _is_native_abs(val):
         return val
-    if fallback and _is_abs_any_os(fallback):
+    if fallback and _is_native_abs(fallback):
         return fallback
     if os.name != "nt" and os.path.isdir("/var/empty"):
         return "/var/empty"
     tmp = tempfile.gettempdir()
-    if _is_abs_any_os(tmp):
+    if _is_native_abs(tmp):
         return tmp
     return "/tmp" if os.name != "nt" else os.environ.get("SystemRoot", r"C:\Windows")
 
@@ -128,7 +130,7 @@ def sanitize_child_env(
     if is_relative_home(env.get("HOME", "")):
         if relative_home_dir:
             env["HOME"] = relative_home_dir
-            if not _is_abs_any_os(env.get("XDG_CACHE_HOME", "")):
+            if not _is_native_abs(env.get("XDG_CACHE_HOME", "")):
                 env["XDG_CACHE_HOME"] = os.path.join(relative_home_dir, ".cache")
         else:
             env.pop("HOME", None)

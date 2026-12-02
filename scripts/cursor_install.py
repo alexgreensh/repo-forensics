@@ -146,7 +146,7 @@ def _managed_hooks(root=None):
                        f'"{interp}" -I "{quoted}/{CURSOR_GATE_REL}"')
         else:
             command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
-                       f'bash "{quoted}/hooks/cursor/{script}"')
+                       f'/bin/bash "{quoted}/hooks/cursor/{script}"')
         entry = {"command": command, "timeout": timeout}
         if blocking:
             # Declared per R7. A gate that cannot answer must not approve; the

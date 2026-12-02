@@ -41,18 +41,46 @@ sys.path.insert(0, SCRIPTS_DIR)
 
 import hook_adapter  # noqa: E402  (leaf module, stdlib-only)
 import _proc_group  # noqa: E402
+import _safe_exec  # noqa: E402
 
 _install_signal_handlers = _proc_group.install_signal_handlers
 
-# Baseline location — persisted between sessions
-BASELINE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "repo-forensics")
-BASELINE_FILE = os.path.join(BASELINE_DIR, "session-baseline.json")
+# Baseline location resolved lazily (never calls expanduser("~") at import time).
 BASELINE_VERSION = 2
 
+
+def _baseline_dir():
+    override = globals().get("BASELINE_DIR")
+    if override is not None:
+        return override
+    return os.path.join(_safe_exec.safe_child_home(), ".cache", "repo-forensics")
+
+
+def _baseline_file():
+    override = globals().get("BASELINE_FILE")
+    if override is not None:
+        return override
+    return os.path.join(_baseline_dir(), "session-baseline.json")
+
+
+def _last_run_marker():
+    override = globals().get("LAST_RUN_MARKER")
+    if override is not None:
+        return override
+    return os.path.join(_baseline_dir(), ".last-refresh-v2")
+
+
+def __getattr__(name):
+    if name == "BASELINE_DIR":
+        return _baseline_dir()
+    if name == "BASELINE_FILE":
+        return _baseline_file()
+    if name == "LAST_RUN_MARKER":
+        return _last_run_marker()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 # Threat DB freshness check (refresh moved to background scheduler/session kick).
-# refresh-state.json and refresh.disabled are resolved live inside
-# check_threat_db_freshness() from BASELINE_DIR — see the note there.
-LAST_RUN_MARKER = os.path.join(BASELINE_DIR, ".last-refresh-v2")
 STALE_WARN_DAYS = 7
 
 # Mtime gate: re-hash files whose mtime is more than this far in the future.
@@ -129,10 +157,11 @@ def check_threat_db_freshness():
     # single source of truth. Frozen module-level constants would otherwise pin
     # to the real ~/.cache marker even after BASELINE_DIR is repointed (tests,
     # relocated caches), leaking host state into the check.
-    ioc_path = os.path.join(BASELINE_DIR, ".forensics-iocs.json")
-    kev_path = os.path.join(BASELINE_DIR, "kev.json")
-    refresh_disabled_file = os.path.join(BASELINE_DIR, "refresh.disabled")
-    refresh_state_file = os.path.join(BASELINE_DIR, "refresh-state.json")
+    base_dir = _baseline_dir()
+    ioc_path = os.path.join(base_dir, ".forensics-iocs.json")
+    kev_path = os.path.join(base_dir, "kev.json")
+    refresh_disabled_file = os.path.join(base_dir, "refresh.disabled")
+    refresh_state_file = os.path.join(base_dir, "refresh-state.json")
 
     if os.path.isfile(refresh_disabled_file):
         return [ThreatDBWarning(
@@ -151,7 +180,7 @@ def check_threat_db_freshness():
         pass
 
     try:
-        last_ts = os.path.getmtime(LAST_RUN_MARKER)
+        last_ts = os.path.getmtime(_last_run_marker())
         age_days = (time.time() - last_ts) / 86400.0
         failed = [name for name, result in (state.get("feeds") or {}).items()
                   if isinstance(result, dict) and not result.get("ok")]
@@ -347,10 +376,11 @@ def load_baseline():
     """Load the session baseline file. Returns dict or None.
     Auto-migrates v1 baselines (hash-only) to v2 (hash+stat tuple) by stat'ing
     files on disk — preserves coverage without forcing full re-hash."""
-    if not os.path.isfile(BASELINE_FILE):
+    bfile = _baseline_file()
+    if not os.path.isfile(bfile):
         return None
     try:
-        with open(BASELINE_FILE, 'r', encoding='utf-8') as f:
+        with open(bfile, 'r', encoding='utf-8') as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return None
@@ -416,7 +446,7 @@ def save_baseline(items_checksums, uncleared=None):
         payload['uncleared'] = uncleared
     try:
         import forensics_core
-        forensics_core.atomic_write_json(BASELINE_FILE, payload, mode=0o600)
+        forensics_core.atomic_write_json(_baseline_file(), payload, mode=0o600)
     except OSError:
         return  # Non-fatal: keep prior baseline if disk is full / read-only.
 

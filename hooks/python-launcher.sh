@@ -8,9 +8,19 @@ set -eu
 # --- repo-forensics: python-env-sanitize begin ---
 unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
 _RF_RELATIVE_HOME=0
-case "${HOME:-}" in
-    ""|/*|[A-Za-z]:[\\/]*) ;;
-    *) _RF_RELATIVE_HOME=1; unset HOME ;;
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win*)
+        case "${HOME:-}" in
+            ""|/*|[A-Za-z]:[\\/]*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
+    *)
+        case "${HOME:-}" in
+            ""|/*) ;;
+            *) _RF_RELATIVE_HOME=1; unset HOME ;;
+        esac
+        ;;
 esac
 _rf_clean_path=""
 _rf_had_ifs=0
@@ -205,10 +215,59 @@ _probe_interpreter() {
 # is an explicit user override (setting it is the opt-in); it still must pass the
 # same Python-3 probe.
 _rf_is_abs_path() {
-    case "${1:-}" in
-        /*|[A-Za-z]:[\\/]*) return 0 ;;
-        *) return 1 ;;
+    case "${OSTYPE:-}" in
+        msys*|cygwin*|win*)
+            case "${1:-}" in
+                /*|[A-Za-z]:[\\/]*) return 0 ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *)
+            case "${1:-}" in
+                /*) return 0 ;;
+                *) return 1 ;;
+            esac
+            ;;
     esac
+}
+
+_rf_resolve_file_phys() {
+    local _p="$1" _dir="" _base="" _link="" _depth=0 _rl=""
+    [ -n "$_p" ] || return 1
+    if [ -x /usr/bin/readlink ]; then
+        _rl=/usr/bin/readlink
+    elif [ -x /bin/readlink ]; then
+        _rl=/bin/readlink
+    else
+        _rl="readlink"
+    fi
+    while [ "$_depth" -lt 40 ]; do
+        if [ -d "$_p" ] && [ ! -L "$_p" ]; then
+            cd -P -- "$_p" 2>/dev/null && pwd -P && return 0
+            return 1
+        fi
+        _dir="${_p%/*}"
+        _base="${_p##*/}"
+        if [ "$_dir" = "$_p" ]; then
+            _dir="."
+        elif [ -z "$_dir" ]; then
+            _dir="/"
+        fi
+        _dir=$(cd -P -- "$_dir" 2>/dev/null && pwd -P) || return 1
+        _p="${_dir%/}/${_base}"
+        if [ -L "$_p" ]; then
+            _link=$("$_rl" "$_p" 2>/dev/null) || return 1
+            case "$_link" in
+                /*) _p="$_link" ;;
+                *) _p="${_dir%/}/${_link}" ;;
+            esac
+            _depth=$((_depth + 1))
+            continue
+        fi
+        printf '%s\n' "$_p"
+        return 0
+    done
+    return 1
 }
 
 _rf_path_inside() {
@@ -224,12 +283,12 @@ _rf_path_inside() {
 _rf_is_safe_runtime_candidate() {
     local _cand="$1"
     _rf_is_abs_path "$_cand" || return 1
-    local _cwd_phys="" _cand_dir="" _cand_phys="" _target="" _target_phys=""
+    local _cwd_phys="" _cand_phys="" _target="" _target_phys=""
     _cwd_phys=$(pwd -P 2>/dev/null || printf '%s' "${PWD:-}")
-    if [ -d "$_cand" ]; then
-        _cand_phys=$(cd -P -- "$_cand" 2>/dev/null && pwd -P) || _cand_phys="$_cand"
+    if [ -e "$_cand" ] || [ -L "$_cand" ]; then
+        _cand_phys=$(_rf_resolve_file_phys "$_cand") || return 1
     else
-        _cand_dir="${_cand%/*}"
+        local _cand_dir="${_cand%/*}"
         [ -n "$_cand_dir" ] || _cand_dir="/"
         _cand_phys=$(cd -P -- "$_cand_dir" 2>/dev/null && pwd -P) || _cand_phys="$_cand_dir"
     fi
@@ -239,11 +298,7 @@ _rf_is_safe_runtime_candidate() {
     fi
     _target="${REPO_FORENSICS_SCAN_TARGET:-}"
     if [ -n "$_target" ]; then
-        if [ -d "$_target" ]; then
-            _target_phys=$(cd -P -- "$_target" 2>/dev/null && pwd -P) || _target_phys="$_target"
-        else
-            _target_phys="$_target"
-        fi
+        _target_phys=$(_rf_resolve_file_phys "$_target" 2>/dev/null) || _target_phys="$_target"
         _rf_path_inside "$_cand_phys" "$_target_phys" && return 1
         _rf_path_inside "$_cand" "$_target_phys" && return 1
     fi

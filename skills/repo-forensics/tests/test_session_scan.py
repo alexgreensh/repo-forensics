@@ -838,10 +838,7 @@ class TestDeepScanItem:
         """Windows lacks os.killpg and signal.SIGKILL; direct proc.kill is used."""
         class FakeProc:
             def __init__(self):
-                self.pid = 12345
-                self.returncode = None
-                self.killed = False
-                self.wait_calls = []
+                self.pid, self.returncode, self.killed, self.wait_calls = 12345, None, False, []
 
             def kill(self):
                 self.killed = True
@@ -852,12 +849,8 @@ class TestDeepScanItem:
         proc = FakeProc()
         monkeypatch.delattr(session_scan._proc_group.os, 'killpg', raising=False)
         monkeypatch.delattr(session_scan._proc_group.signal, 'SIGKILL', raising=False)
-
         session_scan._proc_group.kill_process_group(12345, proc)
-
-        assert proc.killed is True
-        assert len(proc.wait_calls) == 1
-        assert 0 < proc.wait_calls[0] <= 2
+        assert proc.killed is True and len(proc.wait_calls) == 1 and 0 < proc.wait_calls[0] <= 2
 
     def test_unparseable_output_fallback(self, tmp_dir, monkeypatch):
         script = os.path.join(tmp_dir, "bad_forensics.sh")

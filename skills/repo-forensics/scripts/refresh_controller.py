@@ -995,11 +995,12 @@ def run_active() -> dict:
                 _kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             else:
                 _kwargs["start_new_session"] = True
-            proc = subprocess.Popen(
-                [sys.executable, refresh_script, "--worker"], **_kwargs
+            proc, _pgid = _proc_group.launch_tracked_subprocess(
+                lambda: subprocess.Popen(
+                    [sys.executable, refresh_script, "--worker"], **_kwargs
+                ),
+                start_new_session=(os.name != "nt"),
             )
-            pgid = _proc_group.get_process_group_id(proc) if os.name != "nt" else None
-            _proc_group.register_child(pgid, proc)
             returncode = proc.wait(timeout=60)
         except subprocess.TimeoutExpired:
             if proc is not None:

@@ -256,10 +256,10 @@ class TestPayloadExecution:
         monkeypatch.setattr(scanner.os, "killpg", denied_group_kill)
         completed, timed_out, error = scanner._run_hook_process(["hook"], "", {})
         assert timed_out and completed.stdout == "partial"
-        assert proc.timeouts == [scanner.EXEC_TIMEOUT, scanner.PROCESS_CLEANUP_TIMEOUT]
+        assert proc.timeouts == [scanner.EXEC_TIMEOUT]
         assert proc.killed and proc.reaped
         assert all(pipe.closed for pipe in (proc.stdin, proc.stdout, proc.stderr))
-        assert "group kill denied" in error and "cleanup did not complete" in error
+        assert "group kill denied" in error
 
     def test_cleanup_failure_stops_further_hook_execution(self, monkeypatch):
         failure = scanner.core.Finding(

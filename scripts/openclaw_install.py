@@ -74,7 +74,10 @@ def _managed_hooks():
                 "hooks": [
                     {
                         "type": "command",
-                        "command": f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{root}" bash "{root}/hooks/run_pre_scan.sh"',
+                        "command": (
+                            f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{root}" '
+                            f'/bin/bash "{root}/hooks/run_pre_scan.sh"'
+                        ),
                         "timeout": 10,
                     }
                 ],
@@ -86,7 +89,10 @@ def _managed_hooks():
                 "hooks": [
                     {
                         "type": "command",
-                        "command": f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{root}" bash "{root}/hooks/run_auto_scan.sh"',
+                        "command": (
+                            f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{root}" '
+                            f'/bin/bash "{root}/hooks/run_auto_scan.sh"'
+                        ),
                         "timeout": 30,
                     }
                 ],
@@ -97,7 +103,10 @@ def _managed_hooks():
                 "hooks": [
                     {
                         "type": "command",
-                        "command": f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{root}" bash "{root}/hooks/run_session_scan.sh"',
+                        "command": (
+                            f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{root}" '
+                            f'/bin/bash "{root}/hooks/run_session_scan.sh"'
+                        ),
                         "timeout": 25,
                     }
                 ],
