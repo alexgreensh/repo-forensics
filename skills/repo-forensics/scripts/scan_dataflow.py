@@ -533,18 +533,38 @@ def _is_env_read_call(node):
 
 
 def _has_import_time_side_effect(content, lang):
-    """True if a tainted Python module runs side-effecting top-level code on import."""
+    """True unless we can prove loading the tainted module has no import-time side effects."""
     if lang != 'python':
-        return False
+        # Non-Python (e.g. JS/CommonJS) module initialization is not AST-verified;
+        # keep the cross-file finding rather than risking silent suppression.
+        return True
     try:
         tree = ast.parse(content)
     except (SyntaxError, ValueError, RecursionError):
         return True
 
+    def _expr_has_effect_call(node):
+        return any(
+            isinstance(sub, ast.Call) and not _is_env_read_call(sub)
+            for sub in ast.walk(node)
+        )
+
     def _stmt_has_effect(stmt):
-        if isinstance(stmt, (ast.Import, ast.ImportFrom, ast.FunctionDef,
-                             ast.AsyncFunctionDef, ast.ClassDef, ast.Pass)):
+        if isinstance(stmt, (ast.Import, ast.ImportFrom, ast.Pass)):
             return False
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if stmt.decorator_list:
+                return True
+            defaults = list(stmt.args.defaults) + [
+                d for d in stmt.args.kw_defaults if d is not None
+            ]
+            return any(_expr_has_effect_call(d) for d in defaults)
+        if isinstance(stmt, ast.ClassDef):
+            if stmt.decorator_list or stmt.keywords:
+                return True
+            if any(_expr_has_effect_call(b) for b in stmt.bases):
+                return True
+            return any(_stmt_has_effect(s) for s in stmt.body)
         if isinstance(stmt, ast.Expr):
             val = stmt.value
             if isinstance(val, ast.Constant) and isinstance(val.value, str):
@@ -555,6 +575,8 @@ def _has_import_time_side_effect(content, lang):
         if isinstance(stmt, ast.If):
             if _is_main_guard(stmt):
                 return False
+            if _expr_has_effect_call(stmt.test):
+                return True
             return any(_stmt_has_effect(s) for s in stmt.body + stmt.orelse)
         if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
@@ -562,10 +584,7 @@ def _has_import_time_side_effect(content, lang):
                 return True
             if stmt.value is None:
                 return False
-            return any(
-                isinstance(sub, ast.Call) and not _is_env_read_call(sub)
-                for sub in ast.walk(stmt.value)
-            )
+            return _expr_has_effect_call(stmt.value)
         return True
 
     return any(_stmt_has_effect(s) for s in tree.body)

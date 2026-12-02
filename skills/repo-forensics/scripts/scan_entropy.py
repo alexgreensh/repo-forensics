@@ -46,26 +46,48 @@ _JSON_CHECKSUM_PATH_KEY = re.compile(
 )
 
 
-def _in_quoted_string_at(text, pos):
-    """True if index pos in single-line text sits inside a quoted string."""
+def _scan_quotes_prefix(text, limit, open_triple=None):
+    """Return (quote, triple) state after scanning text[:limit]."""
+    triple = open_triple
     quote = None
     i = 0
-    while i < pos:
+    while i < limit:
         ch = text[i]
-        if quote is None:
-            if ch in ('"', "'", '`'):
-                quote = ch
-        else:
+        if triple is not None:
+            if ch == '\\':
+                i += 2
+                continue
+            if text[i:i + 3] == triple:
+                triple = None
+                i += 3
+                continue
+            i += 1
+            continue
+        if quote is not None:
             if ch == '\\':
                 i += 2
                 continue
             if ch == quote:
                 quote = None
+            i += 1
+            continue
+        if ch in ('"', "'") and text[i:i + 3] == ch * 3:
+            triple = ch * 3
+            i += 3
+            continue
+        if ch in ('"', "'", '`'):
+            quote = ch
         i += 1
-    return quote is not None
+    return quote, triple
 
 
-def _is_benign_binary_literal(stripped, match):
+def _in_quoted_string_at(text, pos, open_triple=None):
+    """True if index pos in text sits inside a single-line or triple-quoted string."""
+    quote, triple = _scan_quotes_prefix(text, pos, open_triple=open_triple)
+    return quote is not None or triple is not None
+
+
+def _is_benign_binary_literal(stripped, match, open_triple=None):
     """Quiet unquoted 0b literals only when <= 64 bits or <= 256 bits on *mask/*bits/*table/*flags."""
     matched = match.group(0)
     if not _BINARY_LITERAL.fullmatch(matched):
@@ -75,7 +97,7 @@ def _is_benign_binary_literal(stripped, match):
         return False
     if end < len(stripped) and stripped[end] in ('"', "'", '`'):
         return False
-    if _in_quoted_string_at(stripped, start):
+    if _in_quoted_string_at(stripped, start, open_triple=open_triple):
         return False
     bit_len = len(matched) - 2
     if bit_len <= 64:
@@ -316,8 +338,11 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
         decodes_hex = _HEX_DECODER.search("".join(lines)) is not None
         named_digests = []
         named_shapes = 0
+        open_triple = None
         for i, line in enumerate(lines):
+            line_open_triple = open_triple
             stripped = line.strip()
+            _, open_triple = _scan_quotes_prefix(stripped, len(stripped), open_triple=line_open_triple)
             if len(stripped) < 50:
                 continue
 
@@ -354,7 +379,7 @@ def scan_file(file_path, rel_path, threshold=5.8, budget=None):
             # once-per-file detect_encoded_blobs pass above).
             for m in HEX_PATTERN.finditer(stripped):
                 matched = m.group(0)
-                if (_is_benign_binary_literal(stripped, m)
+                if (_is_benign_binary_literal(stripped, m, open_triple=line_open_triple)
                         or _is_repeated_hex_run(matched)
                         or _is_sha256_manifest_hash(rel_path, stripped, m)
                         or _is_json_checksum_manifest_hash(rel_path, stripped, m)

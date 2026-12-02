@@ -9,7 +9,7 @@ import forensics_core as core
 
 _WORD_RE = re.compile(r'[\w]+', re.UNICODE)
 _URL_RE = re.compile(r'(?:https?://|//)[^\s"\'<>()]+', re.IGNORECASE)
-_TLD_AFTER_RE = re.compile(r'^\.[A-Za-z]{2,24}\b')
+_TLD_AFTER_RE = re.compile(r'\.[A-Za-z]{2,24}\b')
 _IMPORT_LINE_RE = re.compile(
     r'\b(?:import|from|require|import_module|__import__|pip3?\s+install|npm\s+install|yarn\s+add|pnpm\s+add)\b'
 )
@@ -20,6 +20,7 @@ _IMPORT_ARG_RE = re.compile(
     r'|\b(?:pip3?\s+install|npm\s+install|yarn\s+add|pnpm\s+add)\s+(?:-[^\s]+\s+)*([^\s;:,()"\']+)'
 )
 _HASH_COMMENT_EXTS = frozenset({'.py', '.sh', '.bash', '.zsh', '.rb'})
+_SLASH_COMMENT_EXTS = frozenset({'.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.go'})
 _REGEX_BEFORE_CHARS = frozenset('=(,:![&|?{};')
 
 
@@ -202,8 +203,8 @@ def _line_import_target_words(line):
 
 
 def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
-    """Fire on any mixed-script word anywhere, or whole-script confusable spoofs
-    used as a code identifier, URL, .tld host, or import/install target."""
+    """Fire on mixed-script words in code or domains/URLs/imports, or whole-script
+    confusable spoofs used as a code identifier, URL, .tld host, or import target."""
     if not homoglyphs:
         return []
     homoglyph_set = set(homoglyphs.keys())
@@ -219,6 +220,7 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
         if not any(ch in homoglyph_set for ch in line):
             continue
         url_spans = None
+        url_idx = 0
         import_words = None
         for m in _WORD_RE.finditer(line):
             word = m.group(0)
@@ -226,8 +228,12 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
             if ch is None:
                 continue
 
-            # Mixed-script word (Latin + confusable Cyrillic/Greek): fire anywhere.
-            if _has_ascii_latin(word):
+            is_mixed = _has_ascii_latin(word)
+            if not is_mixed and not _is_whole_script_confusable(word, homoglyph_set):
+                continue
+
+            # Mixed-script words in code files always fire (identifiers, strings, comments).
+            if is_mixed and is_code_file:
                 return [core.Finding(
                     scanner=scanner_name, severity="high",
                     title="Homoglyph Character in Code",
@@ -237,18 +243,34 @@ def scan_homoglyphs(content, rel_path, homoglyphs, is_code_file, scanner_name):
                     category="unicode-smuggling",
                 )]
 
-            # Whole-script spoof of a Latin-looking word: fire in URL, .tld host,
-            # import/install target, or code identifier.
-            if not _is_whole_script_confusable(word, homoglyph_set):
-                continue
-
             if url_spans is None:
                 url_spans = [(u.start(), u.end()) for u in _URL_RE.finditer(line)]
-            in_url = any(s <= m.start() < e for s, e in url_spans)
-            has_tld = _TLD_AFTER_RE.match(line[m.end():]) is not None
+            while url_idx < len(url_spans) and url_spans[url_idx][1] <= m.start():
+                url_idx += 1
+            in_url = (
+                url_idx < len(url_spans)
+                and url_spans[url_idx][0] <= m.start() < url_spans[url_idx][1]
+            )
+            has_tld = _TLD_AFTER_RE.match(line, m.end()) is not None
             if import_words is None:
                 import_words = _line_import_target_words(line)
             in_import = word in import_words
+
+            if is_mixed:
+                if in_url or has_tld or in_import:
+                    return [core.Finding(
+                        scanner=scanner_name, severity="high",
+                        title="Homoglyph Character in Code",
+                        description=(
+                            f"Mixed-script homoglyph '{ch}' "
+                            f"(looks like Latin '{homoglyphs[ch]}') in '{word}'"
+                        ),
+                        file=rel_path, line=line_idx + 1,
+                        snippet=line.strip()[:120],
+                        category="unicode-smuggling",
+                    )]
+                continue
+
             in_code_id = False
             if is_code_file and not (in_url or has_tld or in_import):
                 if ext == '.py':
@@ -529,12 +551,13 @@ def _hash_comment_lines_outside_heredoc(content, is_ruby=False):
 
 
 def _slash_comment_lines_outside_backtick(content):
-    """Return 1-based line numbers of // comment lines not inside a JS backtick string or /* */."""
+    """Return 1-based line numbers of // comment lines outside strings or /* */."""
     safe = set()
     in_backtick = False
     in_block = False
+    in_quote = None
     for idx, line in enumerate(content.split('\n'), 1):
-        if not in_backtick and not in_block and line.lstrip().startswith('//'):
+        if not in_backtick and not in_block and in_quote is None and line.lstrip().startswith('//'):
             safe.add(idx)
             continue
         i = 0
@@ -556,6 +579,17 @@ def _slash_comment_lines_outside_backtick(content):
                     in_backtick = False
                 i += 1
                 continue
+            if in_quote is not None:
+                if ch == '\\':
+                    if i + 1 >= n:
+                        # Backslash at EOL continues string onto next line.
+                        break
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                i += 1
+                continue
             if ch == '/' and i + 1 < n and line[i + 1] == '/':
                 break
             if ch == '/' and i + 1 < n and line[i + 1] == '*':
@@ -567,18 +601,12 @@ def _slash_comment_lines_outside_backtick(content):
                 i += 1
                 continue
             if ch in ('"', "'"):
-                q = ch
+                in_quote = ch
                 i += 1
-                while i < n:
-                    if line[i] == '\\':
-                        i += 2
-                        continue
-                    if line[i] == q:
-                        i += 1
-                        break
-                    i += 1
                 continue
             i += 1
+        if in_quote is not None and not line.endswith('\\'):
+            in_quote = None
     return safe
 
 
@@ -605,8 +633,10 @@ def filter_st_st_001(findings, content, ext, is_agent_instruction_file):
                 safe_comment_lines = _hash_comment_lines_outside_heredoc(
                     content, is_ruby=(ext == '.rb'),
                 )
-            else:
+            elif ext in _SLASH_COMMENT_EXTS:
                 safe_comment_lines = _slash_comment_lines_outside_backtick(content)
+            else:
+                safe_comment_lines = frozenset()
         if f.line in safe_comment_lines:
             continue
         kept.append(f)
