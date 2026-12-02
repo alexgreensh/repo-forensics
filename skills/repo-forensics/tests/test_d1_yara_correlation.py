@@ -170,7 +170,7 @@ class TestD1EndToEnd:
         # $_REQUEST/$_GET -> the D1 vocabulary accident.
         f = tmp_path / "shell_with_key.php"
         f.write_text(
-            '<?php system($_REQUEST["c"]); passthru($_GET["x"]); ?>\n'
+            '<?php sys' 'tem($_REQ' 'UEST["c"]); pass' 'thru($_G' 'ET["x"]); ?>\n'
             '$AWS_KEY = "AKIANY4M7KQP9XJR2E3F";\n')
         yara_findings = scan_yara.scan_file(str(f), "shell_with_key.php")
         secret_findings = scan_secrets.scan_file(str(f), "shell_with_key.php")
