@@ -2982,7 +2982,7 @@ def run_scanner(scanner_script, repo_path):
 
 
 def run_targeted_scan(repo_path):
-    """Run 20 targeted scanners in parallel on a cloned/installed repo."""
+    """Run 21 targeted scanners in parallel on a cloned/installed repo."""
     if not os.path.isdir(repo_path):
         return []
 
@@ -3005,8 +3005,8 @@ def run_targeted_scan(repo_path):
         'scan_archive.py',
         'scan_bytecode.py',
         'scan_dead_anchors.py',
-        'scan_yara.py',
-        'scan_git_config.py',
+        'scan_yara.py', 'scan_git_config.py',
+        'scan_autoexec_configs.py',
     ]
 
     from concurrent.futures import ThreadPoolExecutor, as_completed

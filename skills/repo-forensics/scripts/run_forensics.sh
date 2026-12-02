@@ -253,6 +253,7 @@ FOCUSED_SCANNERS=(
     "bytecode:scan_bytecode.py" "archive:scan_archive.py" "splitstream:scan_splitstream.py"
     "git_forensics:scan_git_forensics.py" "provenance:scan_provenance.py"
     "dead_anchors:scan_dead_anchors.py" "yara:scan_yara.py" "git_config:scan_git_config.py"
+    "autoexec_configs:scan_autoexec_configs.py"
 )
 FULL_SCANNERS=(
     "entropy:scan_entropy.py" "binary:scan_binary.py" "yara:scan_yara.py"
@@ -266,6 +267,7 @@ FULL_SCANNERS=(
     "entrypoint:scan_entrypoint.py" "oversize:scan_oversize.py" "bytecode:scan_bytecode.py"
     "archive:scan_archive.py" "splitstream:scan_splitstream.py" "provenance:scan_provenance.py"
     "dead_anchors:scan_dead_anchors.py" "git_config:scan_git_config.py"
+    "autoexec_configs:scan_autoexec_configs.py"
 )
 
 if [ -z "${1:-}" ]; then
