@@ -39,6 +39,6 @@ def test_shell_runner_sweep_is_scoped():
     path = os.path.join(os.path.dirname(__file__), "..", "scripts", "run_forensics.sh")
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
-    sweep = text[text.index("_stale_pids=$(ps"):text.index("# Handle --verify-install")]
+    sweep = text[text.index("_stale_pids=$("):text.index("# Handle --verify-install")]
     assert "ppid=" in sweep and "$2 == 1" in sweep
     assert '"$SKILL_DIR/scan_"' in sweep
