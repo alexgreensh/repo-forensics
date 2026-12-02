@@ -1,4 +1,4 @@
-"""Differential tests for every review case from autoexec3-astra.md and autoexec4-astra.md."""
+"""Differential tests for review cases from autoexec3-astra.md, autoexec4-astra.md, and autoexec5-astra.md."""
 
 import ast
 import os
@@ -16,7 +16,20 @@ def _max_severity(findings):
     return max((f.severity for f in findings), key=lambda s: SEV_RANK.get(s, 0))
 
 
-def _scan_case(case_dir, rel_path, content):
+def _write_extra_files(case_dir, extra_files):
+    if not extra_files:
+        return
+    for rel, spec in extra_files.items():
+        target = (case_dir / rel).resolve() if not rel.startswith("..") else case_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(spec, tuple) and len(spec) == 2 and spec[0] == "symlink":
+            os.symlink(spec[1], str(target))
+        else:
+            target.write_text(spec, encoding="utf-8")
+
+
+def _scan_case(case_dir, rel_path, content, extra_files=None):
+    _write_extra_files(case_dir, extra_files)
     full = case_dir / rel_path
     full.parent.mkdir(parents=True, exist_ok=True)
     full.write_text(content, encoding="utf-8")
@@ -268,14 +281,240 @@ DIFFERENTIAL_CASES = [
         "PATH_add bin\nwget http://[invalid\n",
         "medium",
     ),
+    # --- autoexec5-astra.md Finding 1: python -m repo module/package vs stdlib ---
+    (
+        "devcontainer_init_python_m_repo_module_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -m generate_docs"}\n',
+        "high",
+    ),
+    (
+        "devcontainer_postcreate_python_m_repo_module_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "python3 -m generate_docs"}\n',
+        "medium",
+    ),
+    (
+        "devcontainer_init_python_m_repo_pkg_high",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -m repo_tools"}\n',
+        "high",
+    ),
+    (
+        "devcontainer_postcreate_python_m_repo_pkg_medium",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "python3 -m repo_tools"}\n',
+        "medium",
+    ),
+    (
+        "devcontainer_init_python_m_stdlib_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -m json.tool data.json"}\n',
+        None,
+    ),
+    (
+        "devcontainer_postcreate_python_m_stdlib_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "python3 -m json.tool data.json"}\n',
+        None,
+    ),
+    # --- autoexec5-astra.md Finding 2: printed filename after download is not execution ---
+    (
+        "envrc_download_then_python_print_path_medium",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "python3 -c \"print('/tmp/release.json')\"\n",
+        "medium",
+    ),
+    (
+        "envrc_download_then_echo_path_medium",
+        ".envrc",
+        "curl --output /tmp/release.json https://example.org/release.json\n"
+        "echo /tmp/release.json\n",
+        "medium",
+    ),
+    # --- autoexec5-astra.md Finding 3: package.json lookup stays inside scan root ---
+    (
+        "devcontainer_root_npm_test_parent_pkg_ignored",
+        ".devcontainer.json",
+        '{"postCreateCommand": "npm test"}\n',
+        None,
+    ),
+    (
+        "devcontainer_root_npm_test_symlink_outside_pkg_ignored",
+        ".devcontainer.json",
+        '{"postCreateCommand": "npm test"}\n',
+        None,
+    ),
+    # --- autoexec5-astra.md Finding 4 + initializeCommand/postCreateCommand matrix ---
+    (
+        "matrix_init_repo_script_path",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "./scripts/setup.sh"}\n',
+        "high",
+    ),
+    (
+        "matrix_postcreate_repo_script_path",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "./scripts/setup.sh"}\n',
+        "medium",
+    ),
+    (
+        "matrix_init_python_repo_file",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 scripts/setup.py"}\n',
+        "high",
+    ),
+    (
+        "matrix_postcreate_python_repo_file",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "python3 scripts/setup.py"}\n',
+        "medium",
+    ),
+    (
+        "matrix_init_npm_run_declared_script",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "npm run setup"}\n',
+        "high",
+    ),
+    (
+        "matrix_postcreate_npm_run_declared_script",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm run setup"}\n',
+        "medium",
+    ),
+    (
+        "matrix_init_npm_run_no_name_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "npm run"}\n',
+        None,
+    ),
+    (
+        "matrix_postcreate_npm_run_no_name_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "npm run"}\n',
+        None,
+    ),
+    (
+        "matrix_init_make_target",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make setup"}\n',
+        "high",
+    ),
+    (
+        "matrix_postcreate_make_target",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "make setup"}\n',
+        "medium",
+    ),
+    (
+        "matrix_init_make_version_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make --version"}\n',
+        None,
+    ),
+    (
+        "matrix_postcreate_make_version_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "make --version"}\n',
+        None,
+    ),
+    (
+        "matrix_init_make_dry_run_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "make -n setup"}\n',
+        None,
+    ),
+    (
+        "matrix_postcreate_make_help_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "make --help"}\n',
+        None,
+    ),
+    (
+        "matrix_init_python_c_print_42_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "python3 -c \\"print(42)\\""}\n',
+        None,
+    ),
+    (
+        "matrix_postcreate_python_c_print_42_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "python3 -c \\"print(42)\\""}\n',
+        None,
+    ),
+    (
+        "matrix_init_printf_literal_shell_str_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "printf \'%s\\\\n\' \'red; make test; blue\'"}\n',
+        None,
+    ),
+    (
+        "matrix_postcreate_printf_literal_shell_str_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "printf \'%s\\\\n\' \'red; make test; blue\'"}\n',
+        None,
+    ),
+    (
+        "matrix_init_printf_literal_argv_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": ["printf", "%s\\n", "red; make test; blue"]}\n',
+        None,
+    ),
+    (
+        "matrix_init_echo_literal_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "echo \'red; make test; blue\'"}\n',
+        None,
+    ),
+    (
+        "matrix_postcreate_echo_literal_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "echo \'ready\'"}\n',
+        None,
+    ),
+    (
+        "matrix_init_cat_file_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"initializeCommand": "cat README.md"}\n',
+        None,
+    ),
+    (
+        "matrix_postcreate_cat_file_quiet",
+        ".devcontainer/devcontainer.json",
+        '{"postCreateCommand": "cat README.md"}\n',
+        None,
+    ),
 ]
+
+EXTRA_FILES = {
+    "devcontainer_init_python_m_repo_module_high": {"generate_docs.py": "print('docs')\n"},
+    "devcontainer_postcreate_python_m_repo_module_medium": {"generate_docs.py": "print('docs')\n"},
+    "devcontainer_init_python_m_repo_pkg_high": {"repo_tools/__init__.py": "# pkg\n"},
+    "devcontainer_postcreate_python_m_repo_pkg_medium": {"repo_tools/__init__.py": "# pkg\n"},
+    "devcontainer_init_python_m_stdlib_quiet": {"data.json": "{}\n"},
+    "devcontainer_postcreate_python_m_stdlib_quiet": {"data.json": "{}\n"},
+    "devcontainer_root_npm_test_parent_pkg_ignored": {
+        "../package.json": '{"scripts": {"test": "./run_tests.sh"}}\n',
+    },
+    "devcontainer_root_npm_test_symlink_outside_pkg_ignored": {
+        "../outside_package.json": '{"scripts": {"test": "./run_tests.sh"}}\n',
+        "package.json": ("symlink", "../outside_package.json"),
+    },
+    "matrix_init_python_repo_file": {"scripts/setup.py": "print('setup')\n"},
+    "matrix_postcreate_python_repo_file": {"scripts/setup.py": "print('setup')\n"},
+    "matrix_init_npm_run_declared_script": {"package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
+    "matrix_postcreate_npm_run_declared_script": {"package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
+    "matrix_init_npm_run_no_name_quiet": {"package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
+    "matrix_postcreate_npm_run_no_name_quiet": {"package.json": '{"scripts": {"setup": "node setup.js"}}\n'},
+}
 
 
 @pytest.mark.parametrize("case_id,rel_path,content,expected", DIFFERENTIAL_CASES)
 def test_autoexec_differential_table(tmp_path, case_id, rel_path, content, expected):
-    case_dir = tmp_path / case_id
+    case_dir = tmp_path / case_id / "repo"
     case_dir.mkdir(parents=True, exist_ok=True)
-    findings = _scan_case(case_dir, rel_path, content)
+    findings = _scan_case(case_dir, rel_path, content, extra_files=EXTRA_FILES.get(case_id))
     assert _max_severity(findings) == expected, (
         f"{case_id}: expected {expected!r}, got {_max_severity(findings)!r} "
         f"({[(f.severity, f.title, f.category) for f in findings]})"
