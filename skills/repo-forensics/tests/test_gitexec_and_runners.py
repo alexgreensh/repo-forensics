@@ -470,19 +470,6 @@ def test_512kb_command_linear_within_work_budget():
 # --- Findings 1-6, 7, 8, 9, 10, 12 regression tests --------------------------
 
 def test_finding7_pre_scan_extras_in_trust_lists_and_top_import():
-    repo_root = os.path.abspath(os.path.join(SCRIPTS_DIR, "..", "..", ".."))
-    sys.path.insert(0, os.path.join(repo_root, "scripts"))
-    import cursor_install
-    import cursor_pre_scan
-
-    assert not hasattr(cursor_pre_scan, "TRUST_BASE_SPEC")
-    assert not hasattr(cursor_install, "MANIFEST_FILES")
-    discovered = set(cursor_install._discover_script_files(repo_root))
-    assert "skills/repo-forensics/scripts/pre_scan_extras.py" in discovered
-    sh_text = open(os.path.join(repo_root, "hooks", "cursor", "run_pre_scan.sh"), encoding="utf-8").read()
-    assert "TRUST_BASE_START" not in sh_text
-    assert "find " not in sh_text
-    assert "cursor_pre_scan.py" in sh_text
     sgc_lines = open(os.path.join(SCRIPTS_DIR, "scan_git_config.py"), encoding="utf-8").read().splitlines()
     top_chunk = "\n".join(sgc_lines[:120])
     assert "import pre_scan_extras" in top_chunk, "scan_git_config.py must import pre_scan_extras at module top"

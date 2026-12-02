@@ -30,7 +30,6 @@ Usage:
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -56,61 +55,31 @@ HOOK_EVENTS = (
     ("sessionStart", "run_session_scan.sh", 25, False),
 )
 
-def _repo_root():
-    return Path(__file__).resolve().parents[1]
-
-
-# Fixed non-scripts runtime files relative to the plugin root. All scanner
-# scripts under skills/repo-forensics/scripts/ are discovered dynamically at
-# install time so no manual script list can drift.
+# Files the installed hooks depend on at runtime, relative to the plugin root.
+# This is the R8 tamper oracle: if one of these is gone while the manifest still
+# claims it, the blocking wrapper denies instead of degrading to approve.
 INSTALL_MANIFEST_NAME = "install-manifest.json"
-_SCRIPTS_REL = "skills/repo-forensics/scripts"
-_FIXED_RUNTIME_FILES = (
+MANIFEST_FILES = (
     "hooks/cursor/run_pre_scan.sh",
     "hooks/cursor/run_auto_scan.sh",
     "hooks/cursor/run_session_scan.sh",
     "hooks/python-launcher.sh",
     "hooks/ensure_refresh_daemon.sh",
-    "skills/repo-forensics/data/compromised_versions.json",
+    # The blocking beforeShellExecution gate is now this cross-platform Python
+    # entrypoint (the port of run_pre_scan.sh). It is the file the failClosed
+    # hook actually launches, so it belongs in the R8 tamper oracle: deleting it
+    # while the manifest claims it must DENY, not silently degrade to approve.
+    "skills/repo-forensics/scripts/cursor_pre_scan.py",
+    "skills/repo-forensics/scripts/pre_scan.py",
+    "skills/repo-forensics/scripts/auto_scan.py",
+    "skills/repo-forensics/scripts/session_scan.py",
+    "skills/repo-forensics/scripts/hook_adapter.py",
+    "skills/repo-forensics/scripts/ioc_manager.py",
 )
 
 
-def _sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _discover_script_files(plugin_root):
-    """Return sorted plugin-root-relative POSIX paths for every regular file
-    under skills/repo-forensics/scripts/ (excluding real __pycache__ dirs).
-
-    Refuses symlinks (file or directory) anywhere in the scripts tree.
-    """
-    scripts_dir = Path(plugin_root) / "skills" / "repo-forensics" / "scripts"
-    scripts_str = os.fspath(scripts_dir)
-    if os.path.islink(scripts_str):
-        raise ValueError(f"refusing to record symlink in scripts tree: {scripts_str}")
-    if not scripts_dir.is_dir():
-        return []
-    found = []
-    for dirpath, dirnames, filenames in os.walk(scripts_str, followlinks=False):
-        for d in sorted(dirnames):
-            full_d = os.path.join(dirpath, d)
-            if os.path.islink(full_d):
-                raise ValueError(f"refusing to record symlink in scripts tree: {full_d}")
-        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
-        for fn in sorted(filenames):
-            full = os.path.join(dirpath, fn)
-            if os.path.islink(full):
-                raise ValueError(f"refusing to record symlink in scripts tree: {full}")
-            if os.path.isfile(full):
-                rel = os.path.relpath(full, os.fspath(plugin_root)).replace(os.sep, "/")
-                found.append(rel)
-    found.sort()
-    return found
+def _repo_root():
+    return Path(__file__).resolve().parents[1]
 
 
 def _dq(value):
@@ -346,8 +315,7 @@ def _atomic_write_config(path, config):
 # --- install manifest (R8) --------------------------------------------------
 
 def write_install_manifest(root=None):
-    """Record every regular file under skills/repo-forensics/scripts/ plus
-    present runtime hook/data files, with their SHA-256 digests.
+    """Record which files the installed hooks expect to find at runtime.
 
     Only files that actually exist are recorded. A manifest that claims a file
     the installer never shipped would turn every subsequent command into a
@@ -355,22 +323,12 @@ def write_install_manifest(root=None):
     control.
     """
     plugin_root = Path(root) if root else _repo_root()
-    present_fixed = []
-    for rel in _FIXED_RUNTIME_FILES:
-        full = plugin_root / rel
-        if os.path.islink(os.fspath(full)):
-            raise ValueError(f"refusing to record symlink in runtime files: {rel}")
-        if full.is_file():
-            present_fixed.append(rel)
-    script_files = _discover_script_files(plugin_root)
-    present = sorted(set(present_fixed) | set(script_files))
-    digests = {rel: _sha256_file(plugin_root / rel) for rel in present}
+    present = [rel for rel in MANIFEST_FILES if (plugin_root / rel).is_file()]
     payload = {
-        "schema_version": "1.1",
+        "schema_version": "1.0",
         "plugin": "repo-forensics",
         "adapter": "cursor",
         "files": present,
-        "digests": digests,
     }
     manifest_path = plugin_root / INSTALL_MANIFEST_NAME
     fd, tmp = tempfile.mkstemp(prefix=".repo-forensics.", dir=os.fspath(plugin_root))
@@ -385,7 +343,7 @@ def write_install_manifest(root=None):
         except OSError:
             pass
         raise
-    missing = [rel for rel in _FIXED_RUNTIME_FILES if rel not in present_fixed]
+    missing = [rel for rel in MANIFEST_FILES if rel not in present]
     return manifest_path, missing
 
 
@@ -420,7 +378,7 @@ def install(scope="user", root=None):
     print("[repo-forensics] 3 hooks active: beforeShellExecution (IOC gate, blocking), "
           "afterShellExecution (deep audit), sessionStart (security scan)")
     print(f"[repo-forensics] Install manifest written to {manifest_path} "
-          f"({len(missing)} optional file(s) absent)")
+          f"({len(MANIFEST_FILES) - len(missing)}/{len(MANIFEST_FILES)} files present)")
     if missing:
         print("[repo-forensics] NOTE: not recorded (absent at install time): "
               + ", ".join(missing))

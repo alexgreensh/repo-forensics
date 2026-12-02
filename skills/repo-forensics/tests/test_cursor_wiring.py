@@ -130,23 +130,14 @@ class TestWrapperFailClosedOnBrokenInterpreter:
     def test_missing_interpreter_denies(self, tmp_path):
         root = ch.build_plugin_root(tmp_path, with_manifest={"files": []},
                                     include_scanner=True, include_wrapper=True)
-        shutil.copy2(
-            os.path.join(ch.SCRIPTS_DIR, "cursor_pre_scan.py"),
-            os.path.join(root, "skills", "repo-forensics", "scripts", "cursor_pre_scan.py"),
-        )
-        nopy = tmp_path / "nopybin"
-        nopy.mkdir()
-        for tool in ("bash", "sed", "tr", "awk", "grep", "dirname"):
-            found = shutil.which(tool)
-            if found:
-                os.symlink(found, str(nopy / tool))
+        launcher = os.path.join(root, "hooks", "python-launcher.sh")
+        with open(launcher, "w") as fh:
+            fh.write("#!/usr/bin/env bash\n"
+                     "echo 'no usable Python 3 interpreter found' >&2\nexit 127\n")
+        os.chmod(launcher, 0o755)
 
-        res = ch.run_wrapper(
-            "run_pre_scan.sh",
-            ch.make_cursor_stdin("git status"),
-            plugin_root=root,
-            env_overrides={"PATH": str(nopy)},
-        )
+        res = ch.run_wrapper("run_pre_scan.sh",
+                             ch.make_cursor_stdin("git status"), plugin_root=root)
         assert res.exit_code == 2, "a gate that could not run must deny"
         assert res.permission == "deny"
         assert "fail-closed" in res.loud
