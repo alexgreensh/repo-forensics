@@ -12,6 +12,7 @@ All notable changes to repo-forensics. Versions follow semver.
 - Cursor hooks keep working when a project is moved or renamed, when commands run from a subfolder, and when `CURSOR_HOME` is not set. Install and uninstall of the same project no longer interfere with each other, and uninstalling from a project without hooks changes nothing.
 - The background rule refresh leaves the system scheduler alone when `HOME` points somewhere other than the account's home folder.
 - The scan progress counter and session scanner time-outs no longer leave stray temporary files.
+- Windows: `--package-list` accepts a normal `C:\...` path, and hooks find their own scripts when Git Bash passes backslash paths.
 
 ## [2.14.19] - 2026-10-23
 
