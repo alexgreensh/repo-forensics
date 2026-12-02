@@ -87,12 +87,12 @@ DEEP_SCAN_TIMEOUT_TOTAL = 30     # hard cap for all deep scans combined
 UNCLEARED_MAX_ATTEMPTS = 3
 
 
-def _bash_executable():
+def _bash_executable(scanned_root=None):
     from _safe_exec import resolve_tool
     if os.name != "nt":
-        return resolve_tool("bash") or "/bin/bash"
+        return resolve_tool("bash", scanned_root=scanned_root) or "/bin/bash"
     candidates = []
-    git = resolve_tool("git")
+    git = resolve_tool("git", scanned_root=scanned_root)
     if git:
         candidates.append(os.path.join(os.path.dirname(os.path.dirname(git)),
                                        "bin", "bash.exe"))
@@ -803,7 +803,7 @@ def deep_scan_item(dirpath, label, item_type, timeout=None, adjudication_sink=No
     if effective_timeout <= 0:
         return []
 
-    bash = _bash_executable()
+    bash = _bash_executable(scanned_root=dirpath)
     if not bash:
         if uncleared_sink is not None:
             uncleared_sink.append(f"{item_type}:{dirpath}")

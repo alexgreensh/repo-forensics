@@ -44,8 +44,15 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _proc_group
 import forensics_core as core
-from _safe_exec import resolve_tool as _resolve_tool, safe_child_path as _safe_child_path
+from _safe_exec import (
+    REFUSED_INSIDE_SCANNED_ROOT_MSG,
+    resolve_tool as _resolve_tool,
+    resolve_tool_with_reason as _resolve_tool_with_reason,
+    safe_child_home as _safe_child_home,
+    safe_child_path as _safe_child_path,
+)
 
+_ORIG_RESOLVE_TOOL = _resolve_tool
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
 SCANNER_NAME = "provenance"
@@ -90,13 +97,23 @@ class _Deadline:
 # Hardened env for every shell-out: never prompt, never page, isolated config.
 _SAFE_ENV = {
     "PATH": _safe_child_path(),
-    "HOME": os.environ.get("HOME", "/tmp"),
+    "HOME": _safe_child_home(),
     "LANG": "C.UTF-8",
     "GIT_TERMINAL_PROMPT": "0",
     "GH_PROMPT_DISABLED": "1",
     "NO_COLOR": "1",
     "CI": "1",
 }
+
+
+def _resolve_provenance_tool(name, repo_path, refused_sink=None):
+    """Resolve an external tool, recording tools refused for sitting inside repo_path."""
+    if _resolve_tool is not _ORIG_RESOLVE_TOOL:
+        return _resolve_tool(name, scanned_root=repo_path)
+    found, reason = _resolve_tool_with_reason(name, scanned_root=repo_path)
+    if reason == "inside_scanned_root" and refused_sink is not None:
+        refused_sink.append(name)
+    return found
 
 
 def _run(cmd, cwd=None, deadline=None, env=None, scanned_root=None):
@@ -119,6 +136,7 @@ def _run(cmd, cwd=None, deadline=None, env=None, scanned_root=None):
             return {"ran": False, "code": None, "out": "", "err": ""}
     run_env = dict(_SAFE_ENV if env is None else env)
     run_env["PATH"] = _safe_child_path(run_env.get("PATH"), scanned_root=scanned_root)
+    run_env["HOME"] = _safe_child_home(run_env.get("HOME"))
     try:
         if subprocess.run is _ORIG_SUBPROCESS_RUN:
             result = _proc_group.run_tracked_subprocess(
@@ -286,12 +304,12 @@ def _classify_output(res):
     return "unchecked"
 
 
-def probe_npm(repo_path, deadline=None):
+def probe_npm(repo_path, deadline=None, refused_sink=None):
     """npm audit signatures: verifies registry signatures/attestations."""
     # A project-local .npmrc can redirect the registry or override npm settings.
     if os.path.lexists(os.path.join(repo_path, ".npmrc")):
         return "unchecked"
-    npm_bin = _resolve_tool("npm", scanned_root=repo_path)
+    npm_bin = _resolve_provenance_tool("npm", repo_path, refused_sink=refused_sink)
     if not npm_bin:
         return "unchecked"
     res = _run(
@@ -319,7 +337,7 @@ def probe_npm(repo_path, deadline=None):
     return _classify_output(res)
 
 
-def probe_pypi(repo_path, marker, deadline=None):
+def probe_pypi(repo_path, marker, deadline=None, refused_sink=None):
     """PyPI attestation presence. No network: we look for a local attestation
     sidecar (PEP 740 .publish.attestation) and, if cosign exists, let the
     generic cosign probe run. Absent any sidecar -> unsigned."""
@@ -327,18 +345,18 @@ def probe_pypi(repo_path, marker, deadline=None):
         for entry in os.listdir(repo_path):
             if entry.endswith(".attestation") or entry.endswith(".publish.attestation"):
                 # A present attestation sidecar; if cosign can verify it, great.
-                if _resolve_tool("cosign", scanned_root=repo_path):
-                    return probe_cosign(repo_path, deadline=deadline)
+                if _resolve_provenance_tool("cosign", repo_path, refused_sink=refused_sink):
+                    return probe_cosign(repo_path, deadline=deadline, refused_sink=refused_sink)
                 return "valid"
     except OSError:
         return "unchecked"
     return "unsigned"
 
 
-def probe_cosign(repo_path, deadline=None):
+def probe_cosign(repo_path, deadline=None, refused_sink=None):
     """cosign verify over the artifact dir. Offline / keyless without a bundle
     will non-zero -> we read the message to classify."""
-    cosign_bin = _resolve_tool("cosign", scanned_root=repo_path)
+    cosign_bin = _resolve_provenance_tool("cosign", repo_path, refused_sink=refused_sink)
     if not cosign_bin:
         return "unchecked"
     res = _run([cosign_bin, "verify", "--offline", repo_path], cwd=repo_path,
@@ -346,9 +364,9 @@ def probe_cosign(repo_path, deadline=None):
     return _classify_output(res)
 
 
-def probe_gh(repo_path, deadline=None):
+def probe_gh(repo_path, deadline=None, refused_sink=None):
     """gh attestation verify: GitHub artifact attestation (SLSA provenance)."""
-    gh_bin = _resolve_tool("gh", scanned_root=repo_path)
+    gh_bin = _resolve_provenance_tool("gh", repo_path, refused_sink=refused_sink)
     if not gh_bin:
         return "unchecked"
 
@@ -386,7 +404,7 @@ def probe_gh(repo_path, deadline=None):
     return verdict
 
 
-def _verify(artifact_type, repo_path, marker, offline=False):
+def _verify(artifact_type, repo_path, marker, offline=False, refused_sink=None):
     """Run the appropriate probe(s) and collapse to a single verdict.
 
     Order of precedence across probes: invalid > valid > unsigned > unchecked.
@@ -405,17 +423,17 @@ def _verify(artifact_type, repo_path, marker, offline=False):
     deadline = _Deadline()
     verdicts = []
     if artifact_type == "npm" and not offline:
-        verdicts.append(probe_npm(repo_path, deadline=deadline))
+        verdicts.append(probe_npm(repo_path, deadline=deadline, refused_sink=refused_sink))
     elif artifact_type == "pypi":
-        verdicts.append(probe_pypi(repo_path, marker, deadline=deadline))
+        verdicts.append(probe_pypi(repo_path, marker, deadline=deadline, refused_sink=refused_sink))
 
     # cosign / gh apply to any artifact type (sigstore/SLSA are ecosystem-wide).
     # Skip a probe outright once the shared budget is exhausted: an unprobed tool
     # is 'unchecked' (silent), which is safe — being SIGKILLed is not.
     if not deadline.expired():
-        verdicts.append(probe_cosign(repo_path, deadline=deadline))
+        verdicts.append(probe_cosign(repo_path, deadline=deadline, refused_sink=refused_sink))
     if not offline and not deadline.expired():
-        verdicts.append(probe_gh(repo_path, deadline=deadline))
+        verdicts.append(probe_gh(repo_path, deadline=deadline, refused_sink=refused_sink))
 
     if "invalid" in verdicts:
         return "invalid"
@@ -442,9 +460,29 @@ def scan_repo(repo_path, ignore_patterns=None, offline=False):
     findings: the scanner decided they are not alarm-worthy, like `integrity`
     only firing on drift. No user flag, no opt-in toggle."""
     findings = []
+    refused_tools = []
 
     artifact_type, marker = detect_artifact(repo_path)
-    verdict = _verify(artifact_type, repo_path, marker, offline=offline)
+    verdict = _verify(
+        artifact_type, repo_path, marker, offline=offline, refused_sink=refused_tools
+    )
+
+    seen_refused = set()
+    for tool_name in refused_tools:
+        if tool_name in seen_refused:
+            continue
+        seen_refused.add(tool_name)
+        findings.append(core.Finding(
+            scanner=SCANNER_NAME, severity="high",
+            title=REFUSED_INSIDE_SCANNED_ROOT_MSG,
+            description=(
+                f"Tool '{tool_name}' on PATH resolved inside the scanned "
+                "repository and was refused."
+            ),
+            file=marker, line=0,
+            snippet=tool_name,
+            category="path-hijack",
+        ))
 
     if verdict == "invalid":
         findings.append(core.Finding(

@@ -163,9 +163,9 @@ def test_cr2_eh4_refresh_daemon_hooks_exit_0_on_relative_home(tmp_path, hook_nam
     (r"C:\Python311;a", ""),
     (r"C:\Python311;D:\Lib;evil", ""),
     (r"C:\Python311;;D:\Lib", ""),
-    (r"C:\Python311;D:\Lib", r"C:\Python311;D:\Lib"),
-    ("C:/Python311;D:/Lib", "C:/Python311;D:/Lib"),
-    (r"C:\Python311", r"C:\Python311"),
+    (r"C:\Python311;D:\Lib", ""),
+    ("C:/Python311;D:/Lib", ""),
+    (r"C:\Python311", ""),
 ])
 def test_cr3_windows_pythonhome_rejects_relative_second_segment(tmp_path, raw_val, expected):
     block, _, _ = _extract_sanitize_block(os.path.join(HOOKS_DIR, "python-launcher.sh"))

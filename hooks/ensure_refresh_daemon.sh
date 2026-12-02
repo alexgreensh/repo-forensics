@@ -3,20 +3,7 @@
 
 set -u
 # --- repo-forensics: python-env-sanitize begin ---
-unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
-case "${PYTHONHOME:-}" in
-    /*)
-        case "$PYTHONHOME" in
-            *:|*:[^/]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    [A-Za-z]:[\\/]*)
-        case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*|*\;[A-Za-z]|*\;[A-Za-z][!:]*|*\;[A-Za-z]:|*\;[A-Za-z]:[!\\/]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    *) unset PYTHONHOME ;;
-esac
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
 _RF_RELATIVE_HOME=0
 case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;
@@ -47,7 +34,8 @@ unset _rf_had_ifs _rf_old_ifs _rf_p _rf_clean_path
 export PYTHONSAFEPATH=1
 export PYTHONNOUSERSITE=1
 # --- repo-forensics: python-env-sanitize end ---
-if [ "$_RF_RELATIVE_HOME" = "1" ]; then
+if [ "$_RF_RELATIVE_HOME" = "1" ] || [ -z "${HOME:-}" ]; then
+    echo "[repo-forensics] Skipping refresh daemon: HOME is unset, empty, or relative." >&2
     exit 0
 fi
 CALLER_PATH="${PATH:-}"

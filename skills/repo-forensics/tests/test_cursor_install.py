@@ -142,7 +142,7 @@ class TestMergeSafety:
         command = entry["command"]
         # Launches the shipped Python gate via the baked absolute interpreter.
         expected_tail = (
-            f'"{cursor_install._dq(sys.executable)}" '
+            f'"{cursor_install._dq(sys.executable)}" -I '
             f'"{cursor_install._dq(plugin_root)}/'
             f'skills/repo-forensics/scripts/cursor_pre_scan.py"')
         assert expected_tail in command, command

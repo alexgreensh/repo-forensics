@@ -27,20 +27,7 @@
 
 set -u
 # --- repo-forensics: python-env-sanitize begin ---
-unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT
-case "${PYTHONHOME:-}" in
-    /*)
-        case "$PYTHONHOME" in
-            *:|*:[^/]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    [A-Za-z]:[\\/]*)
-        case "$PYTHONHOME" in
-            *\;|*\;[!A-Za-z]*|*\;[A-Za-z]|*\;[A-Za-z][!:]*|*\;[A-Za-z]:|*\;[A-Za-z]:[!\\/]*) unset PYTHONHOME ;;
-        esac
-        ;;
-    *) unset PYTHONHOME ;;
-esac
+unset PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONEXECUTABLE PYTHON_HISTORY PYTHONBREAKPOINT PYTHONINSPECT PYTHONHOME
 _RF_RELATIVE_HOME=0
 case "${HOME:-}" in
     ""|/*|[A-Za-z]:[\\/]*) ;;

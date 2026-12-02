@@ -351,34 +351,22 @@ def test_pythonhome_relative_dropped_and_absolute_preserved(tmp_path):
     hits = _read_marker_hits(log_file)
     assert hits == [], "Marker ran under relative PYTHONHOME: %r" % (hits,)
 
-    # Absolute PYTHONHOME must be preserved; empty/relative must be unset.
+    # PYTHONHOME must be cleared at the shell launch boundary (even when absolute)
+    # so a target-controlled absolute PYTHONHOME cannot inject sitecustomize.
     launcher = os.path.join(HOOKS_DIR, "python-launcher.sh")
     probe_script = tmp_path / "print_pyhome.py"
     probe_script.write_text("import os; print(repr(os.environ.get('PYTHONHOME')))\n", encoding="utf-8")
 
-    # Query the launcher's own sys.prefix so passing it as PYTHONHOME is valid
-    prefix_script = tmp_path / "print_prefix.py"
-    prefix_script.write_text("import sys; print(sys.prefix)\n", encoding="utf-8")
-    p_pref = _run_in_pgroup(
-        sh_argv(launcher, str(prefix_script)),
-        cwd=tmp_path,
-        env=_isolated_env(tmp_path),
-        timeout=30,
-    )
-    assert p_pref.returncode == 0
-    abs_prefix = p_pref.stdout.strip()
-    assert os.path.isabs(abs_prefix)
-
     p_abs = _run_in_pgroup(
         sh_argv(launcher, str(probe_script)),
         cwd=tmp_path,
-        env=_isolated_env(tmp_path, {"PYTHONHOME": abs_prefix}),
+        env=_isolated_env(tmp_path, {"PYTHONHOME": str(repo_dir)}),
         timeout=30,
     )
     assert p_abs.returncode == 0
-    assert p_abs.stdout.strip() == repr(abs_prefix)
+    assert p_abs.stdout.strip() == "None"
 
-    for dropped in ("", ".", "rel/dir", abs_prefix + ":.", abs_prefix + ":"):
+    for dropped in ("", ".", "rel/dir", str(repo_dir) + ":.", str(repo_dir) + ":"):
         p_drop = _run_in_pgroup(
             sh_argv(launcher, str(probe_script)),
             cwd=tmp_path,
@@ -772,6 +760,6 @@ def test_first_run_nudge_exits_early_on_relative_home():
     end_idx = lines.index(_SANITIZE_END)
     after_block = [line.strip() for line in lines[end_idx + 1 :] if line.strip() and not line.strip().startswith("#")]
     assert after_block, "No executable lines found after sanitize block in first-run-nudge.sh"
-    assert after_block[0] == '[ "$_RF_RELATIVE_HOME" = 1 ] && exit 0', (
-        "Expected relative-HOME guard right after sanitize block, got %r" % (after_block[0],)
+    assert '_RF_RELATIVE_HOME' in after_block[0] and 'HOME' in after_block[0], (
+        "Expected relative/empty HOME guard right after sanitize block, got %r" % (after_block[0],)
     )

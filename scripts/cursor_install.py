@@ -143,7 +143,7 @@ def _managed_hooks(root=None):
     for event, script, timeout, blocking in HOOK_EVENTS:
         if blocking:
             command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
-                       f'"{interp}" "{quoted}/{CURSOR_GATE_REL}"')
+                       f'"{interp}" -I "{quoted}/{CURSOR_GATE_REL}"')
         else:
             command = (f'{OWNERSHIP_MARKER} CLAUDE_PLUGIN_ROOT="{quoted}" '
                        f'bash "{quoted}/hooks/cursor/{script}"')

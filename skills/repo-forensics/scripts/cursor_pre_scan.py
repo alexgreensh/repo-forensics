@@ -109,10 +109,12 @@ def _bootstrap_refresh(plugin_root):
             return
         # HOME may be unset; fall back to a temp dir so the non-critical latch
         # never crashes the wrapper before it can emit a verdict.
-        cache_base = os.environ.get("XDG_CACHE_HOME")
-        if not cache_base:
+        cache_base = os.environ.get("XDG_CACHE_HOME", "")
+        if not _safe_exec._is_abs_any_os(cache_base):
             home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
-            cache_base = os.path.join(home, ".cache") if home else tempfile.gettempdir()
+            if not _safe_exec._is_abs_any_os(home or ""):
+                return
+            cache_base = os.path.join(home, ".cache")
         latch_dir = os.path.join(cache_base, "repo-forensics")
         latch = os.path.join(latch_dir, "cursor-session.latch")
         try:
@@ -372,15 +374,11 @@ def _resolve_python():
     PATH probe only if sys.executable is somehow unavailable."""
     if sys.executable and os.path.isfile(sys.executable):
         return [sys.executable]
-    _script_dir = os.path.dirname(os.path.abspath(__file__))
-    if _script_dir not in sys.path:
-        sys.path.insert(0, _script_dir)
-    from _safe_exec import resolve_tool
     for name in ("python3", "python"):
-        found = resolve_tool(name)
+        found = _safe_exec.resolve_tool(name)
         if found:
             return [found]
-    py = resolve_tool("py")
+    py = _safe_exec.resolve_tool("py")
     if py:
         return [py, "-3"]
     return None

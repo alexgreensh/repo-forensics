@@ -28,6 +28,18 @@ def get_process_group_id(proc):
         return None
 
 
+def _is_own_group(pgid, proc, my_pgrp, killpg):
+    """Return True only when *proc* is our unreaped group leader (pgid == proc.pid)."""
+    return bool(
+        pgid
+        and proc is not None
+        and getattr(proc, "returncode", None) is None
+        and killpg is not None
+        and pgid != my_pgrp
+        and pgid == proc.pid
+    )
+
+
 def _wait_without_reap(proc, timeout):
     """Wait up to *timeout* seconds for *proc* to exit without reaping it.
 
@@ -37,7 +49,6 @@ def _wait_without_reap(proc, timeout):
     """
     if timeout <= 0.0:
         return
-    deadline = time.monotonic() + timeout
     waitid = getattr(os, "waitid", None)
     p_pid = getattr(os, "P_PID", None)
     wexited = getattr(os, "WEXITED", None)
@@ -51,48 +62,69 @@ def _wait_without_reap(proc, timeout):
         and wnowait is not None
         and isinstance(getattr(proc, "pid", None), int)
     )
-    # When os.waitid/WNOWAIT is unavailable (e.g. macOS Python < 3.13), sleep
-    # through the grace window rather than calling proc.poll(): poll() calls
-    # waitpid(WNOHANG) and reaps the leader as soon as it exits, which would
-    # let the OS recycle pgid == proc.pid before we send SIGKILL to the group.
+    if not can_peek:
+        # Without waitid/WNOWAIT we cannot peek without reaping; sleep the
+        # grace window in one call instead of busy-polling every 20 ms.
+        time.sleep(timeout)
+        return
+    deadline = time.monotonic() + timeout
     while True:
-        if can_peek:
-            try:
-                if waitid(p_pid, proc.pid, wexited | wnohang | wnowait) is not None:
-                    return
-            except OSError:
+        try:
+            if waitid(p_pid, proc.pid, wexited | wnohang | wnowait) is not None:
                 return
+        except OSError:
+            return
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             return
         time.sleep(min(0.02, remaining))
 
 
-def kill_process_group(pgid, proc, grace=1.0):
-    """Terminate a POSIX process group (escalating to SIGKILL), or fall back to proc."""
+def _reap_with_deadline(proc, deadline):
+    """Reap *proc* within *deadline* (monotonic seconds)."""
+    if proc is None:
+        return
+    try:
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _teardown_entries(entries, grace, reap_budget):
+    """Shared two-phase teardown (SIGTERM -> grace -> SIGKILL -> bounded reap).
+
+    Returns the number of non-None child entries stopped.
+    """
+    if not entries:
+        return 0
     killpg = getattr(os, "killpg", None)
     getpgrp = getattr(os, "getpgrp", None)
     sigterm = getattr(signal, "SIGTERM", None)
     sigkill = getattr(signal, "SIGKILL", None)
     my_pgrp = getpgrp() if getpgrp is not None else None
-    # Only signal pgid when proc is our unreaped group leader (pgid == proc.pid).
-    # Once proc is reaped, the OS can recycle its pid/pgid to another process.
-    own_group = bool(
-        pgid
-        and proc is not None
-        and getattr(proc, "returncode", None) is None
-        and killpg is not None
-        and pgid != my_pgrp
-        and pgid == proc.pid
-    )
 
-    if own_group:
-        try:
+    own_groups = []
+    direct_procs = []
+    for pgid, proc in entries:
+        if proc is None:
+            continue
+        if _is_own_group(pgid, proc, my_pgrp, killpg):
+            own_groups.append((pgid, proc))
             if sigterm is not None:
-                killpg(pgid, sigterm)
-        except OSError:
-            pass
-        _wait_without_reap(proc, max(0.0, grace))
+                try:
+                    killpg(pgid, sigterm)
+                except OSError:
+                    pass
+        else:
+            direct_procs.append(proc)
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    grace_deadline = time.monotonic() + max(0.0, grace)
+    for pgid, proc in own_groups:
+        _wait_without_reap(proc, max(0.0, grace_deadline - time.monotonic()))
         # Send SIGKILL before reaping proc so pgid == proc.pid is still pinned
         # by the unreaped leader and cannot belong to an unrelated process.
         if sigkill is not None:
@@ -100,21 +132,43 @@ def kill_process_group(pgid, proc, grace=1.0):
                 killpg(pgid, sigkill)
             except OSError:
                 pass
-        try:
-            proc.wait(timeout=1.0)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-        return
 
-    if proc is not None:
+    unexited_direct = []
+    for proc in direct_procs:
+        try:
+            proc.wait(timeout=max(0.0, grace_deadline - time.monotonic()))
+        except (subprocess.TimeoutExpired, OSError):
+            unexited_direct.append(proc)
+    for proc in unexited_direct:
         try:
             proc.kill()
         except OSError:
             pass
-        try:
-            proc.wait(timeout=2)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+
+    reap_deadline = time.monotonic() + max(0.0, reap_budget)
+    for _, proc in own_groups:
+        _reap_with_deadline(proc, reap_deadline)
+    for proc in unexited_direct:
+        _reap_with_deadline(proc, reap_deadline)
+
+    return len(own_groups) + len(direct_procs)
+
+
+def kill_process_group(pgid, proc, grace=1.0):
+    """Terminate a POSIX process group (escalating to SIGKILL), or fall back to proc."""
+    if proc is None:
+        return
+    killpg = getattr(os, "killpg", None)
+    getpgrp = getattr(os, "getpgrp", None)
+    my_pgrp = getpgrp() if getpgrp is not None else None
+    if _is_own_group(pgid, proc, my_pgrp, killpg):
+        _teardown_entries([(pgid, proc)], grace=grace, reap_budget=1.0)
+        return
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    _reap_with_deadline(proc, time.monotonic() + 2.0)
 
 
 def register_child(pgid, proc):
@@ -136,76 +190,23 @@ def unregister_child(proc):
         _ACTIVE.pop(proc.pid, None)
 
 
-def kill_registered_children(grace=0.5):
+def kill_registered_children(grace=0.5, reap_budget=0.5):
     """Terminate all active tracked children/groups before parent exit.
 
     Never signals our own process group so siblings and pipe consumers survive.
     Copies _ACTIVE without a lock so signals during registration cannot deadlock.
+    Returns the number of child entries stopped.
     """
     items = list(_ACTIVE.copy().values())
     _ACTIVE.clear()
-    if not items:
-        return
+    return _teardown_entries(items, grace=grace, reap_budget=reap_budget)
 
-    killpg = getattr(os, "killpg", None)
-    getpgrp = getattr(os, "getpgrp", None)
-    sigterm = getattr(signal, "SIGTERM", None)
-    sigkill = getattr(signal, "SIGKILL", None)
-    my_pgrp = getpgrp() if getpgrp is not None else None
 
-    distinct_pgids = set()
-    for pgid, proc in items:
-        if (
-            pgid
-            and proc is not None
-            and getattr(proc, "returncode", None) is None
-            and killpg is not None
-            and pgid == proc.pid
-            and pgid != my_pgrp
-        ):
-            distinct_pgids.add(pgid)
-            try:
-                if sigterm is not None:
-                    killpg(pgid, sigterm)
-            except OSError:
-                pass
-        else:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-
-    deadline = time.monotonic() + max(0.0, grace)
-    for pgid, proc in items:
-        if pgid in distinct_pgids:
-            _wait_without_reap(proc, max(0.0, deadline - time.monotonic()))
-            # SIGKILL the group before reaping the leader so pgid cannot be recycled.
-            if sigkill is not None:
-                try:
-                    killpg(pgid, sigkill)
-                except OSError:
-                    pass
-            try:
-                proc.wait(timeout=0.5)
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-            continue
-
-        exited = False
-        try:
-            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-            exited = True
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-        if not exited:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=0.5)
-            except (subprocess.TimeoutExpired, OSError):
-                pass
+def _signal_name(signum):
+    try:
+        return signal.Signals(signum).name
+    except (ValueError, AttributeError):
+        return str(signum)
 
 
 def _handle_termination_signal(signum, _frame):
@@ -221,11 +222,19 @@ def _handle_termination_signal(signum, _frame):
                 signal.signal(sig, signal.SIG_IGN)
             except (OSError, ValueError):
                 pass
-    kill_registered_children(grace=0.5)
+    stopped = kill_registered_children(grace=0.5)
     for _ in range(5):
         if not _ACTIVE:
             break
-        kill_registered_children(grace=0.0)
+        stopped += kill_registered_children(grace=0.0)
+    try:
+        msg = (
+            f"[repo-forensics] Terminated by {_signal_name(signum)} ({signum}); "
+            f"stopped {stopped} child process(es).\n"
+        ).encode("utf-8", "replace")
+        os.write(2, msg)
+    except OSError:
+        pass
     os._exit(128 + signum)
 
 

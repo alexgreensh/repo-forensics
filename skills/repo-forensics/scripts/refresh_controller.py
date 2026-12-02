@@ -35,6 +35,7 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import _proc_group
+import _safe_exec
 
 
 # v2 names intentionally differ from the v2.11.4 launchd label.  A still-old
@@ -943,8 +944,7 @@ def _terminate_worker_tree(proc: subprocess.Popen) -> None:
         return
 
     if os.name == "nt":
-        from _safe_exec import resolve_tool
-        taskkill_bin = resolve_tool("taskkill")
+        taskkill_bin = _safe_exec.resolve_tool("taskkill")
         if taskkill_bin:
             try:
                 subprocess.run([taskkill_bin, "/F", "/T", "/PID", str(proc.pid)],

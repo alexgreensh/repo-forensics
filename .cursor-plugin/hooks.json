@@ -3,7 +3,7 @@
   "hooks": {
     "beforeShellExecution": [
       {
-        "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_pre_scan.py\"",
+        "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/repo-forensics/scripts/cursor_pre_scan.py\"",
         "timeout": 10,
         "failClosed": true
       }

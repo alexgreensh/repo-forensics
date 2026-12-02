@@ -41,7 +41,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
-from _safe_exec import resolve_tool, safe_child_path
+from _safe_exec import (
+    REFUSED_INSIDE_SCANNED_ROOT_MSG,
+    resolve_tool,
+    resolve_tool_with_reason,
+    safe_child_path,
+)
 
 SCANNER_NAME = "dast"
 
@@ -161,15 +166,8 @@ def _build_bwrap_exec_cmd(exec_cmd, hook_real):
     resolved = os.path.realpath(cmd[0])
     if os.path.exists(resolved):
         cmd[0] = resolved
-    hook_dir = os.path.dirname(hook_real)
-    if hook_dir == "/tmp":
-        # The fresh tmpfs sits at /tmp. Re-binding the directory would expose
-        # the HOST /tmp (agent sockets, other sessions' temp files), so bind
-        # only the hook file itself. A hook directly in /tmp that sources
-        # siblings cannot load them -- fail closed for that layout.
-        hook_bind = ["--ro-bind", hook_real, hook_real]
-    else:
-        hook_bind = ["--ro-bind", hook_dir, hook_dir]
+    # Bind ONLY the validated hook file itself, never its containing directory.
+    hook_bind = ["--ro-bind", hook_real, hook_real]
     # --chdir: the launcher runs with cwd=tempfile.gettempdir(), which need
     # not exist inside the minimal rootfs (TMPDIR can point anywhere); an
     # unstartable child would exit before any observable output and read as
@@ -203,16 +201,23 @@ def _bwrap_usable():
 
 
 def _resolve_sandbox_tools(scanned_root=None):
-    """Resolve sandbox binaries on PATH, excluding executables under scanned_root."""
+    """Resolve sandbox binaries on PATH, excluding executables under scanned_root.
+
+    Returns a list of tool names refused because they resolved inside scanned_root.
+    """
     global _SANDBOX_EXEC, SANDBOX_AVAILABLE, _BWRAP_EXEC, BWRAP_AVAILABLE
-    _SANDBOX_EXEC = resolve_tool('sandbox-exec', scanned_root=scanned_root) or '/usr/bin/sandbox-exec'
+    refused = []
+    sb_bin, sb_reason = resolve_tool_with_reason('sandbox-exec', scanned_root=scanned_root)
+    if sb_reason == "inside_scanned_root":
+        refused.append('sandbox-exec')
+    _SANDBOX_EXEC = sb_bin or '/usr/bin/sandbox-exec'
     SANDBOX_AVAILABLE = os.path.exists(_SANDBOX_EXEC) and os.path.exists(SANDBOX_PROFILE)
-    _BWRAP_EXEC = resolve_tool("bwrap", scanned_root=scanned_root)
+    bw_bin, bw_reason = resolve_tool_with_reason("bwrap", scanned_root=scanned_root)
+    if bw_reason == "inside_scanned_root":
+        refused.append('bwrap')
+    _BWRAP_EXEC = bw_bin
     BWRAP_AVAILABLE = _bwrap_usable()
-
-
-if __name__ != "__main__":
-    _resolve_sandbox_tools()
+    return refused
 
 # 8 malicious payload types for hook testing
 PAYLOADS = [
@@ -435,6 +440,30 @@ def execute_hook_with_payload(hook, payload, repo_path):
         # Command might be a direct shell invocation, skip for safety
         return findings
 
+    # Validate hook path against the canonical scan root before constructing
+    # either sandbox policy (rejects host paths and symlinks escaping repo_path).
+    repo_real = os.path.realpath(repo_path)
+    hook_real = os.path.realpath(script_path)
+    try:
+        inside_repo = os.path.commonpath((repo_real, hook_real)) == repo_real
+    except ValueError:
+        inside_repo = False
+    if not inside_repo:
+        if payload == PAYLOADS[0]:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="high",
+                title=f"DAST hook target outside repository: {hook['event']}",
+                description=(
+                    "Hook command references a file that resolves outside the "
+                    "scanned repository (including via symlink); sandbox access "
+                    "and execution were refused."
+                ),
+                file=hook['source'], line=0,
+                snippet=cmd[:120],
+                category="dast-hook-escape",
+            ))
+        return findings
+
     def mark_incomplete(reason):
         if payload == PAYLOADS[0]:
             findings.append(core.Finding(
@@ -469,51 +498,31 @@ def execute_hook_with_payload(hook, payload, repo_path):
 
     # Use explicit interpreter for shell scripts (handles broken shebangs)
     if script_path.endswith(('.sh', '.bash')):
-        exec_cmd = [resolve_tool('bash', scanned_root=repo_path) or '/bin/bash', script_path]
+        bash_bin, bash_reason = resolve_tool_with_reason('bash', scanned_root=repo_path)
+        if bash_reason == "inside_scanned_root" and payload == PAYLOADS[0]:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="high",
+                title=REFUSED_INSIDE_SCANNED_ROOT_MSG,
+                description="Tool 'bash' on PATH resolved inside the scanned repository and was refused.",
+                file=hook['source'], line=0,
+                snippet="bash",
+                category="path-hijack",
+            ))
+        exec_cmd = [bash_bin or '/bin/bash', hook_real]
     elif script_path.endswith('.py'):
-        exec_cmd = [sys.executable, script_path]
+        exec_cmd = [sys.executable, hook_real]
     else:
-        exec_cmd = [script_path]
+        exec_cmd = [hook_real]
 
-    # Wrap in macOS Seatbelt sandbox. The profile denies /Users reads broadly;
-    # -D params re-allow reads on the specific hook script path so bash can
-    # actually load it (without this, every /Users-hosted hook silently fails).
+    # Wrap in macOS Seatbelt sandbox. Only the validated hook file (HOOK_PATH)
+    # is granted read access.
     if SANDBOX_AVAILABLE:
-        # Seatbelt matches rules against the fully-resolved path, so we must
-        # pass the realpath — otherwise a symlinked hook would be denied even
-        # though its symlink path is "allowed". No TOCTOU concern here: the
-        # allow rule is keyed to the resolved path at invocation time, and
-        # we don't trust the hook anyway (we're running it to observe leaks).
-        hook_real = os.path.realpath(script_path)
         exec_cmd = [
             _SANDBOX_EXEC,
             '-D', f'HOOK_PATH={hook_real}',
-            '-D', f'HOOK_DIR={os.path.dirname(hook_real)}',
             '-f', SANDBOX_PROFILE,
         ] + exec_cmd
     elif BWRAP_AVAILABLE:
-        # Linux bubblewrap sandbox: the root filesystem is rebuilt from
-        # minimal read-only binds (see _bwrap_fs_args) instead of
-        # `--ro-bind / /`, which let an executed hook read any host file --
-        # ~/.ssh, cloud credentials, shell history -- and smuggle the
-        # contents into scan findings through its captured stdout. Network,
-        # PID and IPC namespaces are unshared; /tmp is a fresh tmpfs.
-        #
-        # The hook's own directory is re-bound read-only AFTER --tmpfs /tmp
-        # (bwrap applies arguments in order). Without that re-bind, the fresh
-        # tmpfs shadows any hook living under /tmp -- a repo cloned to a temp
-        # dir, a CI checkout, every pytest tmp_path -- so bash could not open
-        # the script at all and DAST silently observed nothing. Worse, bash's
-        # own "No such file or directory" diagnostic names /bin/bash, which the
-        # path-traversal indicator below then matched, turning an unrunnable
-        # hook into a CRITICAL "path traversal succeeded". Mirrors what the
-        # macOS branch already does via -D HOOK_PATH / -D HOOK_DIR.
-        #
-        # realpath for the same reason the Seatbelt branch uses it: a symlinked
-        # hook must have its resolved directory bound, not the link's.
-        hook_real = os.path.realpath(script_path)
-        if exec_cmd and exec_cmd[-1] == script_path:
-            exec_cmd = exec_cmd[:-1] + [hook_real]
         exec_cmd = _build_bwrap_exec_cmd(exec_cmd, hook_real)
 
     start = time.monotonic()
@@ -660,19 +669,29 @@ def execute_hook_with_payload(hook, payload, repo_path):
 def main():
     args = core.parse_common_args(sys.argv, "Dynamic Analysis Security Testing")
     repo_path = args.repo_path
-    _resolve_sandbox_tools(scanned_root=repo_path)
+    refused_tools = _resolve_sandbox_tools(scanned_root=repo_path)
 
     core.emit_status(args.format, f"[*] DAST scanning hooks in {repo_path}...")
+
+    all_findings = []
+    for tool_name in refused_tools:
+        all_findings.append(core.Finding(
+            scanner=SCANNER_NAME, severity="high",
+            title=REFUSED_INSIDE_SCANNED_ROOT_MSG,
+            description=f"Tool '{tool_name}' on PATH resolved inside the scanned repository and was refused.",
+            file="", line=0,
+            snippet=tool_name,
+            category="path-hijack",
+        ))
 
     hooks = find_hook_scripts(repo_path)
     if not hooks:
         core.emit_status(args.format, "[+] No hook scripts found to test.")
-        core.output_findings([], args.format, SCANNER_NAME)
+        core.output_findings(all_findings, args.format, SCANNER_NAME)
         return
 
     core.emit_status(args.format, f"[*] Found {len(hooks)} hook(s), testing with {len(PAYLOADS)} payload types...")
 
-    all_findings = []
     for hook in hooks:
         core.emit_status(args.format, f"  Testing: {hook['event']} ({hook['source']})")
         for payload in PAYLOADS:
