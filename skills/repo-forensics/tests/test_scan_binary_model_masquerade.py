@@ -123,3 +123,31 @@ def test_fifo_is_skipped_without_blocking(tmp_path):
     fifo = tmp_path / "qwen-7b"
     os.mkfifo(str(fifo))
     assert scanner.scan_model_masquerade(str(fifo), "qwen-7b") == []
+
+
+def test_utf16_marker_detected(tmp_path):
+    f = _scan(tmp_path, "worker.exe", _pe(_j("xm", "rig").decode().encode("utf-16-le")))
+    assert [x.category for x in f] == ["cryptominer"]
+
+
+def test_name_variants_with_digits_and_separators(tmp_path):
+    for n in ("qwen2.5-7b", "Qwen_7B", "gemma3", "llama-3.1-8b-instruct"):
+        f = _scan(tmp_path, n, _elf())
+        assert f and f[0].severity == "medium", n
+
+
+def test_double_extension_executable(tmp_path):
+    f = _scan(tmp_path, "model.gguf.exe", _pe())
+    assert f and f[0].severity == "critical"
+    f = _scan(tmp_path, "qwen-7b.exe", _pe())
+    assert f and f[0].severity == "medium"
+
+
+def test_unrelated_names_stay_clean(tmp_path):
+    for n in ("albert", "bertrand", "modelview", "mytool.exe", "libfoo.so"):
+        assert _scan(tmp_path, n, _elf()) == [], n
+
+
+def test_weak_markers_alone_are_high_not_critical(tmp_path):
+    f = _scan(tmp_path, "wallet", _elf(_j("rand", "omx ", "crypto", "night")))
+    assert [x.severity for x in f] == ["high"]
