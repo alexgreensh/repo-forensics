@@ -3995,5 +3995,89 @@
     "SA-JS-011.js",
     3,
     "secret-exposure"
+  ],
+  [
+    "Fixed shared library path in a world-writable directory",
+    "medium",
+    "SA-PY-033.py",
+    1,
+    "code-injection"
+  ],
+  [
+    "Fixed shared library path in a world-writable directory",
+    "medium",
+    "SA-PY-033.py",
+    2,
+    "code-injection"
+  ],
+  [
+    "Fixed shared library path in a world-writable directory",
+    "medium",
+    "SA-PY-033.py",
+    3,
+    "code-injection"
+  ],
+  [
+    "Fixed shared library path in a world-writable directory",
+    "medium",
+    "SA-PY-034.py",
+    1,
+    "code-injection"
+  ],
+  [
+    "Fixed shared library path in a world-writable directory",
+    "medium",
+    "SA-PY-034.py",
+    2,
+    "code-injection"
+  ],
+  [
+    "Fixed shared library path in a world-writable directory",
+    "medium",
+    "SA-PY-034.py",
+    3,
+    "code-injection"
+  ],
+  [
+    "LD_PRELOAD set to a fixed world-writable path",
+    "high",
+    "SA-SH-027.sh",
+    1,
+    "code-injection"
+  ],
+  [
+    "LD_PRELOAD set to a fixed world-writable path",
+    "high",
+    "SA-SH-027.sh",
+    2,
+    "code-injection"
+  ],
+  [
+    "LD_PRELOAD set to a fixed world-writable path",
+    "high",
+    "SA-SH-027.sh",
+    3,
+    "code-injection"
+  ],
+  [
+    "Shared library loaded from a fixed world-writable path",
+    "high",
+    "SA-PY-033.py",
+    1,
+    "code-injection"
+  ],
+  [
+    "Shared library loaded from a fixed world-writable path",
+    "high",
+    "SA-PY-033.py",
+    2,
+    "code-injection"
+  ],
+  [
+    "Shared library loaded from a fixed world-writable path",
+    "high",
+    "SA-PY-033.py",
+    3,
+    "code-injection"
   ]
 ]

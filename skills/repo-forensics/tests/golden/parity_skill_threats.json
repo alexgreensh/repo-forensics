@@ -2589,5 +2589,40 @@
     "ST-PR-005.md",
     3,
     "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-CF-002.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    4,
+    "prerequisite-attack"
   ]
 ]
