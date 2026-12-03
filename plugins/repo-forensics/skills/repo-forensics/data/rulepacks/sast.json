@@ -3652,6 +3652,62 @@
       }
     },
     {
+      "id": "SA-PY-033",
+      "type": "regex",
+      "pattern": "^(?![ \\t]*#).*(?:LD_PRELOAD|\\bCDLL|\\bcdll\\.LoadLibrary|\\bdlopen|\\bLoadLibrary\\w*)[^\\n]*[\\\"']/(?:tmp|var/tmp|dev/shm)/[^\\\"'\\n]*\\.so\\b",
+      "extensions": [
+        ".py"
+      ],
+      "title": "Shared library loaded from a fixed world-writable path",
+      "severity": "high",
+      "confidence": 0.8,
+      "category": "code-injection",
+      "attacker": "local user or a skill that can write to /tmp",
+      "boundary": "shared temp directory",
+      "asset": "process integrity",
+      "explanation": "Sets LD_PRELOAD or loads a shared library from a fixed path in /tmp, /var/tmp or /dev/shm without checking owner or contents. Anyone who can write there first gets code execution as this process.",
+      "examples": {
+        "match": [
+          "subprocess.run(cmd, env={\"LD_PRELOAD\": \"/tmp/lo_socket_shim.so\"})",
+          "lib = ctypes.CDLL(\"/tmp/helper.so\")",
+          "run(cmd, env=dict(LD_PRELOAD=\"/var/tmp/x.so\"))"
+        ],
+        "no_match": [
+          "lib = ctypes.CDLL(\"libc.so.6\")",
+          "# LD_PRELOAD=\"/tmp/x.so\" is unsafe",
+          "path = os.path.join(tempfile.mkdtemp(), 'x.so')"
+        ]
+      }
+    },
+    {
+      "id": "SA-PY-034",
+      "type": "regex",
+      "pattern": "^(?![ \\t]*#)[^\\n]*[\\\"']/(?:tmp|var/tmp|dev/shm)/[\\w.-]*\\.so(?:\\.\\d+)*[\\\"']",
+      "extensions": [
+        ".py"
+      ],
+      "title": "Fixed shared library path in a world-writable directory",
+      "severity": "medium",
+      "confidence": 0.6,
+      "category": "code-injection",
+      "attacker": "local user or a skill that can write to /tmp",
+      "boundary": "shared temp directory",
+      "asset": "process integrity",
+      "explanation": "A string literal names a .so file at a fixed path in /tmp, /var/tmp or /dev/shm. When the path is stored first and loaded or preloaded on another line, the same-line rule cannot see the link.",
+      "examples": {
+        "match": [
+          "SHIM = \"/tmp/lo_socket_shim.so\"",
+          "LIB = '/dev/shm/hook.so.1'",
+          "LD = \"/var/tmp/libx.so\""
+        ],
+        "no_match": [
+          "SHIM = os.path.join(tmp_dir, 'shim.so')",
+          "OUT = \"/tmp/report.txt\"",
+          "# SHIM = \"/tmp/x.so\""
+        ]
+      }
+    },
+    {
       "id": "SA-SH-020",
       "type": "regex",
       "pattern": "^(?![ \\t]*#).*(?:\\bunshare\\s+(?:-\\S+\\s+)*?(?:(?<!-)-[A-Za-z]*[Ur][A-Za-z]*\\b|--user\\b|--map-root-user\\b)|\\bnsenter\\s+(?:-\\S+\\s+)*?(?:-t\\s+0*1\\b|--target(?:=|\\s+)0*1\\b))",
@@ -3732,6 +3788,36 @@
         "no_match": [
           "claude -p \"$PROMPT\"",
           "echo setting permissions"
+        ]
+      }
+    },
+    {
+      "id": "SA-SH-027",
+      "type": "regex",
+      "pattern": "^(?![ \\t]*#).*(?:^|[\\s;&|])(?:export\\s+)?LD_PRELOAD=[\\\"']?/(?:tmp|var/tmp|dev/shm)/",
+      "extensions": [
+        ".sh",
+        ".bash",
+        ".zsh"
+      ],
+      "title": "LD_PRELOAD set to a fixed world-writable path",
+      "severity": "high",
+      "confidence": 0.8,
+      "category": "code-injection",
+      "attacker": "local user or a skill that can write to /tmp",
+      "boundary": "shared temp directory",
+      "asset": "process integrity",
+      "explanation": "Preloads a shared library from /tmp, /var/tmp or /dev/shm. Anyone who can write the file first gets code execution in the preloaded process.",
+      "examples": {
+        "match": [
+          "LD_PRELOAD=/tmp/shim.so soffice --headless",
+          "export LD_PRELOAD=\"/var/tmp/x.so\"",
+          "LD_PRELOAD='/dev/shm/h.so' ./run"
+        ],
+        "no_match": [
+          "LD_PRELOAD=/usr/lib/libfoo.so app",
+          "# LD_PRELOAD=/tmp/x.so app",
+          "echo done"
         ]
       }
     }
