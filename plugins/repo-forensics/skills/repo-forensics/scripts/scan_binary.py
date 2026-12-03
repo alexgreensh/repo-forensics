@@ -219,8 +219,9 @@ MODEL_NAME_TOKENS = {
     'whisper', 'bert', 'roberta', 'vicuna', 'alpaca', 'codellama', 'starcoder',
     'stablediffusion', 'sdxl', 'ggml', 'gguf', 'safetensors',
 }
-_NAME_SPLIT = re.compile(r'[^a-z0-9]+')
-_SIZE_TOKEN = re.compile(r'^\d+(?:\.\d+)?[bkm]$')
+_NAME_SPLIT = re.compile(r'[^a-z]+')
+_NOT_A_REAL_EXT = re.compile(r'^\.[0-9][0-9a-z.\-]*$')
+_EXEC_LIKE_EXTS = {'.exe', '.dll', '.so', '.dylib', '.elf', '.out', '.run', '.com', '.scr', '.msi'}
 
 # Miner identifiers are assembled from pieces so this source file carries no
 # whole miner name (some antivirus engines flag the literals on install).
@@ -245,14 +246,18 @@ def _model_like_name(name):
     """Return (strength, reason) when the name looks like a model file, else None.
 
     strength: 'strict' weight extension, 'loose' (.bin/.model), 'name' family name only.
+    A trailing executable extension is looked through, so "model.gguf.exe" still counts.
     """
-    ext = os.path.splitext(name.lower())[1]
+    low = name.lower()
+    stem, ext = os.path.splitext(low)
+    if ext in _EXEC_LIKE_EXTS and stem:
+        return _model_like_name(stem)
     if ext in STRICT_MODEL_EXTENSIONS:
         return 'strict', f"weight-file extension '{ext}'"
     if ext in LOOSE_MODEL_EXTENSIONS:
         return 'loose', f"weight-file extension '{ext}'"
-    if not ext or _SIZE_TOKEN.match(ext.lstrip('.')):
-        for t in _NAME_SPLIT.split(name.lower()):
+    if not ext or _NOT_A_REAL_EXT.match(ext):
+        for t in _NAME_SPLIT.split(stem if ext else low):
             if t in MODEL_NAME_TOKENS:
                 return 'name', f"model-family name '{t}'"
     return None
@@ -296,7 +301,7 @@ def _miner_markers(filepath):
                 buf = (tail + chunk).lower()
                 raw = tail + chunk
                 for m in STRONG_MINER_MARKERS:
-                    if m.lower() in buf:
+                    if m.lower() in buf or m.decode('ascii').encode('utf-16-le').lower() in buf:
                         strong.add(m.decode('ascii'))
                 for m in WEAK_MINER_MARKERS:
                     if m.lower() in buf:
@@ -325,7 +330,7 @@ def scan_model_masquerade(filepath, rel_path):
     if miner:
         shown = ', '.join(sorted(strong or weak))[:100]
         findings.append(core.Finding(
-            scanner=SCANNER_NAME, severity="critical",
+            scanner=SCANNER_NAME, severity="critical" if strong else "high",
             title="Cryptominer markers inside an executable",
             description=(
                 f"{desc} contains cryptominer identifiers ({shown}). "
