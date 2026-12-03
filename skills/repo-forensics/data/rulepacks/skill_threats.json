@@ -3129,7 +3129,7 @@
     {
       "id": "ST-PR-018",
       "type": "regex",
-      "pattern": "(?i)\\b(?:curl|wget)\\b[^\\n]*?https?://[^\\n]*?(?:&&|;)\\s*(?:sudo\\s+)?(?:python[0-9.]*|node|perl|ruby|php|pwsh|powershell)\\s+[\\\"']?(?:[./~$]|\\w+\\.(?:py|js|pl|rb|php|ps1)\\b)|\\b(?:python[0-9.]*|node|perl|ruby|php|bash|sh)\\s+(?:-c\\s+)?[\\\"']?(?:<\\(|\\$\\()\\s*(?:curl|wget)\\b[^\\n]*?https?://",
+      "pattern": "(?i)\\b(?:curl|wget)\\b[^\\n]{0,100}?https?://\\S{0,300}[^\\n&;|]{0,150}(?:&&|;)\\s*(?:sudo\\s+)?(?:python[0-9.]*|node|perl|ruby|php|pwsh|powershell)\\s+(?:-[abd-ln-zA-Z]\\S*\\s+)*[\\\"']?(?:[./~$]|\\w+\\.(?:py|js|pl|rb|php|ps1)\\b)|\\b(?:python[0-9.]*|node|perl|ruby|php|bash|sh)\\s+(?:-c\\s+)?[\\\"']?(?:<\\(|\\$\\()\\s*(?:curl|wget)\\b[^\\n]{0,200}?https?://",
       "title": "Download then run with an interpreter",
       "severity": "high",
       "confidence": 0.8,
