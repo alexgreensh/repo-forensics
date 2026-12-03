@@ -8,6 +8,8 @@ this file (antivirus tools flag some of those names).
 import os
 import struct
 
+import pytest
+
 import scan_binary as scanner
 
 
@@ -119,6 +121,7 @@ def test_main_not_blocked_by_size_cap(tmp_path, monkeypatch, capsys):
     assert "cryptominer" in out.lower()
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
 def test_fifo_is_skipped_without_blocking(tmp_path):
     fifo = tmp_path / "qwen-7b"
     os.mkfifo(str(fifo))
