@@ -591,3 +591,8 @@ AE-EXEC-006,AE,EXEC,scan_autoexec_configs.py,scan_cargo_config,0,high
 AE-EXEC-007,AE,EXEC,scan_autoexec_configs.py,scan_precommit_config,0,high
 AE-EXEC-008,AE,EXEC,scan_autoexec_configs.py,scan_envrc,0,high
 AE-HIDE-001,AE,HIDE,scan_autoexec_configs.py,scan_repo,0,high
+ST-PR-019,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,17,
+ST-PR-020,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,18,
+ST-UC-006,ST,UC,scan_skill_threats.py,UPDATE_CHANNEL_PATTERNS,5,
+ST-PR-021,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,19,
+ST-PI-021,ST,PI,scan_skill_threats.py,mcp-tool-injection,,critical

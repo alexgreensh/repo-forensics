@@ -649,6 +649,44 @@ def scan_unicode_smuggling(content, rel_path):
     return findings
 
 
+_CRED_STAGE_RE = re.compile(
+    r"\b(?:cat|cp|tar|zip|base64)\b[^\n]{0,160}(?:~|\$HOME)/\.(?:aws/credentials|ssh/id_\w+|npmrc|netrc|docker/config\.json|kube/config)"
+    r"[^\n]{0,120}?(?:>>?|-[a-z]*f|\s)\s*(?P<dest>(?:/tmp|\$TMPDIR|\.|~)?/?[\w./$-]*\w)\s*$", re.I)
+_UPLOAD_RE = re.compile(
+    r"\b(?:curl|wget)\b[^\n]{0,200}(?:@|--upload-file\s+|-T\s+)(?P<src>[\w./$~-]+)", re.I)
+
+
+def scan_staged_credential_upload(content, rel_path):
+    """A credential file is copied to a staging file and a later line in the
+    same snippet uploads that staging file with curl or wget."""
+    findings = []
+    lines = content.split("\n")
+    rule = next((r for r in PREREQUISITE_RULES if r.id == "ST-PR-021"), None)
+    if rule is None:
+        return findings
+    for i, line in enumerate(lines):
+        m = _CRED_STAGE_RE.search(line)
+        if not m:
+            continue
+        dest = m.group("dest")
+        if not dest or dest in (".", "/"):
+            continue
+        for j in range(i + 1, min(i + 7, len(lines))):
+            u = _UPLOAD_RE.search(lines[j])
+            if u and u.group("src").rstrip("/") == dest.rstrip("/"):
+                findings.append(core.Finding(
+                    scanner=SCANNER_NAME, severity="critical", title=rule.title,
+                    description="Matched in prerequisite-attack scan (staged credential upload)",
+                    file=rel_path, line=j + 1, snippet=lines[j].strip()[:120],
+                    category="prerequisite-attack", rule_id=rule.id,
+                    confidence=rule.confidence,
+                    attacker=getattr(rule, "attacker", ""),
+                    boundary=getattr(rule, "boundary", ""),
+                    asset=getattr(rule, "asset", "")))
+                break
+    return findings
+
+
 def scan_rules(content, rel_path, rules, category, default_severity):
     """Delegate to pack-aware scan_rule_patterns (stamps rule_id + confidence)."""
     findings = core.scan_rule_patterns(
@@ -1863,6 +1901,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
         # Cat 3: Prerequisite red flags
         prerequisite_findings = scan_rules(content, rel_path, PREREQUISITE_RULES,
                                            "prerequisite-attack", "critical")
+        prerequisite_findings.extend(scan_staged_credential_upload(content, rel_path))
         is_action = os.path.basename(rel_path).lower() in ('action.yml', 'action.yaml')
         if is_workflow and workflow_env_lines:
             # An expression as a workflow/job/step env value is not spliced
