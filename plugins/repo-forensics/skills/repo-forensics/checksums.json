@@ -1,7 +1,7 @@
 {
   "version": "2",
   "generator": "repo-forensics/verify_install",
-  "file_count": 100,
+  "file_count": 101,
   "files": {
     ".gitignore": "8b2598a3359a556874b8069d42dea2686f07d46c3ca1b540c4025788b258180a",
     "SKILL.md": "1d9132501d09802c47c602721b822dd64f7a383b98019a4045bdc4e5f1563858",
@@ -28,6 +28,7 @@
     "references/research_sources.md": "b68cedd3bf08e4f526f6eed948a5b44c6e3b3a12cd1ab5f13f115490cfd8a91e",
     "references/threat_patterns.md": "ae24833171b787a7aedca7e1d1baee278ac58c84a6446c89c6cbf70bd1f5152e",
     "scripts/_ast_import_classify.py": "b3bc7278322ab99b7f9ab82499ecc3e20990f108d314b0f7c8377486f729d08f",
+    "scripts/_ast_launch_checks.py": "2f5f6f047088126d0cb5ef8ff6f1ebc3a25e7b1207481be05c41eebbd141ea3c",
     "scripts/_context_gate.py": "98ca7fa39ee83eb90f327e9a6f41a808c55ab9efc03fe20d6496e8fc5c2fcd7a",
     "scripts/_count_findings.py": "ce76ad50873230a5fa7f8b2b0414b1c032f1b6a8f2bd009b5a37427d09c26ce5",
     "scripts/_cursor_scope.py": "3cb3fd61a519750a54c96c3c74deaf2aa8833a47eeef07630534b565a5b334b1",
@@ -68,7 +69,7 @@
     "scripts/sarif_export.py": "fc4918e2fd45cebb9ffd4acd3b5ace7fc978be41b5716055ea442b2c1ff3fe73",
     "scripts/scan_agent_skills.py": "96809cbc51c048eba26f5c01ab8a0cb55a6a180a6af5ccd5aa8dcee3e47f4728",
     "scripts/scan_archive.py": "c8c8533b01035dc96b14ed5d83dc638123f5cd6a6a889f64f2223a24657863f1",
-    "scripts/scan_ast.py": "6b2d47bd22c74a425d67a92b51470e3b158de5eda012bf845cf9e2fa0dbd8b52",
+    "scripts/scan_ast.py": "d2d2aee75cc7859e9b50314f54e8eedb12d2f930d9122dc1f3f7ff0849d8fc08",
     "scripts/scan_autoexec_configs.py": "4db0b2be5b54bfb833e9e4df00670ca685efd68ef8cdf91a1e5f97b45fddb248",
     "scripts/scan_binary.py": "eb7803731ba6afe10072c33f52d93080e971c7a7ab75c37cfa5595be190a9d27",
     "scripts/scan_bytecode.py": "ea0e44e59fc944c38181d0e3dab263fd57746d8bf1924ee3fd3b807eb48417d8",

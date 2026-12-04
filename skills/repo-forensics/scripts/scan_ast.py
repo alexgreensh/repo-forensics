@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 import _context_gate
+import _ast_launch_checks
 
 SCANNER_NAME = "ast_analysis"
 
@@ -943,6 +944,7 @@ def scan_file(file_path, rel_path, budget=None):
     visitor = ObfuscationVisitor(rel_path, source_lines, budget=budget)
     visitor.bind(tree)
     visitor.visit(tree)
+    visitor.findings.extend(_ast_launch_checks.check(tree, rel_path, source_lines))
     try:
         if _context_gate.classify_file_context(rel_path, source).is_test_fixture:
             for finding in visitor.findings:
