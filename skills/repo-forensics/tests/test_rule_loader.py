@@ -526,8 +526,8 @@ def test_c1_all_shipped_packs_load_fully():
     rule_loader._reset_pack_cache()
     expected = {
         "secrets": 46,
-        "sast": 150,
-        "skill_threats": 126,
+        "sast": 153,
+        "skill_threats": 127,
         "mcp_security": 46,
         "shared": 5,
         "runtime_dynamism": 70,
