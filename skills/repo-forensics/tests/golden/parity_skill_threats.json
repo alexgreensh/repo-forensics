@@ -2589,5 +2589,138 @@
     "ST-PR-005.md",
     3,
     "prerequisite-attack"
+  ],
+  [
+    "Python one-liner with suspicious import",
+    "critical",
+    "ST-PR-019.md",
+    13,
+    "clickfix-sleeper"
+  ],
+  [
+    "Python one-liner with suspicious import",
+    "critical",
+    "ST-PR-019.md",
+    22,
+    "clickfix-sleeper"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "SA-SH-008.sh",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "SA-SH-008.sh",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "SA-SH-008.sh",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    4,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    5,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    6,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    7,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    8,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    9,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    10,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    11,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    12,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    13,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    14,
+    "prerequisite-attack"
   ]
 ]
