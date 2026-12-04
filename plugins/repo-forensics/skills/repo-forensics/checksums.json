@@ -66,7 +66,7 @@
     "scripts/run_forensics.sh": "d5d8df596f2d1e6aaf2106d0d8cc23cdd2c9217349785509ac7a94294885a00a",
     "scripts/safe_cache.py": "f16fd790c02be213cf09f2b82c8943f5dd43fc3702fb6b4b56fe9f1d53935899",
     "scripts/sarif_export.py": "fc4918e2fd45cebb9ffd4acd3b5ace7fc978be41b5716055ea442b2c1ff3fe73",
-    "scripts/scan_agent_skills.py": "96809cbc51c048eba26f5c01ab8a0cb55a6a180a6af5ccd5aa8dcee3e47f4728",
+    "scripts/scan_agent_skills.py": "6c3c4749a52bf8224316bb6e195c93551af8e935202c18e5f8a4a60b26d380ee",
     "scripts/scan_archive.py": "c8c8533b01035dc96b14ed5d83dc638123f5cd6a6a889f64f2223a24657863f1",
     "scripts/scan_ast.py": "6b2d47bd22c74a425d67a92b51470e3b158de5eda012bf845cf9e2fa0dbd8b52",
     "scripts/scan_autoexec_configs.py": "4db0b2be5b54bfb833e9e4df00670ca685efd68ef8cdf91a1e5f97b45fddb248",
