@@ -70,7 +70,7 @@
     "scripts/scan_archive.py": "c8c8533b01035dc96b14ed5d83dc638123f5cd6a6a889f64f2223a24657863f1",
     "scripts/scan_ast.py": "6b2d47bd22c74a425d67a92b51470e3b158de5eda012bf845cf9e2fa0dbd8b52",
     "scripts/scan_autoexec_configs.py": "4db0b2be5b54bfb833e9e4df00670ca685efd68ef8cdf91a1e5f97b45fddb248",
-    "scripts/scan_binary.py": "eb7803731ba6afe10072c33f52d93080e971c7a7ab75c37cfa5595be190a9d27",
+    "scripts/scan_binary.py": "b5b11a4c6be3508153a2aac60b15f21dfe189c90fd900323fac9e6ef1d688f3f",
     "scripts/scan_bytecode.py": "ea0e44e59fc944c38181d0e3dab263fd57746d8bf1924ee3fd3b807eb48417d8",
     "scripts/scan_dast.py": "341e91224e089f4a59289e368193bc6afce3ef52484706bdfa0570f5c9c4d76f",
     "scripts/scan_dataflow.py": "d6bda046b1cf2b3ceddad8a44a1c1d10ac622803cebc1bdd7010a01f3ad03588",
