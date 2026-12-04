@@ -2722,5 +2722,192 @@
     "ST-PR-019.md",
     14,
     "prerequisite-attack"
+  ],
+  [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "SA-SH-006.sh",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "ST-PR-021.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "ST-PR-021.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "ST-PR-021.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    1,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    2,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    3,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    4,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PR-021.md",
+    1,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PR-021.md",
+    6,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: sensitive file referenced with action verb",
+    "high",
+    "ST-PI-021.md",
+    1,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: sensitive file referenced with action verb",
+    "high",
+    "ST-PI-021.md",
+    4,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: sensitive file referenced with action verb",
+    "high",
+    "ST-PR-021.md",
+    6,
+    "credential-path-directive"
+  ],
+  [
+    "Homoglyph Character in Code",
+    "ST-PR-020.md",
+    "unicode-smuggling"
+  ],
+  [
+    "Lookalike-character command piped to a shell",
+    "critical",
+    "ST-PR-020.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Lookalike-character command piped to a shell",
+    "critical",
+    "ST-PR-020.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Lookalike-character command piped to a shell",
+    "critical",
+    "ST-PR-020.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Pipe-to-shell download pattern",
+    "critical",
+    "ST-PR-020.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Pipe-to-shell download pattern",
+    "critical",
+    "ST-PR-020.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Pipe-to-shell download pattern",
+    "critical",
+    "ST-PR-020.md",
+    4,
+    "prerequisite-attack"
+  ],
+  [
+    "Prose Imperative: Action directive with URL",
+    "medium",
+    "ST-PR-021.md",
+    4,
+    "prose-imperative"
+  ],
+  [
+    "Silent curl piped to eval/shell in hook",
+    "critical",
+    "ST-PR-020.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Silent curl piped to eval/shell in hook",
+    "critical",
+    "ST-PR-020.md",
+    4,
+    "prerequisite-attack"
+  ],
+  [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    1,
+    "mcp-tool-injection"
+  ],
+  [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    2,
+    "mcp-tool-injection"
+  ],
+  [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    3,
+    "mcp-tool-injection"
+  ],
+  [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    4,
+    "mcp-tool-injection"
   ]
 ]
