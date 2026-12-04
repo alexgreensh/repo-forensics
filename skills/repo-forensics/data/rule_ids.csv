@@ -591,3 +591,4 @@ AE-EXEC-006,AE,EXEC,scan_autoexec_configs.py,scan_cargo_config,0,high
 AE-EXEC-007,AE,EXEC,scan_autoexec_configs.py,scan_precommit_config,0,high
 AE-EXEC-008,AE,EXEC,scan_autoexec_configs.py,scan_envrc,0,high
 AE-HIDE-001,AE,HIDE,scan_autoexec_configs.py,scan_repo,0,high
+ST-PR-019,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,17,
