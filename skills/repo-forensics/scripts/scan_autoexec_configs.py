@@ -788,9 +788,10 @@ def scan_repo(repo_path, ignore_patterns=None):
             label = target[1]
             if os.path.islink(full):
                 out.append(_finding("high", f"{label}: Symlinked Auto-Executing Config", "", rel, 1, rel, "symlinked-autoexec"))
-            elif ignore_patterns and core.should_ignore(full, repo_path, ignore_patterns):
-                out.append(_finding("high", f"{label}: Auto-Executing Config Hidden by .forensicsignore", "", rel, 1, rel, "ignored-autoexec"))
-            else: out.extend(scan_file(full, rel))
+            else:
+                if ignore_patterns and core._matches_ignore(rel, ignore_patterns):
+                    out.append(_finding("high", f"{label}: Auto-Executing Config Hidden by .forensicsignore", "", rel, 1, rel, "ignored-autoexec"))
+                out.extend(scan_file(full, rel))
     return out
 def main():
     args = core.parse_common_args(sys.argv, "Auto-Executing Config Security Scanner")

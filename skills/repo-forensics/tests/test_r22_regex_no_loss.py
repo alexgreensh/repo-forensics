@@ -309,7 +309,7 @@ def test_old_budget_rows_and_multiple_scanners(tmp_path, monkeypatch):
     assert result["exit_code"] == 1
 
 
-def test_repository_path_ignore_can_hide_budget_abort(tmp_path, monkeypatch):
+def test_repository_ignore_cannot_hide_budget_abort_in_skill_md(tmp_path, monkeypatch):
     clock = itertools.count(0, core._SCAN_FILE_BUDGET_SEC + 1)
     monkeypatch.setattr(core, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     repo = tmp_path / "repo"
@@ -319,11 +319,11 @@ def test_repository_path_ignore_can_hide_budget_abort(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["scan_skill_threats.py", str(repo), "--format", "json"])
     rows = []
     monkeypatch.setattr(core, "output_findings", lambda findings, *_: rows.extend(findings))
-    for pattern, exit_code in (("rule:scan-incomplete", 1), ("SKILL.md", 0)):
+    for i, (pattern, exit_code) in enumerate((("rule:scan-incomplete", 1), ("SKILL.md", 1))):
         (repo / ".forensicsignore").write_text(pattern + "\n", encoding="utf-8")
         rows.clear()
         skill.main()
-        result = report(tmp_path / ("out" + str(exit_code)), repo, skill.SCANNER_NAME, rows)
+        result = report(tmp_path / ("out" + str(i)), repo, skill.SCANNER_NAME, rows)
         assert result["exit_code"] == exit_code
         assert result["coverage_status"]["overall"] == ("INCOMPLETE" if exit_code else "COMPLETE")
 
