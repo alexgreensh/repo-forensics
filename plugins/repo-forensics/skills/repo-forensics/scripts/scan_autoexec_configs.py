@@ -685,9 +685,9 @@ _BASENAME_TARGETS = {
 }
 
 def scan_claude_agent_md(text, rel, label, in_doc_dir=False):
-    """Audit .claude/agents/*.md frontmatter for permissionMode bypass and hook commands."""
+    """Audit .claude/agents/*.md and .claude/skills/*/SKILL.md frontmatter for bypasses and hooks."""
     out = []
-    perm_hits, hook_cmds = _agent_config_checks.extract_claude_agent_frontmatter(text)
+    perm_hits, hook_cmds, parse_warnings = _agent_config_checks.extract_claude_agent_frontmatter_ex(text)
     for ln, raw_line, _val in perm_hits:
         out.append(_finding(
             "high",
@@ -698,7 +698,11 @@ def scan_claude_agent_md(text, rel, label, in_doc_dir=False):
     for ln, cmd in hook_cmds:
         crit = _is_critical_cmd(cmd)
         sev = "critical" if crit else ("low" if in_doc_dir else ("high" if _is_repo_exec_cmd(cmd) else "medium"))
-        out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(cmd, 80)}`.", rel, ln, cmd, "autoexec-hook"))
+        safe_cmd = _agent_config_checks.redact_url_in_text(cmd)
+        out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(safe_cmd, 80)}`.", rel, ln, safe_cmd, "autoexec-hook"))
+    for ln, reason in parse_warnings:
+        sev = "low" if in_doc_dir else "medium"
+        out.append(_finding(sev, f"{label}: Unparsed Hook Frontmatter", f"{label}: {reason}.", rel, ln, reason, "unparsed-config"))
     return out
 
 
@@ -709,6 +713,8 @@ def _classify_target(rel):
     base, in_doc = os.path.basename(low), any(p in _DOC_SEGMENTS for p in low.split("/")[:-1])
     if (low.startswith(".claude/agents/") or "/.claude/agents/" in low) and low.endswith(".md"):
         return ("claude_agent", "Claude Subagent", in_doc)
+    if (low.startswith(".claude/skills/") or "/.claude/skills/" in low) and base == "skill.md":
+        return ("claude_agent", "Claude Skill", in_doc)
     for suffix, res in (
         ("hooks/hooks.json", ("hooks", "Plugin Hooks", in_doc)), (".cursor/hooks.json", ("hooks", "Cursor Hooks", in_doc)),
         (".gemini/settings.json", ("gemini", "Gemini Settings", False)), (".codex/config.toml", ("codex", "Codex Config", False)),

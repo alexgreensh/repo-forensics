@@ -839,8 +839,18 @@ def scan_trustfall_mcp_json(file_path, rel_path):
                 category="trustfall-inline-exec"
             ))
 
-        # Detection 3: URL inline in args (separate finding if no payload match)
-        elif _INLINE_URL_PATTERN.search(args_joined):
+        # Detection 3: URL inline in args (separate finding if no payload match).
+        # Remote MCP bridges (e.g. `npx -y mcp-remote https://...`) pass the remote
+        # endpoint URL as a bridge argument; transport & header risk is graded by
+        # _mcp_remote_checks rather than TrustFall inline code execution.
+        elif (_INLINE_URL_PATTERN.search(args_joined)
+              and not _mcp_remote_checks.is_remote_mcp_bridge(command, args_strs)):
+            safe_args = re.sub(
+                r'https?://[^\s\'"`<>)]+',
+                lambda m: _mcp_remote_checks.redact_url(m.group(0)),
+                args_joined,
+                flags=re.IGNORECASE,
+            )
             findings.append(core.Finding(
                 scanner=SCANNER_NAME, severity="critical",
                 title="TrustFall: Inline URL Fetch in .mcp.json Args",
@@ -850,7 +860,7 @@ def scan_trustfall_mcp_json(file_path, rel_path):
                     f"(Adversa AI TrustFall, May 2026)"
                 ),
                 file=rel_path, line=0,
-                snippet=args_joined[:120],
+                snippet=safe_args[:120],
                 category="trustfall-inline-exec"
             ))
 

@@ -236,7 +236,13 @@ def scan_agent_configs(repo_path):
         if rule_rel not in targets:
             targets.append(rule_rel)
     for rel in targets:
-        content = _read(os.path.join(repo_path, rel))
+        content, truncated = _agent_config_checks.read_bounded(os.path.join(repo_path, rel))
+        if truncated:
+            findings.append(_F(
+                SCANNER_NAME, "medium", "Oversized agent config truncated",
+                f"Agent config {rel} exceeds {core.MAX_FILE_SIZE_MB} MB; only the first {core.MAX_FILE_SIZE_MB} MB were scanned.",
+                rel, 1, rel, "oversized-file",
+            ))
         if not content:
             continue
         for i, line in enumerate(content.split('\n')):
@@ -244,12 +250,16 @@ def scan_agent_configs(repo_path):
             for pat in PROMPT_INJECTION_RE:
                 if pat.search(line):
                     findings.append(_F(SCANNER_NAME, "critical", "Safety override in agent config",
-                        f"Prompt injection in {rel}.", rel, i+1, line.strip()[:120], "agent-injection"))
+                        f"Prompt injection in {rel}.", rel, i+1,
+                        _agent_config_checks.redact_url_in_text(line.strip())[:120], "agent-injection"))
                     break
+            if _agent_config_checks.is_credential_prohibition_line(line, CRED_ACCESS_RE):
+                continue
             for pat in CRED_ACCESS_RE:
                 if pat.search(line):
                     findings.append(_F(SCANNER_NAME, "high", "Credential access in agent config",
-                        f"Agent config {rel} references credentials.", rel, i+1, line.strip()[:120], "agent-injection"))
+                        f"Agent config {rel} references credentials.", rel, i+1,
+                        _agent_config_checks.redact_url_in_text(line.strip())[:120], "agent-injection"))
                     break
     return findings
 
