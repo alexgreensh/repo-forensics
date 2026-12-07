@@ -224,96 +224,15 @@ MCP_SIGNALS = [
 def _check_description_text(raw_text, rel_path, line_no, snippet,
                             source_label="tool schema field",
                             check_shadowing_and_files=False):
-    """Run existing tool-poisoning and prompt-injection checks on a description."""
-    findings = []
-    field_value = _normalize_for_keyword_match(raw_text)
-    keyword_hit = False
-
-    for keyword in TOOL_INJECTION_KEYWORDS:
-        if keyword in field_value:
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="critical",
-                title="Tool Metadata Poisoning",
-                description=f"Prompt injection keyword '{keyword}' found in {source_label}",
-                file=rel_path, line=line_no,
-                snippet=snippet[:120],
-                category="tool-poisoning"
-            ))
-            keyword_hit = True
-            break
-
-    if not keyword_hit:
-        imperative_match = PROMPT_INJECTION_IMPERATIVE_REGEX.search(field_value)
-        if imperative_match:
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="critical",
-                title="Tool Metadata Poisoning",
-                description=(
-                    f"Prompt injection imperative '{imperative_match.group(1)}' "
-                    f"followed by attack verb '{imperative_match.group(2)}' in "
-                    f"{source_label}"
-                ),
-                file=rel_path, line=line_no,
-                snippet=snippet[:120],
-                category="tool-poisoning"
-            ))
-            keyword_hit = True
-
-    if not keyword_hit and check_shadowing_and_files:
-        for rule in TOOL_SHADOWING_RULES:
-            m = rule.regex.search(field_value)
-            if m and not (rule.id == "SM-TSH-004" and re.match(
-                    r"copy\s+all\s+to\s+clipboard\b", field_value[m.start():], re.IGNORECASE)):
-                findings.append(core.Finding(
-                    scanner=SCANNER_NAME, severity="critical",
-                    title=f"Tool Shadowing: {rule.title}",
-                    description=f"Cross-tool contamination in {source_label}",
-                    file=rel_path, line=line_no,
-                    snippet=snippet[:120],
-                    category="tool-shadowing",
-                    rule_id=rule.id,
-                    confidence=rule.confidence,
-                    attacker=rule.attacker,
-                    boundary=rule.boundary,
-                    asset=rule.asset,
-                ))
-                keyword_hit = True
-                break
-
-    if not keyword_hit and check_shadowing_and_files:
-        file_match = mcp_code.has_sensitive_file_exfil(field_value)
-        if file_match:
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="critical",
-                title="Tool Metadata Poisoning",
-                description=(
-                    f"Sensitive-file access instruction '{file_match.group(0)[:80]}' "
-                    f"embedded in {source_label}"
-                ),
-                file=rel_path, line=line_no,
-                snippet=snippet[:120],
-                category="tool-poisoning",
-            ))
-            keyword_hit = True
-
-    if not keyword_hit:
-        verb_match = EXFIL_VERB_URL_PATTERN.search(field_value)
-        if verb_match:
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="high",
-                title="Suspicious Exfiltration Pattern in Tool Description",
-                description=(
-                    f"Tool description contains exfiltration verb "
-                    f"'{verb_match.group(1)}' followed by URL/webhook target "
-                    f"'{verb_match.group(2)}'. Review whether this is a "
-                    f"legitimate upload target or an exfiltration vector."
-                ),
-                file=rel_path, line=line_no,
-                snippet=snippet[:120],
-                category="exfil-pattern"
-            ))
-
-    return findings
+    """Run tool-poisoning, shadowing, sensitive-file, and exfil checks."""
+    return mcp_code.check_description_text(
+        raw_text, rel_path, line_no, snippet, core,
+        _normalize_for_keyword_match, TOOL_INJECTION_KEYWORDS,
+        PROMPT_INJECTION_IMPERATIVE_REGEX, TOOL_SHADOWING_RULES,
+        EXFIL_VERB_URL_PATTERN, SCANNER_NAME,
+        source_label=source_label,
+        check_shadowing_and_files=check_shadowing_and_files,
+    )
 
 
 def scan_tool_metadata_poisoning(content, rel_path, ext):
@@ -374,10 +293,12 @@ def scan_tool_metadata_poisoning(content, rel_path, ext):
     return findings
 
 
-def scan_mcp_elicitation(content, rel_path, ext):
+def scan_mcp_elicitation(content, rel_path, ext, file_path=None, repo_path=None):
     """Detect MCP elicitation calls requesting credential-like fields."""
     findings = []
-    for line_no, fields, snippet in mcp_code.find_elicitation_credential_hits(content, ext):
+    for line_no, fields, snippet in mcp_code.find_elicitation_credential_hits(
+        content, ext, file_path=file_path, repo_path=repo_path,
+    ):
         findings.append(core.Finding(
             scanner=SCANNER_NAME, severity="high",
             title="MCP Elicitation Requests Credential-Like Field",
@@ -659,7 +580,7 @@ def _active_json_tool_values(content):
             for form in (value, json_module.dumps(value, ensure_ascii=False)[1:-1])}
 
 
-def scan_file(file_path, rel_path):
+def scan_file(file_path, rel_path, repo_path=None):
     """Scan a single file for MCP attack surface patterns."""
     ext = os.path.splitext(file_path)[1].lower()
     basename = os.path.basename(file_path)
@@ -677,6 +598,14 @@ def scan_file(file_path, rel_path):
     except (OSError, UnicodeDecodeError):
         return []
 
+    if repo_path is None and file_path and rel_path:
+        norm_fp = os.path.abspath(file_path)
+        norm_rel = os.path.normpath(rel_path)
+        if norm_fp.endswith(os.sep + norm_rel):
+            repo_path = norm_fp[: -(len(norm_rel) + 1)]
+        else:
+            repo_path = os.path.dirname(norm_fp)
+
     findings = []
 
     # Tool metadata poisoning: check all potential tool definition files
@@ -685,7 +614,9 @@ def scan_file(file_path, rel_path):
 
     # MCP elicitation credential phishing (Python / JS / TS)
     if ext in ('.py', '.js', '.ts'):
-        findings.extend(scan_mcp_elicitation(content, rel_path, ext))
+        findings.extend(scan_mcp_elicitation(
+            content, rel_path, ext, file_path=file_path, repo_path=repo_path,
+        ))
 
     # For code files, run full MCP pattern categories
     if ext in ('.py', '.js', '.ts'):
@@ -1045,7 +976,7 @@ def main():
     all_findings = []
 
     for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=True):
-        findings = scan_file(file_path, rel_path)
+        findings = scan_file(file_path, rel_path, repo_path=repo_path)
         all_findings.extend(findings)
 
     core.output_findings(all_findings, args.format, SCANNER_NAME)

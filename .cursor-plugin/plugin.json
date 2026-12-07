@@ -18,7 +18,7 @@
   "interface": {
     "displayName": "Repo Forensics",
     "shortDescription": "Security scanner for AI agent plugins, skills, and MCP servers.",
-    "longDescription": "Audit any repo, skill, MCP server, or plugin before installation. 30 scanners detect supply chain attacks, prompt injection, credential theft, and runtime exploitation. Blocks known-malicious installs before the shell command runs. Zero dependencies, fully offline, nothing uploaded.",
+    "longDescription": "Audit any repo, skill, MCP server, or plugin before installation. 31 scanners detect supply chain attacks, prompt injection, credential theft, and runtime exploitation. Blocks known-malicious installs before the shell command runs. Zero dependencies, fully offline, nothing uploaded.",
     "developerName": "Alex Greenshpun",
     "category": "Security",
     "capabilities": [
