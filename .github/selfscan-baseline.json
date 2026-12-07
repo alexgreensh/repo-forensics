@@ -25,6 +25,7 @@
     "sast|SA-PY-008|skills/forensify/scripts/build_inventory.py|high": 1,
     "sast|SA-SH-001|skills/repo-forensics/scripts/run_forensics.sh|high": 1,
     "sast|SA-SH-004|skills/repo-forensics/scripts/run_forensics.sh|high": 1,
+    "skill_threats|ST-CF-003|.github/selfscan-baseline.json|critical": 1,
     "skill_threats|ST-CF-003|skills/repo-forensics/SKILL.md|critical": 1,
     "skill_threats|ST-CR-002|skills/repo-forensics/SKILL.md|high": 1,
     "skill_threats|ST-MH-001|skills/repo-forensics/SKILL.md|critical": 1,
@@ -53,6 +54,7 @@
     "skill_threats|ST-ST-004|hooks/python-launcher.sh|high": 1,
     "skill_threats|ST-ST-004|skills/repo-forensics/scripts/run_forensics.sh|high": 1,
     "skill_threats|ST-UC-003|skills/repo-forensics/SKILL.md|high": 1,
+    "skill_threats|Suspicious Domain: glot.io|.github/selfscan-baseline.json|high": 1,
     "skill_threats|Suspicious Domain: glot.io|skills/repo-forensics/SKILL.md|high": 1
   }
 }
