@@ -31,7 +31,7 @@
         "hooks",
         "auto-scan"
       ],
-      "source": "./"
+      "source": "./plugins/repo-forensics"
     }
   ]
 }

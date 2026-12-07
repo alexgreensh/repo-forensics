@@ -39,6 +39,10 @@ cp -R "${REPO_ROOT}/skills" "${STAGE}/skills"
 cp -R "${REPO_ROOT}/hooks" "${STAGE}/hooks"
 cp -R "${REPO_ROOT}/.codex-plugin" "${STAGE}/.codex-plugin"
 cp -R "${REPO_ROOT}/.claude-plugin" "${STAGE}/.claude-plugin"
+# The root marketplace.json points at this mirror (source ./plugins/repo-forensics).
+# Inside the mirror, the plugin root is the mirror itself, so the copy uses "./".
+sed 's#"source": "\./plugins/repo-forensics"#"source": "./"#' \
+    "${REPO_ROOT}/.claude-plugin/marketplace.json" > "${STAGE}/.claude-plugin/marketplace.json"
 # O5 decision: the Cursor manifest ships INSIDE the mirror. The alternative —
 # leaving it out — is the same choice made silently, and a mirror missing a
 # manifest the integrity registry checksums is a mirror that fails verification
