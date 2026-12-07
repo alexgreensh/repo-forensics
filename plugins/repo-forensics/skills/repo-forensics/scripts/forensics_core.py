@@ -3592,20 +3592,14 @@ def scan_patterns(content, rel_path, patterns, category, default_severity, scann
 
 
 def scan_rule_patterns(content, rel_path, rules, category, default_severity, scanner_name):
-    """Pack-aware variant of scan_patterns (U4 rules-as-data).
+    """Emit each compiled pack rule's findings in line and rule order."""
+    from _skill_line_match import matching_rules
 
-    `rules` is an iterable of compiled rule objects (rule_loader.CompiledRule):
-    each carries .regex, .title, .id, .confidence. Behaviorally identical to
-    scan_patterns (same severity-from-call-site, same description, same snippet,
-    same per-line/per-pattern emission order) but stamps the pack rule_id and
-    confidence onto every finding. Uses each rule's declared severity when
-    present, falling back to the call-site default_severity.
-
-    This function does NOT import rule_loader (KTD-14): it only consumes the
-    already-compiled rule objects the caller passes in.
-    """
     findings = []
     lines = content.split('\n')
+    rules = tuple(rules)
+    previous = None
+    matches = ()
     _t0 = time.monotonic()
     for i, line in enumerate(lines):
         # C2: coarse per-file budget check every N lines.
@@ -3615,24 +3609,23 @@ def scan_rule_patterns(content, rel_path, rules, category, default_severity, sca
                 findings.append(Finding(**budget_abort("scan_rule_patterns", scanner_name, rel_path, i,
                     len(lines), category, _SCAN_FILE_BUDGET_SEC)))
                 break
-        # C3: truncate instead of skip (same rationale as scan_patterns above).
-        if len(line) > MAX_LINE_LENGTH:
-            line = line[:MAX_LINE_LENGTH]
-        for rule in rules:
-            if rule.regex.search(line):
-                findings.append(Finding(
-                    scanner=scanner_name, severity=getattr(rule, "severity", None) or default_severity,
-                    title=rule.title,
-                    description=f"Matched in {category} scan",
-                    file=rel_path, line=i + 1,
-                    snippet=line.strip()[:120],
-                    category=category,
-                    rule_id=rule.id,
-                    confidence=rule.confidence,
-                    attacker=getattr(rule, "attacker", ""),
-                    boundary=getattr(rule, "boundary", ""),
-                    asset=getattr(rule, "asset", ""),
-                ))
+        if line != previous:
+            matches = matching_rules(rules, line, MAX_LINE_LENGTH)
+            previous = line
+        for rule, snippet in matches:
+            findings.append(Finding(
+                scanner=scanner_name, severity=getattr(rule, "severity", None) or default_severity,
+                title=rule.title,
+                description=f"Matched in {category} scan",
+                file=rel_path, line=i + 1,
+                snippet=snippet,
+                category=category,
+                rule_id=rule.id,
+                confidence=rule.confidence,
+                attacker=getattr(rule, "attacker", ""),
+                boundary=getattr(rule, "boundary", ""),
+                asset=getattr(rule, "asset", ""),
+            ))
     return findings
 
 

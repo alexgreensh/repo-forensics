@@ -7,12 +7,19 @@ visible medium scan-incomplete Finding.
 import sys
 
 
+_TITLE = "Scan incomplete: per-file time budget exceeded"
+
+
+def is_budget_abort(finding):
+    return finding.get("category") == "scan-incomplete" and finding.get("title") == _TITLE
+
+
 def budget_abort(func, scanner, rel_path, idx, total, category, budget):
     print(f"[forensics_core] {func}: per-file budget exceeded ({budget}s) scanning "
           f"{rel_path!r} at line {idx + 1} - aborting remainder of file", file=sys.stderr)
     return dict(
-        scanner=scanner, severity="medium",
-        title="Scan incomplete: per-file time budget exceeded",
+        scanner=scanner, severity="medium", evidence_class="direct",
+        title=_TITLE,
         description=(f"Per-file time budget ({budget}s) exceeded scanning {rel_path} "
                      f"at line {idx + 1} of {total} during {category} scan; "
                      f"remaining lines were not scanned."),

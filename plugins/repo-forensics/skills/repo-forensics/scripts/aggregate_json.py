@@ -14,11 +14,9 @@ import subprocess
 import sys
 import time
 
-# Make forensics_core importable so we can run the correlation engine on
-# aggregated findings. Without this step, Rules 1-19 in forensics_core.
-# correlate() never fire during a real scan — they previously only ran
-# from auto_scan.py's PostToolUse hook. See security review A5 (2026-04-05).
+# CLI and hook entry points both import sibling scanner modules.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _scan_budget import is_budget_abort
 
 SEVERITY_ORDER = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 VALID_EXIT_CODES = {0, 1, 2}
@@ -426,9 +424,7 @@ def build_coverage_gap_findings(coverage_status):
     return findings
 
 
-# Dependency findings do not follow the per-file scan_file coverage contract.
-# DAST can emit scan-incomplete when no sandbox is available, so its findings
-# must participate in coverage classification.
+# Dependency enrichment normally falls outside the per-file coverage contract.
 _NO_COVERAGE_SCANNER_NAMES = {"dependencies"}
 
 
@@ -508,11 +504,9 @@ def build_coverage_status(scanners, all_findings):
             overall = _worse_status(overall, "INCOMPLETE", status_rank)
             continue
 
-        # DAST and dependencies don't follow the scan_file contract; their own
-        # finding categories are findings, not coverage-honesty gaps.
+        # Even scanners outside the per-file contract can report an actual abort.
         if name in _NO_COVERAGE_SCANNER_NAMES:
-            per_scanner[name] = {"status": "COMPLETE", "reasons": []}
-            continue
+            findings = [f for f in findings if is_budget_abort(f)]
 
         reasons = []
         scanner_status = "COMPLETE"
@@ -791,6 +785,9 @@ def apply_evidence_caps(all_findings):
     """
     demoted = []
     for f in all_findings:
+        if is_budget_abort(f):
+            f.update(severity="medium", evidence_class="direct", confidence=_SEVERITY_CONFIDENCE["medium"])
+            continue
         ec = f.get("evidence_class", "")
         if ec not in ("inferred", "structural"):
             # direct or unknown -> no cap (backward compat).
@@ -959,6 +956,8 @@ _SAME_LINE_FAMILIES = {
 
 
 def _same_line_family(f):
+    if is_budget_abort(f):
+        return (f.get("scanner"), f["title"])
     return (_SAME_LINE_FAMILIES.get(f.get("rule_id") or "")
             or _SAME_LINE_FAMILIES.get(f.get("title") or "")
             or "title:" + (f.get("title") or ""))

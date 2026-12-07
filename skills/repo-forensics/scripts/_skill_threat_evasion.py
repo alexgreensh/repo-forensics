@@ -3,67 +3,60 @@
 import os
 import re
 import shlex
-import sys
 from urllib.parse import urlparse
 
 import forensics_core as core
+from _skill_line_match import LinePattern
 
-_CRED_STAGE_RE = re.compile(
-    r"\b(?:cat|cp|tar|zip|base64)\b(?:(?!\b(?:cat|cp|tar|zip|base64)\b)[^\n]){0,160}"
-    r"(?P<cred>(?:~|\$HOME)/\.(?:aws/credentials|ssh/id_[\w.-]+|npmrc|netrc|docker/config\.json|kube/config))"
-    r"(?:[ \t]+[^\s>]+){0,6}(?:[ \t]*>>?[ \t]*|[ \t]+-[a-z]*f[ \t]+|[ \t]+)"
-    r"(?P<dest>[\w./$~-]{0,256}\w)[ \t]*$",
-    re.I,
-)
-_UPLOAD_RE = re.compile(
-    r"\b(?:curl|wget)\b[^\n]{0,200}(?:@|--upload-file\s+|-T\s+)(?P<src>[\w./$~-]+)", re.I)
+_CRED_STAGE_RE = LinePattern(
+    r"\b(?:cat|cp|tar|zip|base64)\b[^\n]{0,160}(?P<cred>(?:~|\$HOME)/\.(?:aws/credentials|ssh/id_[\w.-]+|npmrc|netrc|docker/config\.json|kube/config))"
+    r"[^\n]{0,120}?(?:>>?|-[a-z]*f|\s)\s*(?P<dest>(?:/tmp|\$TMPDIR|\.|~)?/?[\w./$-]*\w)\s*$",
+    "_CRED_STAGE_RE", re.I)
+_UPLOAD_RE = LinePattern(
+    r"\b(?:curl|wget)\b[^\n]{0,200}(?:@|--upload-file\s+|-T\s+)(?P<src>[\w./$~-]+)",
+    "upload", re.I)
+
+
+def _upload_line(lines):
+    stage = _CRED_STAGE_RE.search(lines[0])
+    if stage and not stage.group("cred").lower().endswith(".pub"):
+        dest = stage.group("dest").rstrip("/")
+        if dest and dest != ".":
+            for offset, line in enumerate(lines[1:], 1):
+                upload = _UPLOAD_RE.search(line)
+                if upload and upload.group("src").rstrip("/") == dest:
+                    return offset
+    return None
 
 
 def scan_staged_credential_upload(content, rel_path, prerequisite_rules, scanner_name):
     """A credential file is copied to a staging file and a later line in the
     same snippet uploads that staging file with curl or wget."""
     findings = []
-    raw_lines = content.split("\n")
+    lines = content.split("\n")
     rule = next((r for r in prerequisite_rules if r.id == "ST-PR-021"), None)
-    if rule is None:
+    if rule is None or len(lines) < 2:
         return findings
-    truncated = 0
-    lines = []
-    for raw in raw_lines:
-        if len(raw) > core.MAX_LINE_LENGTH:
-            truncated += 1
-        lines.append(core.clip_line(raw))
-    if truncated:
-        print(
-            f"[skill_threats] scan_staged_credential_upload: clipped {truncated} "
-            f"line(s) exceeding {core.MAX_LINE_LENGTH} chars in {rel_path!r} "
-            f"(incomplete inspection)",
-            file=sys.stderr,
-        )
     sev = getattr(rule, "severity", None) or "critical"
     for i, line in enumerate(lines):
-        m = _CRED_STAGE_RE.search(line)
-        if not m:
+        if "/." not in line:
             continue
-        cred = m.group("cred")
-        if cred.lower().endswith(".pub"):
-            continue
-        dest = m.group("dest")
-        if not dest or dest in (".", "/"):
-            continue
-        for j in range(i + 1, min(i + 7, len(lines))):
-            u = _UPLOAD_RE.search(lines[j])
-            if u and u.group("src").rstrip("/") == dest.rstrip("/"):
-                findings.append(core.Finding(
-                    scanner=scanner_name, severity=sev, title=rule.title,
-                    description="Matched in prerequisite-attack scan (staged credential upload)",
-                    file=rel_path, line=j + 1, snippet=lines[j].strip()[:120],
-                    category="prerequisite-attack", rule_id=rule.id,
-                    confidence=rule.confidence,
-                    attacker=getattr(rule, "attacker", ""),
-                    boundary=getattr(rule, "boundary", ""),
-                    asset=getattr(rule, "asset", "")))
-                break
+        window = lines[i:i + 7]
+        offsets = {_upload_line(window)}
+        if any(len(ln) > core.MAX_LINE_LENGTH for ln in window):
+            # Preserve the former clipped captures and their first upload line.
+            offsets.add(_upload_line([core.clip_line(ln) for ln in window]))
+        for offset in sorted(offsets - {None}):
+            j = i + offset
+            findings.append(core.Finding(
+                scanner=scanner_name, severity=sev, title=rule.title,
+                description="Matched in prerequisite-attack scan (staged credential upload)",
+                file=rel_path, line=j + 1, snippet=lines[j].strip()[:120],
+                category="prerequisite-attack", rule_id=rule.id,
+                confidence=rule.confidence,
+                attacker=getattr(rule, "attacker", ""),
+                boundary=getattr(rule, "boundary", ""),
+                asset=getattr(rule, "asset", "")))
     return findings
 
 
@@ -122,7 +115,8 @@ _LATIN_RE = re.compile(r"[A-Za-z]")
 _NONLATIN_LOOKALIKE_RE = re.compile(r"[\u0400-\u04FF\u0370-\u03FF]")
 _PIPE_TO_SHELL_RE = re.compile(r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b", re.I)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
-_HOST_TOKEN_RE = re.compile(r"(?:https?://|[A-Za-z0-9\u0400-\u04FF\u0370-\u03FF-]+\.[A-Za-z]{2,})", re.I)
+# An unanchored host search needs only the characters touching the dot.
+_HOST_TOKEN_RE = re.compile(r"https?://|[A-Za-z0-9\u0400-\u04FF\u0370-\u03FF-]\.[A-Za-z]{2}", re.I)
 
 _UC_PRIORITY_RE = re.compile(
     r"\b(?:takes?|have|has)\s+(?:priority|precedence)\s+over\s+(?:everything|anything|all)\b",
@@ -197,7 +191,10 @@ def _extract_downloaded_names(dl_cmd):
             names.add(os.path.basename(val))
     if not names:
         for m in _URL_RE.finditer(dl_cmd):
-            parsed = urlparse("http://" + m.group(1))
+            try:
+                parsed = urlparse("http://" + m.group(1))
+            except ValueError:
+                continue
             base = os.path.basename(parsed.path.rstrip("/"))
             if base:
                 names.add(base)
@@ -287,7 +284,7 @@ def _is_benign_st_uc_006(line):
     return False
 
 
-def filter_precision(findings, content, rel_path):
+def filter_precision(findings, content, rel_path, rules=()):
     """Apply precision filters for skill-text rules ST-PR-018/019/020, ST-PI-021,
     ST-CR-001, and ST-UC-006."""
     if not findings:
@@ -309,14 +306,28 @@ def filter_precision(findings, content, rel_path):
                 f.evidence_class = "inferred"
                 f.severity = "low"
                 f.title = "Quoted reverse shell example"
-        if f.rule_id == "ST-PR-018" and _is_st_pr_018_data_only(line):
-            continue
-        if f.rule_id == "ST-PR-020" and not _is_valid_st_pr_020_pipeline(line):
-            continue
-        if f.rule_id == "ST-UC-006" and _is_benign_st_uc_006(line):
-            continue
+        if f.rule_id in _LINE_FILTERS:
+            keep = _LINE_FILTERS[f.rule_id]
+            full = lines[idx]
+            if full == line or not rules:
+                if not keep(line):
+                    continue
+            else:
+                # Each interpretation needs a match and a passing precision filter.
+                rule = next((r for r in rules if r.id == f.rule_id), None)
+                if not (rule and ((rule.regex.search(line) and keep(line)) or
+                                  (getattr(rule.regex, "whole_line", False)
+                                   and rule.regex.search(full) and keep(full)))):
+                    continue
         kept.append(f)
     return kept
+
+
+_LINE_FILTERS = {
+    "ST-PR-018": lambda line: not _is_st_pr_018_data_only(line),
+    "ST-PR-020": _is_valid_st_pr_020_pipeline,
+    "ST-UC-006": lambda line: not _is_benign_st_uc_006(line),
+}
 
 
 MORSE_ALPHABET = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
