@@ -1808,113 +1808,44 @@ def _gitignore_lists(repo_path, root, name, cache):
     return listed
 
 
-def walk_repo(repo_path, ignore_patterns=None, skip_dirs=None, skip_lockfiles=True, skip_binary=True):
+def walk_repo(repo_path, ignore_patterns=None, skip_dirs=None, skip_lockfiles=True, skip_binary=True, policy=None):
     """Generator that walks a repo respecting ignore rules.
     Yields (file_path, rel_path) tuples."""
-    if skip_dirs is None:
-        skip_dirs = _effective_skip_dirs(repo_path, IGNORE_DIRS)
-    if ignore_patterns is None:
-        ignore_patterns = load_ignore_patterns(repo_path)
-
-    gitignores = {}
-    skip_build_output = build_output_skip_enabled()
+    if policy is None:
+        from _walk_policy import WalkPolicy
+        policy = WalkPolicy(
+            sys.modules[__name__], repo_path, ignore_patterns=ignore_patterns,
+            skip_dirs=skip_dirs, skip_lockfiles=skip_lockfiles, apply_size_cap=True,
+        )
     for root, dirs, files in os.walk(repo_path, followlinks=False):
-        dirs[:] = [d for d in dirs if d not in skip_dirs
-                   and not (skip_build_output
-                            and is_ignored_build_output(repo_path, root, d, gitignores))]
-
+        dirs[:] = [d for d in dirs if not policy.is_excluded_dir(root, d)]
         for filename in files:
-            if skip_lockfiles and filename in LOCKFILES:
-                continue
-            if skip_build_output and is_ignored_build_file(repo_path, root, filename, gitignores):
-                continue
-
             file_path = os.path.join(root, filename)
-
-            # Skip symlinks to prevent traversal outside repo
-            if os.path.islink(file_path):
+            if policy.is_excluded_file(file_path, check_parents=False):
                 continue
-
-            if should_ignore(file_path, repo_path, ignore_patterns):
-                continue
-
-            try:
-                if os.path.getsize(file_path) > MAX_FILE_SIZE_MB * 1024 * 1024:
-                    continue
-            except OSError:
-                continue
-
             if skip_binary and is_binary_file(file_path):
                 continue
-
-            rel_path = os.path.relpath(file_path, repo_path)
-            yield file_path, rel_path
+            yield file_path, os.path.relpath(file_path, repo_path)
 
 
 def walk_aux(repo_path, ignore_patterns=None, skip_dirs=None, *,
-             apply_size_cap=False, reach_pycache=False, skip_lockfiles=True):
-    """Auxiliary walk for the binary-reaching scanners (oversize, bytecode,
-    archive). Yields (file_path, rel_path).
-
-    Unlike walk_repo this NEVER skips files by BINARY_EXTENSIONS — these
-    scanners do their own byte-level inspection — and it makes two of
-    walk_repo's hard-coded behaviours explicit per call:
-
-    - apply_size_cap: when False (the default for these scanners), files larger
-      than MAX_FILE_SIZE_MB are STILL yielded. walk_repo skips them
-      unconditionally (the `os.path.getsize(...) > cap: continue` guard) so an
-      attacker pads a payload past 10 MB to fall off every scanner's radar. The
-      oversize/bytecode/archive scanners MUST see those files (the headline
-      blind spot in the origin audit).
-    - reach_pycache: when True, the __pycache__ directory is traversed. It is in
-      IGNORE_DIRS and therefore invisible to walk_repo; the bytecode scanner
-      needs it.
-
-    Symlinks are still refused (traversal safety), lockfiles still skipped by
-    default, and .forensicsignore patterns are still honoured.
-    """
-    if skip_dirs is None:
-        skip_dirs = set(_effective_skip_dirs(repo_path, IGNORE_DIRS))
-        if reach_pycache:
-            skip_dirs.discard('__pycache__')
-    if ignore_patterns is None:
-        ignore_patterns = load_ignore_patterns(repo_path)
-
-    gitignores = {}
-    skip_build_output = build_output_skip_enabled()
+             apply_size_cap=False, reach_pycache=False, skip_lockfiles=True, policy=None):
+    """Auxiliary walk for binary-reaching scanners (oversize, bytecode, archive).
+    Yields (file_path, rel_path) in deterministic sorted order using WalkPolicy."""
+    if policy is None:
+        from _walk_policy import WalkPolicy
+        policy = WalkPolicy(
+            sys.modules[__name__], repo_path, ignore_patterns=ignore_patterns,
+            skip_dirs=skip_dirs, skip_lockfiles=skip_lockfiles,
+            apply_size_cap=apply_size_cap, reach_pycache=reach_pycache,
+        )
     for root, dirs, files in os.walk(repo_path, followlinks=False):
-        # Deterministic order: os.walk yields readdir order (filesystem-dependent),
-        # and these scanners enforce global budgets over the walk — which file a
-        # fan-out decoy starves must not depend on inode layout, or the fail-loud
-        # "budget exhausted" naming becomes nondeterministic.
-        dirs[:] = sorted(d for d in dirs if d not in skip_dirs
-                         and not (skip_build_output
-                                  and is_ignored_build_output(repo_path, root, d, gitignores)))
-
+        dirs[:] = sorted(d for d in dirs if not policy.is_excluded_dir(root, d))
         for filename in sorted(files):
-            if skip_lockfiles and filename in LOCKFILES:
-                continue
-            if skip_build_output and is_ignored_build_file(repo_path, root, filename, gitignores):
-                continue
-
             file_path = os.path.join(root, filename)
-
-            # Skip symlinks to prevent traversal outside repo
-            if os.path.islink(file_path):
+            if policy.is_excluded_file(file_path, check_parents=False):
                 continue
-
-            if should_ignore(file_path, repo_path, ignore_patterns):
-                continue
-
-            if apply_size_cap:
-                try:
-                    if os.path.getsize(file_path) > MAX_FILE_SIZE_MB * 1024 * 1024:
-                        continue
-                except OSError:
-                    continue
-
-            rel_path = os.path.relpath(file_path, repo_path)
-            yield file_path, rel_path
+            yield file_path, os.path.relpath(file_path, repo_path)
 
 
 # --- Raw-content Trifecta Scanner ---

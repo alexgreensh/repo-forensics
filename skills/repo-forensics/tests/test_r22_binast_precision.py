@@ -30,19 +30,27 @@ MACHO_ARM64_LE = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0,
 MACHO_64_BE = struct.pack(">IIIIIIII", 0xFEEDFACF, 0x01000007, 0, 2, 0, 0, 0, 0)
 MACHO_32_LE = struct.pack("<IIIIIII", 0xFEEDFACE, 7, 0, 2, 0, 0, 0)
 MACHO_32_BE = struct.pack(">IIIIIII", 0xFEEDFACE, 18, 0, 2, 0, 0, 0)
-# Universal (fat) Mach-O headers with structurally valid architecture tables (nfat_arch = 2).
+# Universal (fat) Mach-O headers with structurally valid aligned architecture tables and thin slices.
 def _make_fat32(endian):
-    hdr = struct.pack(f"{endian}II", 0xCAFEBABE, 2)
-    a1 = struct.pack(f"{endian}IIIII", 0x0100000C, 0, 48, 16, 12)
-    a2 = struct.pack(f"{endian}IIIII", 0x01000007, 0, 64, 16, 12)
-    return hdr + a1 + a2 + bytes(32)
+    step = 4096
+    buf = bytearray(3 * step)
+    struct.pack_into(f"{endian}II", buf, 0, 0xCAFEBABE, 2)
+    struct.pack_into(f"{endian}IIIII", buf, 8, 0x0100000C, 0, step, len(MACHO_ARM64_LE), 12)
+    struct.pack_into(f"{endian}IIIII", buf, 28, 0x01000007, 0, 2 * step, len(MACHO_64_BE), 12)
+    buf[step:step + len(MACHO_ARM64_LE)] = MACHO_ARM64_LE
+    buf[2 * step:2 * step + len(MACHO_64_BE)] = MACHO_64_BE
+    return bytes(buf)
 
 
 def _make_fat64(endian):
-    hdr = struct.pack(f"{endian}II", 0xCAFEBABF, 2)
-    a1 = struct.pack(f"{endian}IIQQII", 0x0100000C, 0, 72, 16, 12, 0)
-    a2 = struct.pack(f"{endian}IIQQII", 0x01000007, 0, 88, 16, 12, 0)
-    return hdr + a1 + a2 + bytes(32)
+    step = 4096
+    buf = bytearray(3 * step)
+    struct.pack_into(f"{endian}II", buf, 0, 0xCAFEBABF, 2)
+    struct.pack_into(f"{endian}IIQQII", buf, 8, 0x0100000C, 0, step, len(MACHO_ARM64_LE), 12, 0)
+    struct.pack_into(f"{endian}IIQQII", buf, 40, 0x01000007, 0, 2 * step, len(MACHO_64_BE), 12, 0)
+    buf[step:step + len(MACHO_ARM64_LE)] = MACHO_ARM64_LE
+    buf[2 * step:2 * step + len(MACHO_64_BE)] = MACHO_64_BE
+    return bytes(buf)
 
 
 MACHO_FAT32_BE = _make_fat32(">")

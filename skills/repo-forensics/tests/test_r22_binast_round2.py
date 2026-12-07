@@ -39,17 +39,20 @@ def _pe(extra=b""):
     return bytes(dos) + b"PE\x00\x00" + bytes(64) + extra
 
 
-def _fat_macho32(n_slices, endian=">", payload_per_slice=16):
-    """Build a structurally valid 32-bit fat Mach-O container (inert bytes)."""
+def _fat_macho32(n_slices, endian=">", align=12):
+    """Build a structurally valid 32-bit fat Mach-O container with aligned thin slices."""
+    step = 1 << align
     table_end = 8 + n_slices * 20
-    entries = []
-    offset = table_end
+    first_off = ((table_end + step - 1) // step) * step
+    buf = bytearray(first_off + n_slices * step)
+    struct.pack_into(f"{endian}II", buf, 0, 0xCAFEBABE, n_slices)
     for i in range(n_slices):
         cputype = 0x0100000C if i % 2 == 0 else 0x01000007  # arm64 / x86_64
-        entries.append(struct.pack(f"{endian}IIIII", cputype, 0, offset, payload_per_slice, 12))
-        offset += payload_per_slice
-    header = struct.pack(f"{endian}II", 0xCAFEBABE, n_slices)
-    return header + b"".join(entries) + bytes(n_slices * payload_per_slice)
+        sl_off = first_off + i * step
+        thin = struct.pack("<IIIIIIII", 0xFEEDFACF, cputype, 0, 2, 0, 0, 0, 0)
+        struct.pack_into(f"{endian}IIIII", buf, 8 + i * 20, cputype, 0, sl_off, len(thin), align)
+        buf[sl_off:sl_off + len(thin)] = thin
+    return bytes(buf)
 
 
 def _java_class(major=61):
@@ -317,10 +320,17 @@ class TestFinding6MachOJavaStructure:
             + struct.pack(">IIIII", 0x0100000C, 0, offset1, size, 12)
             + struct.pack(">IIIII", 0x01000007, 0, offset2, size, 12)
         )
-        wav = b"RIFF" + struct.pack("<I", 140 * 1024) + b"WAVE" + bytes(32) + fat_hdr
-        wav = wav + bytes(offset2 + size + 44 - len(wav))
+        wav = bytearray(offset2 + size + 44)
+        wav[0:4] = b"RIFF"
+        struct.pack_into("<I", wav, 4, 140 * 1024)
+        wav[8:12] = b"WAVE"
+        wav[44:44 + len(fat_hdr)] = fat_hdr
+        thin1 = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0)
+        thin2 = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 0, 2, 0, 0, 0, 0)
+        wav[44 + offset1:44 + offset1 + len(thin1)] = thin1
+        wav[44 + offset2:44 + offset2 + len(thin2)] = thin2
         p = tmp_path / "clip.wav"
-        p.write_bytes(wav)
+        p.write_bytes(bytes(wav))
         findings = scan_binary.scan_audio_steganography(str(p), "clip.wav")
         assert any(f.severity == "critical" and f.category == "audio-steganography" for f in findings)
 

@@ -906,7 +906,7 @@ class ObfuscationVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def scan_file(file_path, rel_path, budget=None):
+def scan_file(file_path, rel_path, budget=None, policy=None):
     """Run AST analysis on a single Python file.
 
     `budget`: optional shared scan_decode budget (see main()). When None the
@@ -944,7 +944,7 @@ def scan_file(file_path, rel_path, budget=None):
     visitor = ObfuscationVisitor(rel_path, source_lines, budget=budget)
     visitor.bind(tree)
     visitor.visit(tree)
-    visitor.findings.extend(_ast_launch_checks.check(tree, rel_path, source_lines, file_path=file_path))
+    visitor.findings.extend(_ast_launch_checks.check(tree, rel_path, source_lines, file_path=file_path, policy=policy))
     try:
         if _context_gate.classify_file_context(rel_path, source).is_test_fixture:
             for finding in visitor.findings:
@@ -980,10 +980,12 @@ def main():
     except Exception:
         budget = None
 
-    for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=True):
+    from _walk_policy import WalkPolicy
+    policy = WalkPolicy(core, repo_path, ignore_patterns=ignore_patterns, apply_size_cap=True)
+    for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=False, policy=policy):
         if not file_path.endswith('.py'):
             continue
-        findings = scan_file(file_path, rel_path, budget=budget)
+        findings = scan_file(file_path, rel_path, budget=budget, policy=policy)
         all_findings.extend(findings)
 
     core.output_findings(all_findings, args.format, SCANNER_NAME)
