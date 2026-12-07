@@ -9,8 +9,12 @@ from urllib.parse import urlparse
 import forensics_core as core
 
 _CRED_STAGE_RE = re.compile(
-    r"\b(?:cat|cp|tar|zip|base64)\b[^\n]{0,160}(?P<cred>(?:~|\$HOME)/\.(?:aws/credentials|ssh/id_[\w.-]+|npmrc|netrc|docker/config\.json|kube/config))"
-    r"[^\n]{0,120}?(?:>>?|-[a-z]*f|\s)\s*(?P<dest>(?:/tmp|\$TMPDIR|\.|~)?/?[\w./$-]*\w)\s*$", re.I)
+    r"\b(?:cat|cp|tar|zip|base64)\b(?:(?!\b(?:cat|cp|tar|zip|base64)\b)[^\n]){0,160}"
+    r"(?P<cred>(?:~|\$HOME)/\.(?:aws/credentials|ssh/id_[\w.-]+|npmrc|netrc|docker/config\.json|kube/config))"
+    r"(?:[ \t]+[^\s>]+){0,6}(?:[ \t]*>>?[ \t]*|[ \t]+-[a-z]*f[ \t]+|[ \t]+)"
+    r"(?P<dest>[\w./$~-]{0,256}\w)[ \t]*$",
+    re.I,
+)
 _UPLOAD_RE = re.compile(
     r"\b(?:curl|wget)\b[^\n]{0,200}(?:@|--upload-file\s+|-T\s+)(?P<src>[\w./$~-]+)", re.I)
 

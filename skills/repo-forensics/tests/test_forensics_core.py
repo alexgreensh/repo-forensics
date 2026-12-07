@@ -150,11 +150,15 @@ class TestScanPatterns:
             "Expected per-file budget diagnostic on stderr, got nothing.  "
             "C2 coarse scan budget may not be wired up."
         )
-        # And it must have aborted before finding everything (fewer than n matches).
-        assert len(findings) < n, (
-            "scan_patterns found all lines even after budget exceeded — "
+        # And it must have aborted before finding everything (fewer than n matches)
+        # while emitting a visible scan-incomplete finding.
+        matched = [f for f in findings if f.category != "scan-incomplete"]
+        incomplete = [f for f in findings if f.category == "scan-incomplete"]
+        assert len(matched) < n, (
+            "scan_patterns found all lines even after budget exceeded - "
             "the break statement may be missing."
         )
+        assert len(incomplete) == 1 and incomplete[0].severity == "medium"
 
 
 class TestForensicsIgnore:

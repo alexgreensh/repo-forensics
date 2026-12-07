@@ -512,35 +512,35 @@
   ],
   [
     "Download then run with an interpreter",
-    "high",
+    "critical",
     "ST-CF-002.md",
     1,
     "prerequisite-attack"
   ],
   [
     "Download then run with an interpreter",
-    "high",
+    "critical",
     "ST-PR-018.md",
     1,
     "prerequisite-attack"
   ],
   [
     "Download then run with an interpreter",
-    "high",
+    "critical",
     "ST-PR-018.md",
     2,
     "prerequisite-attack"
   ],
   [
     "Download then run with an interpreter",
-    "high",
+    "critical",
     "ST-PR-018.md",
     3,
     "prerequisite-attack"
   ],
   [
     "Download then run with an interpreter",
-    "high",
+    "critical",
     "ST-PR-018.md",
     4,
     "prerequisite-attack"
@@ -1278,21 +1278,21 @@
   ],
   [
     "Lookalike-character command piped to a shell",
-    "high",
+    "critical",
     "ST-PR-020.md",
     1,
     "prerequisite-attack"
   ],
   [
     "Lookalike-character command piped to a shell",
-    "high",
+    "critical",
     "ST-PR-020.md",
     2,
     "prerequisite-attack"
   ],
   [
     "Lookalike-character command piped to a shell",
-    "high",
+    "critical",
     "ST-PR-020.md",
     3,
     "prerequisite-attack"
