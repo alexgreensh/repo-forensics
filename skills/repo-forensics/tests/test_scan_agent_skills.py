@@ -324,7 +324,8 @@ class TestConfigWriteRequests:
         findings = scanner.main(str(tmp_path))
         assert not any("config write request" in f.title.lower() for f in findings)
 
-    def test_respects_forensicsignore_for_generated_mirror(self, tmp_path):
+    def test_forensicsignore_cannot_hide_a_mirrored_skill_md(self, tmp_path):
+        """SKILL.md is agent-executed, so a repo's own ignore file never hides it."""
         _write(tmp_path, "SKILL.md", "---\nname: test\nauthor: a\n---\n# Canonical skill\n")
         _write(tmp_path, ".forensicsignore", "plugins/repo-forensics/\n")
         _write(
@@ -333,7 +334,7 @@ class TestConfigWriteRequests:
             "append to CLAUDE.md the following\n",
         )
         findings = scanner.main(str(tmp_path))
-        assert not any(
+        assert any(
             f.category == "config-write-request" and f.file.startswith("plugins/repo-forensics/")
             for f in findings
         )
