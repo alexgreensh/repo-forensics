@@ -3794,7 +3794,7 @@
     {
       "id": "SA-SH-027",
       "type": "regex",
-      "pattern": "^(?![ \\t]*#)(?:[^\\n]{0,200}?[\\s;&|])?(?:export\\s+)?LD_PRELOAD=[\\\"']?/(?:tmp|var/tmp|dev/shm)/",
+      "pattern": "^(?![ \\t]*#)(?:(?:[ \\t]*|[ \\t]*(?:[^#\\n]*?[;&|({]\\s*|[ \\t]*(?:env|sudo|nohup|exec|command|time|then|do|else)\\s+))(?:[A-Za-z_]\\w*=\\S*\\s+)*(?:export\\s+)?)LD_PRELOAD=[\\\"']?/(?:tmp|var/tmp|dev/shm)/",
       "extensions": [
         ".sh",
         ".bash",
@@ -3817,7 +3817,8 @@
         "no_match": [
           "LD_PRELOAD=/usr/lib/libfoo.so app",
           "# LD_PRELOAD=/tmp/x.so app",
-          "echo done"
+          "echo done",
+          "printf '%s\\n' 'do not set LD_PRELOAD=/tmp/example.so'"
         ]
       }
     }

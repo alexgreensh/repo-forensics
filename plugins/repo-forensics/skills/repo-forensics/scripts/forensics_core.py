@@ -3601,8 +3601,8 @@ def scan_rule_patterns(content, rel_path, rules, category, default_severity, sca
     each carries .regex, .title, .id, .confidence. Behaviorally identical to
     scan_patterns (same severity-from-call-site, same description, same snippet,
     same per-line/per-pattern emission order) but stamps the pack rule_id and
-    confidence onto every finding. Severity stays the call-site default to
-    preserve parity with the pre-extraction tuple-list scanners.
+    confidence onto every finding. Uses each rule's declared severity when
+    present, falling back to the call-site default_severity.
 
     This function does NOT import rule_loader (KTD-14): it only consumes the
     already-compiled rule objects the caller passes in.
@@ -3627,7 +3627,7 @@ def scan_rule_patterns(content, rel_path, rules, category, default_severity, sca
         for rule in rules:
             if rule.regex.search(line):
                 findings.append(Finding(
-                    scanner=scanner_name, severity=default_severity,
+                    scanner=scanner_name, severity=getattr(rule, "severity", None) or default_severity,
                     title=rule.title,
                     description=f"Matched in {category} scan",
                     file=rel_path, line=i + 1,

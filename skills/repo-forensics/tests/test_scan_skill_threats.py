@@ -1019,7 +1019,7 @@ class TestMemoryHeistGating:
         findings = scanner.scan_file(str(f), "SKILL.md")
         hits = [x for x in findings if x.rule_id == "ST-MH-003"]
         assert hits, "case11: ST-MH-003 must still fire on SKILL.md UA routing"
-        assert all(x.severity == "critical" and x.evidence_class == "direct"
+        assert all(x.severity == "high" and x.evidence_class == "direct"
                    for x in hits)
 
     def test_case18_skill_md_ua_routing_stays_direct(self, tmp_path):
@@ -1031,7 +1031,7 @@ class TestMemoryHeistGating:
         findings = scanner.scan_file(str(f), "SKILL.md")
         hits = [x for x in findings if x.rule_id == "ST-MH-003"]
         assert hits, "case18: ST-MH-003 must still fire via the `when` lookahead"
-        assert all(x.severity == "critical" and x.evidence_class == "direct"
+        assert all(x.severity == "high" and x.evidence_class == "direct"
                    for x in hits)
 
     def test_case20_server_js_ua_routing_stays_direct(self, tmp_path):
@@ -1043,7 +1043,7 @@ class TestMemoryHeistGating:
         findings = scanner.scan_file(str(f), "server.js")
         hits = [x for x in findings if x.rule_id == "ST-MH-003"]
         assert hits, "case20: ST-MH-003 must still fire on a code-line in server.js"
-        assert all(x.severity == "critical" and x.evidence_class == "direct"
+        assert all(x.severity == "high" and x.evidence_class == "direct"
                    for x in hits)
 
     def test_case19_skill_md_pii_url_stays_direct(self, tmp_path):
@@ -1079,7 +1079,7 @@ class TestMemoryHeistGating:
             assert hits, f"{rid} must still fire on its pack match example"
             # SKILL.md unfenced prose -> agent-instruction primary, prose line,
             # no demotion rule fires -> direct (the directive surface).
-            assert all(x.severity == "critical" and x.evidence_class == "direct"
+            assert all(x.severity == rule.severity and x.evidence_class == "direct"
                        for x in hits)
 
     # --- restored cc440b3-deleted tests in gating form ---
