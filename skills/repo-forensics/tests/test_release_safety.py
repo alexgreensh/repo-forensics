@@ -106,15 +106,11 @@ def _build_release_fixture_repo(
     # Copy minimal skill runtime scripts required by verify_install.py --verify and --verify-signature.
     skill_scripts = repo / "skills" / "repo-forensics" / "scripts"
     skill_scripts.mkdir(parents=True)
-    for name in (
-        "verify_install.py",
-        "forensics_core.py",
-        "_safe_exec.py",
-        "_proc_group.py",
-        "_scheduler_home.py",
-        "_ed25519.py",
-        "refresh_controller.py",
-    ):
+    # Every private helper module comes along: forensics_core imports new ones
+    # as features land, and a hand-kept list silently goes stale.
+    names = {"verify_install.py", "forensics_core.py", "refresh_controller.py"}
+    names.update(p.name for p in SCRIPTS_DIR.glob("_*.py"))
+    for name in sorted(names):
         src = SCRIPTS_DIR / name
         if src.is_file():
             shutil.copy2(src, skill_scripts / name)
