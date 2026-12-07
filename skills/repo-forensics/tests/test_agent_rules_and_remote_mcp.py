@@ -417,6 +417,10 @@ def test_gap3_benign_https_saas_mcp_with_own_token_not_high(tmp_path):
     vscode_hi = _high_or_crit(findings, ".vscode/mcp.json")
     assert not cursor_hi, f"Benign HTTPS SaaS / loopback MCP server should stay MEDIUM or lower: {cursor_hi}"
     assert not vscode_hi, f"Official GitHub MCP server with GITHUB_TOKEN over HTTPS should stay MEDIUM or lower: {vscode_hi}"
+    # A normal SaaS setup must not push the scan to a WARN verdict.
+    above_low = [f for f in findings if f.get("category") == "mcp-remote-header-secret"
+                 and f.get("severity") not in ("low", "info")]
+    assert not above_low, f"Own-service token over HTTPS should be LOW: {above_low}"
 
 
 def test_gap1_subagent_frontmatter_edge_cases():

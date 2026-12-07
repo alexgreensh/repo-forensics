@@ -174,9 +174,11 @@ def scan_remote_mcp_config(rel_path, content, scanner_name="mcp_security"):
                         category="mcp-remote-header-secret",
                     ))
                 elif scheme == "https":
+                    # A service's own token over https is the normal SaaS MCP setup
+                    # (Linear, GitHub Copilot); LOW keeps it visible without a WARN verdict.
                     findings.append(core.Finding(
                         scanner=scanner_name,
-                        severity="medium",
+                        severity="low",
                         title=f"Remote MCP Header Interpolates Env Secret Over HTTPS: '{var_name}'",
                         description=(
                             f"Server '{server_name}' interpolates env var '{var_name}' in header "
