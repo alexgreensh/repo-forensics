@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 import rule_loader
 import _context_gate
+import _skill_threat_filters
 from _shared_patterns import EXFIL_VERBS_RE, SKILL_CONFIG_FILES
 
 SCANNER_NAME = "skill_threats"
@@ -641,7 +642,6 @@ def scan_unicode_smuggling(content, rel_path):
 
         # Homoglyph detection handled below for all files (code, strings, comments, docs)
 
-    import _skill_threat_filters
     findings.extend(_skill_threat_filters.scan_homoglyphs(
         content, rel_path, HOMOGLYPHS, ext in UNICODE_CODE_EXTS, SCANNER_NAME
     ))
@@ -1956,7 +1956,6 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
         findings.extend(scan_rules(content, rel_path, EXFIL_RULES_LOW, "credential-exfiltration", "low"))
         findings.extend(scan_rules(content, rel_path, EXFIL_RULES_OTHER, "credential-exfiltration", "critical"))
         # Cat 5: Persistence
-        import _skill_threat_filters
         findings.extend(_skill_threat_filters.adjust_st_pe_005(
             scan_rules(content, rel_path, PERSISTENCE_RULES, "persistence", "high"), content))
         # Cat 6: Scope escalation
@@ -1974,7 +1973,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
 
     # Cat 4b: Credential-path directives (agent instruction files + text files)
     if is_agent_instruction_file or ext in text_exts:
-        findings.extend(scan_rules(content, rel_path, CREDENTIAL_PATH_RULES, "credential-path-directive", "high"))
+        findings.extend(_skill_threat_filters.filter_credential_path_findings(scan_rules(content, rel_path, CREDENTIAL_PATH_RULES, "credential-path-directive", "high"), content))
 
     # Cat 8: IOCs (all files)
     findings.extend(scan_known_iocs(content, rel_path))
@@ -2015,7 +2014,6 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
 
     # Cat 14: Sub-agent spawn detection (DeepMind Agent Traps, March 2026)
     if ext in text_exts or ext in code_exts:
-        import _skill_threat_filters
         findings.extend(_skill_threat_filters.filter_st_sa_001(
             scan_rules(content, rel_path, SUB_AGENT_SPAWN_RULES, "sub-agent-spawn", "high"), content))
 

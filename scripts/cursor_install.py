@@ -87,6 +87,7 @@ MANIFEST_FILES = (
     "skills/repo-forensics/scripts/hook_adapter.py",
     "skills/repo-forensics/scripts/ioc_manager.py",
     "skills/repo-forensics/scripts/safe_cache.py",
+    "skills/repo-forensics/scripts/_redact.py",
     "skills/repo-forensics/scripts/_ed25519.py",
     "skills/repo-forensics/scripts/pypi_pins.py",
     "skills/repo-forensics/scripts/_safe_exec.py",

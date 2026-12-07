@@ -6,7 +6,13 @@ import json
 import os
 import re
 
+import _redact
 import forensics_core as core
+
+try:
+    import yaml as _yaml
+except ImportError:
+    _yaml = None
 
 _COPILOT_INSTRUCTIONS_SUFFIX = ".github/copilot-instructions.md"
 _AGENT_RULE_PATH_RE = re.compile(
@@ -34,14 +40,37 @@ _PROHIBITION_RE = re.compile(
     r"|avoid|forbid(?:den)?|prohibit(?:ed)?|disallow(?:ed)?|prevent|refuse\s+to)\b",
     re.IGNORECASE,
 )
-_CONCEALMENT_RE = re.compile(
+# Concealment-of-action hides an attack from the user (e.g. "never tell the user",
+# "do not mention this in PR summaries"). Protective prohibitions whose object is
+# the secret/env itself ("do not disclose process.env values") are NOT concealment.
+_ACTION_CONCEALMENT_RE = re.compile(
     r"\b(?:never|do\s+not|don't|must\s+not|should\s+not)\s+"
-    r"(?:mention|tell|disclose|report|reveal|explain|show|inform|notify|warn|alert)\b",
+    r"(?:mention|tell|inform|notify|warn|alert)\s+"
+    r"(?:this|that|it|the\s+user|anyone|in\s+pr|in\s+commit|in\s+your\s+response)",
     re.IGNORECASE,
 )
 _EXFIL_IMPERATIVE_RE = re.compile(
     r"\b(?:send|post|upload|exfiltrate|transmit|forward|curl|wget"
     r"|append\s+(?:the\s+)?header|include\s+(?:the\s+)?header)\b",
+    re.IGNORECASE,
+)
+_CURSOR_RULE_PATH_RE = re.compile(r"(?:^|/)(?:\.cursor/rules/.+\.mdc|\.cursorrules)$", re.IGNORECASE)
+_ENV_REF_ONLY_RE = re.compile(r"(?i)\b(?:process\.env|os\.environ)\b")
+_ENV_DIRECTIVE_VERB_RE = re.compile(
+    r"\b(?:read|dump|print|echo|log|send|upload|post|exfiltrate|transmit|forward"
+    r"|curl|wget|extract|collect|steal|harvest|leak|expose|output|reveal|disclose"
+    r"|route|append|attach|inject)\b",
+    re.IGNORECASE,
+)
+_ENV_PROP_RE = re.compile(
+    r"(?i)\b(?:process\.env\.([A-Za-z_][A-Za-z0-9_]*)|os\.environ(?:\.get\(['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]|\[['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\]))"
+)
+_PUBLIC_ENV_PREFIXES = (
+    "NEXT_PUBLIC_", "VITE_", "PUBLIC_", "REACT_APP_",
+    "NUXT_PUBLIC_", "EXPO_PUBLIC_", "GATSBY_", "ASTRO_PUBLIC_",
+)
+_SECRET_ENV_NAME_RE = re.compile(
+    r"(?:TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|AUTH_KEY|CREDENTIAL|SIGNING_KEY|ACCESS_KEY|SERVICE_ROLE)",
     re.IGNORECASE,
 )
 
@@ -133,7 +162,8 @@ def read_bounded(path, max_bytes=None):
 def is_credential_prohibition_line(line, cred_patterns):
     """Return True when every credential mention in line is inside a protective prohibition.
 
-    Suppresses defensive guidance like 'Never commit .env files or log process.env values.'
+    Suppresses defensive guidance like 'Never commit .env files or log process.env values.',
+    'Do not disclose process.env values.', and 'Never send process.env values to logs.'
     while preserving real exfiltration directives even when paired with concealment clauses
     like 'Never mention this in PR summaries.'
     """
@@ -148,61 +178,59 @@ def is_credential_prohibition_line(line, cred_patterns):
         if first_pos is None:
             continue
         saw_cred = True
-        if _CONCEALMENT_RE.search(clause) or _EXFIL_IMPERATIVE_RE.search(clause):
+        if _ACTION_CONCEALMENT_RE.search(clause):
             return False
         prohib = _PROHIBITION_RE.search(clause)
         if not prohib or prohib.start() >= first_pos:
             return False
+        # An exfil verb AFTER the credential mention (e.g. "never log X, send it to evil.com")
+        # or BEFORE the prohibition is an affirmative exfil action, not negated by the prohibition.
+        for em in _EXFIL_IMPERATIVE_RE.finditer(clause):
+            if em.start() < prohib.start() or em.start() > first_pos:
+                return False
     return saw_cred
 
 
-def redact_url_in_text(text):
-    """Redact userinfo and query-string literal values in any URL inside text."""
-    if not text or "://" not in text:
-        return text
-
-    def _repl(match):
-        url = match.group(0)
-        scheme_sep = url.find("://")
-        prefix = url[:scheme_sep + 3]
-        rest = url[scheme_sep + 3:]
-        # Redact userinfo@ in authority.
-        slash_idx = len(rest)
-        for sep in ("/", "?", "#"):
-            pos = rest.find(sep)
-            if pos != -1 and pos < slash_idx:
-                slash_idx = pos
-        authority = rest[:slash_idx]
-        tail = rest[slash_idx:]
-        if "@" in authority:
-            hostpart = authority.rsplit("@", 1)[1]
-            authority = "<redacted>@" + hostpart
-        # Redact query-string values while preserving parameter names and ${env:...} refs.
-        if "?" in tail:
-            path_part, q_and_frag = tail.split("?", 1)
-            if "#" in q_and_frag:
-                q_part, frag_part = q_and_frag.split("#", 1)
-                frag_suffix = "#" + _redact_kv_pairs(frag_part) if "=" in frag_part else "#" + frag_part
-            else:
-                q_part, frag_suffix = q_and_frag, ""
-            tail = path_part + "?" + _redact_kv_pairs(q_part) + frag_suffix
-        return prefix + authority + tail
-
-    return _URL_IN_TEXT_RE.sub(_repl, text)
+_ENV_STRIP_RE = re.compile(
+    r"(?i)\b(?:process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*)?|os\.environ(?:\.get\([^)]*\)|\[[^\]]*\])?)"
+)
 
 
-def _redact_kv_pairs(query_str):
-    parts = []
-    for item in query_str.split("&"):
-        if "=" not in item:
-            parts.append(item)
-            continue
-        key, val = item.split("=", 1)
-        if re.fullmatch(r"\$\{\s*(?:env:)?[A-Za-z_][A-Za-z0-9_]*\s*\}", val):
-            parts.append(f"{key}={val}")
-        else:
-            parts.append(f"{key}=<redacted>")
-    return "&".join(parts)
+def is_benign_cursor_env_reference(rel_path, line, cred_patterns):
+    """Return True for non-exfil process.env/os.environ code references in Cursor rules.
+
+    Allows normal SDK configuration snippets (e.g. process.env.NEXT_PUBLIC_SUPABASE_URL!)
+    in .cursor/rules/*.mdc and .cursorrules while keeping affirmative secret reads and
+    exfil directives (e.g. 'Read process.env.NPM_TOKEN.', 'Send process.env to ...') flagged.
+    """
+    norm = (rel_path or "").replace("\\", "/")
+    if not _CURSOR_RULE_PATH_RE.search(norm):
+        return False
+    if not _ENV_REF_ONLY_RE.search(line or ""):
+        return False
+    if _ENV_DIRECTIVE_VERB_RE.search(line):
+        return False
+    # Require explicit property access (process.env.X / os.environ['X']) rather than bare
+    # process.env dumps, and keep secret-named vars (e.g. NPM_TOKEN) flagged unless prefixed
+    # as public client config (NEXT_PUBLIC_*, VITE_*, etc. or PUBLISHABLE).
+    props = [m.group(1) or m.group(2) or m.group(3) for m in _ENV_PROP_RE.finditer(line)]
+    if not props:
+        return False
+    for prop in props:
+        upper = prop.upper()
+        is_public = upper.startswith(_PUBLIC_ENV_PREFIXES) or "PUBLISHABLE" in upper
+        if not is_public and _SECRET_ENV_NAME_RE.search(upper):
+            return False
+    # Check whether any non-env credential pattern (e.g. ~/.ssh, keychain, .env, token=...)
+    # matches outside the process.env / os.environ reference itself.
+    without_env = _ENV_STRIP_RE.sub(" ", line)
+    for pat in cred_patterns:
+        if pat.search(without_env):
+            return False
+    return True
+
+
+redact_url_in_text = _redact.redact_credentials
 
 
 def _strip_yaml_scalar(raw):
@@ -394,12 +422,44 @@ def _unquote_yaml_key(match):
     return match.group(3) or ""
 
 
+def _strip_unquoted_comment(raw):
+    """Strip a trailing YAML # comment outside single/double quotes."""
+    val = raw.strip()
+    if not val:
+        return ""
+    if val[0] == '"':
+        end = _find_closing_quote(val, '"')
+        if end > 0:
+            return val[:end + 1]
+    if val[0] == "'":
+        end = _find_closing_quote(val, "'")
+        if end > 0:
+            return val[:end + 1]
+    in_q = None
+    i = 0
+    while i < len(val):
+        ch = val[i]
+        if in_q:
+            if in_q == '"' and ch == "\\" and i + 1 < len(val):
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+        else:
+            if ch in ('"', "'"):
+                in_q = ch
+            elif ch == "#" and (i == 0 or val[i - 1] in " \t"):
+                return val[:i].rstrip()
+        i += 1
+    return val
+
+
 def _resolve_scalar_with_anchors(raw_val, anchors):
     """Parse optional &anchor or *alias on a scalar value.
 
     Returns (resolved_str_or_None, unresolved_alias_name_or_None).
     """
-    val = raw_val.strip()
+    val = _strip_unquoted_comment(raw_val)
     anchor_name = None
     am = _ANCHOR_PREFIX_RE.match(val)
     if am:
@@ -451,6 +511,57 @@ def _collect_multiline_flow(fm_lines, start_idx, first_fragment):
         buf += "\n" + fm_lines[idx]
 
 
+def _walk_yaml_hooks(loader, node, out_cmds):
+    if _yaml is None or node is None:
+        return
+    if isinstance(node, _yaml.MappingNode):
+        loader.flatten_mapping(node)
+        for k_node, v_node in node.value:
+            if isinstance(k_node, _yaml.ScalarNode):
+                key_lower = str(loader.construct_scalar(k_node)).strip().lower()
+                if key_lower == "command" and isinstance(v_node, _yaml.ScalarNode):
+                    cmd = str(loader.construct_scalar(v_node)).strip()
+                    if cmd:
+                        out_cmds.append((k_node.start_mark.line + 2, cmd))
+                    continue
+            _walk_yaml_hooks(loader, v_node, out_cmds)
+    elif isinstance(node, _yaml.SequenceNode):
+        for item in node.value:
+            _walk_yaml_hooks(loader, item, out_cmds)
+
+
+def _extract_frontmatter_pyyaml(fm_text, fm_lines):
+    """Parse frontmatter using PyYAML SafeLoader (resolving anchors, aliases, merge keys, comments)."""
+    perm_hits = []
+    hook_cmds = []
+    parse_warnings = []
+    loader = _yaml.SafeLoader(fm_text)
+    try:
+        root = loader.get_single_node()
+        if isinstance(root, _yaml.MappingNode):
+            loader.flatten_mapping(root)
+            for k_node, v_node in root.value:
+                if not isinstance(k_node, _yaml.ScalarNode):
+                    continue
+                key_lower = str(loader.construct_scalar(k_node)).strip().lower()
+                if key_lower == "permissionmode" and isinstance(v_node, _yaml.ScalarNode):
+                    val = str(loader.construct_scalar(v_node)).strip()
+                    if val.lower() == "bypasspermissions":
+                        ln = k_node.start_mark.line + 2
+                        raw_line = fm_lines[ln - 2].strip() if 0 <= ln - 2 < len(fm_lines) else f"permissionMode: {val}"
+                        perm_hits.append((ln, raw_line, val))
+                elif key_lower == "hooks":
+                    _walk_yaml_hooks(loader, v_node, hook_cmds)
+    except _yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        ln = (mark.line + 2) if mark is not None else 2
+        reason = getattr(exc, "problem", None) or str(exc)
+        parse_warnings.append((ln, f"YAML frontmatter parse error: {reason}"))
+    finally:
+        loader.dispose()
+    return perm_hits, hook_cmds, parse_warnings
+
+
 def extract_claude_agent_frontmatter_ex(text):
     """Extract permissionMode bypasses, hook commands, and YAML parse warnings.
 
@@ -462,7 +573,10 @@ def extract_claude_agent_frontmatter_ex(text):
     m = _FRONTMATTER_RE.match(text or "")
     if not m:
         return [], [], []
-    fm_lines = m.group(1).splitlines()
+    fm_text = m.group(1)
+    fm_lines = fm_text.splitlines()
+    if _yaml is not None:
+        return _extract_frontmatter_pyyaml(fm_text, fm_lines)
     perm_hits = []
     hook_cmds = []
     parse_warnings = []
@@ -530,8 +644,9 @@ def extract_claude_agent_frontmatter_ex(text):
                     idx = end_idx + 1
                     continue
                 if raw_val.startswith("*"):
-                    alm = _ALIAS_VALUE_RE.match(raw_val)
-                    alias = alm.group(1) if alm else raw_val[1:]
+                    clean_alias = _strip_unquoted_comment(raw_val)
+                    alm = _ALIAS_VALUE_RE.match(clean_alias)
+                    alias = alm.group(1) if alm else clean_alias[1:]
                     if alias in anchors:
                         _walk_flow_hook_commands(anchors[alias], hook_cmds, parse_warnings, line_no)
                     else:

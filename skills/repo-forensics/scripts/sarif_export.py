@@ -19,6 +19,7 @@ import os
 import re
 import urllib.parse
 from pathlib import Path
+import _redact
 
 # Resolved from the plugin manifests at import time so the SARIF tool version
 # can never drift from the release version again (it went stale at 2.15.0 and
@@ -321,8 +322,8 @@ def _build_result(finding, occurrence_index):
     severity = finding.get("severity", "low") or "low"
     level = _SEVERITY_TO_LEVEL.get(severity, "note")
 
-    title = finding.get("title", "") or ""
-    description = finding.get("description", "") or ""
+    title = _redact.redact_credentials(finding.get("title", "") or "")
+    description = _redact.redact_credentials(finding.get("description", "") or "")
     message_text = "{} — {}".format(title, description) if description else title
 
     file_path = finding.get("file", "") or ""
@@ -334,7 +335,7 @@ def _build_result(finding, occurrence_index):
         line = int(line)
     except (TypeError, ValueError):
         line = 0
-    snippet = finding.get("snippet", "") or ""
+    snippet = _redact.redact_credentials(finding.get("snippet", "") or "")
     if line > 0:
         region = {"startLine": line}
         if snippet:

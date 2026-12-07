@@ -14,11 +14,9 @@ import subprocess
 import sys
 import time
 
-# Make forensics_core importable so we can run the correlation engine on
-# aggregated findings. Without this step, Rules 1-19 in forensics_core.
-# correlate() never fire during a real scan — they previously only ran
-# from auto_scan.py's PostToolUse hook. See security review A5 (2026-04-05).
+# Make sibling scanner scripts importable for correlation and redaction.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _redact
 
 SEVERITY_ORDER = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 VALID_EXIT_CODES = {0, 1, 2}
@@ -1402,7 +1400,7 @@ def build_report(tmpdir, repo_path, skill_scan):
     core_verdict = build_core_verdict(summary, verdicts, exit_code)
     enrichment_status = build_enrichment_status(scanners, all_findings, scanned_root=repo_path)
 
-    return {
+    return _redact.redact_report({
         "target": repo_path,
         "mode": "skill" if skill_scan == "true" else "full",
         "scanner_count": len(scanners),
@@ -1417,7 +1415,7 @@ def build_report(tmpdir, repo_path, skill_scan):
         "enrichment_status": enrichment_status,
         "capability_ledger": capability_ledger,
         "adjudication_suppressions": adjudication_suppressions,
-    }
+    })
 
 
 def _adj_suppressed_meta(finding):
@@ -1456,6 +1454,7 @@ def format_report_as_text(report):
             return cleaned[:max_len]
 
     def _render_finding(f):
+        f = _redact.redact_finding_dict(f)
         sev = f.get("severity", "low")
         color = SEVERITY_COLORS.get(sev, "")
         loc = f"{f.get('file', '')}:{f.get('line', 0)}" if f.get('line', 0) > 0 else f.get('file', '')

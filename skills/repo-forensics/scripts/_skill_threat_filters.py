@@ -729,3 +729,27 @@ def filter_st_st_001(findings, content, ext, is_agent_instruction_file):
             continue
         kept.append(f)
     return kept
+
+
+_CRED_PROHIBITION_TARGETS = (
+    re.compile(r"(?i)(?:os\.environ|process\.env)"),
+    re.compile(r"(?i)\b(?:api_key|token|password|secret|credential|keychain)\b"),
+    re.compile(r"(?i)(?:~/\.ssh|\b\.env\b)"),
+)
+
+
+def filter_credential_path_findings(findings, content):
+    """Drop credential-path-directive findings whose line is a protective prohibition."""
+    if not findings:
+        return findings
+    import _agent_config_checks
+    lines = content.split("\n")
+    kept = []
+    for f in findings:
+        if 1 <= f.line <= len(lines):
+            if _agent_config_checks.is_credential_prohibition_line(
+                lines[f.line - 1], _CRED_PROHIBITION_TARGETS
+            ):
+                continue
+        kept.append(f)
+    return kept

@@ -20,6 +20,7 @@ import subprocess
 import urllib.parse
 from collections import defaultdict
 from dataclasses import dataclass, asdict
+import _redact
 
 # --- Hardened git invocation -------------------------------------------------
 # A repository we are auditing controls its own .git/config and any config
@@ -712,27 +713,20 @@ class Finding:
     finding_id: str = ""        # Stable short id; computed in __post_init__
 
     def __post_init__(self):
-        # Defensive type coercion at the trust boundary between the in-process
-        # correlation engine and external scanner JSON. Any scanner that emits
-        # a stringified line number or a None severity must NOT crash the text
-        # aggregator or the `self.line > 0` comparison in format_text().
-        # (Python language review PL-F1 + PL-F12, 2026-04-05.)
+        # Coerce types at the trust boundary so downstream formatters never crash (PL-F1/PL-F12).
         try:
             self.line = int(self.line) if self.line is not None else 0
         except (TypeError, ValueError):
             self.line = 0
         if self.line < 0:
             self.line = 0
-        if not isinstance(self.severity, str):
-            self.severity = "low"
-        else:
-            self.severity = self.severity.lower()
-        # Guard the remaining string fields so downstream .lower() / slicing
-        # can never NoneError.
+        self.severity = self.severity.lower() if isinstance(self.severity, str) else "low"
         for _field in ("scanner", "title", "description", "file", "snippet", "category",
                        "attacker", "boundary", "asset"):
             if getattr(self, _field) is None:
                 setattr(self, _field, "")
+        for _rfield in ("title", "description", "snippet"):
+            setattr(self, _rfield, _redact.redact_credentials(getattr(self, _rfield)))
         # rule_id is a plain string identifier; coerce non-strings/None to "".
         if not isinstance(self.rule_id, str):
             self.rule_id = "" if self.rule_id is None else str(self.rule_id)

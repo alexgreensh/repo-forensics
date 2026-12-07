@@ -255,6 +255,8 @@ def scan_agent_configs(repo_path):
                     break
             if _agent_config_checks.is_credential_prohibition_line(line, CRED_ACCESS_RE):
                 continue
+            if _agent_config_checks.is_benign_cursor_env_reference(rel, line, CRED_ACCESS_RE):
+                continue
             for pat in CRED_ACCESS_RE:
                 if pat.search(line):
                     findings.append(_F(SCANNER_NAME, "high", "Credential access in agent config",

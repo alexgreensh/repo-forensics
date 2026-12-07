@@ -384,6 +384,7 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
         ("scripts/forensics_core.py", os.path.join(skill_dir, "scripts", "forensics_core.py")),
         ("scripts/rule_loader.py", os.path.join(skill_dir, "scripts", "rule_loader.py")),
         ("scripts/safe_cache.py", os.path.join(skill_dir, "scripts", "safe_cache.py")),
+        ("scripts/_redact.py", os.path.join(skill_dir, "scripts", "_redact.py")),
         ("scripts/_ed25519.py", os.path.join(skill_dir, "scripts", "_ed25519.py")),
         ("scripts/pypi_pins.py", os.path.join(skill_dir, "scripts", "pypi_pins.py")),
         ("scripts/_cursor_scope.py", os.path.join(skill_dir, "scripts", "_cursor_scope.py")),

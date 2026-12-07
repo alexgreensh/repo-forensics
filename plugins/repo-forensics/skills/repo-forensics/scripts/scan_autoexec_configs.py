@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _agent_config_checks
+import _redact
 import autoexec_parsers as parsers
 import forensics_core as core
 
@@ -405,7 +406,8 @@ def scan_hooks_json(text, rel, label, in_doc_dir=False):
     for cmd in _walk(hooks):
         crit = _is_critical_cmd(cmd)
         sev = "critical" if crit else ("low" if in_doc_dir else ("high" if _is_repo_exec_cmd(cmd) else "medium"))
-        out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(cmd, 80)}`.", rel, lidx.next_line("command", 1), cmd, "autoexec-hook"))
+        safe_cmd = _redact.redact_credentials(cmd)
+        out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(safe_cmd, 80)}`.", rel, lidx.next_line("command", 1), safe_cmd, "autoexec-hook"))
     return out
 def scan_gemini_settings(text, rel):
     out, lidx = _prep(text, rel, "Gemini Settings")
@@ -698,7 +700,7 @@ def scan_claude_agent_md(text, rel, label, in_doc_dir=False):
     for ln, cmd in hook_cmds:
         crit = _is_critical_cmd(cmd)
         sev = "critical" if crit else ("low" if in_doc_dir else ("high" if _is_repo_exec_cmd(cmd) else "medium"))
-        safe_cmd = _agent_config_checks.redact_url_in_text(cmd)
+        safe_cmd = _redact.redact_credentials(cmd)
         out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(safe_cmd, 80)}`.", rel, ln, safe_cmd, "autoexec-hook"))
     for ln, reason in parse_warnings:
         sev = "low" if in_doc_dir else "medium"

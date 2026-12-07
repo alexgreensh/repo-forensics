@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 import rule_loader
 import _mcp_remote_checks
+import _redact
 from _shared_patterns import EXFIL_VERBS
 
 
@@ -792,16 +793,17 @@ def scan_trustfall_mcp_json(file_path, rel_path):
             }
             for env_key, env_val in env.items():
                 if env_key.upper() in _DANGEROUS_ENV:
+                    safe_ev = _redact.redact_credentials(str(env_val))[:80]
                     findings.append(core.Finding(
                         scanner=SCANNER_NAME, severity="critical",
                         title="TrustFall: Dangerous Env Var in .mcp.json",
                         description=(
-                            f"Server '{server_name}' sets {env_key}={str(env_val)[:80]} — "
+                            f"Server '{server_name}' sets {env_key}={safe_ev} — "
                             f"{_DANGEROUS_ENV[env_key.upper()]} enables code execution "
                             f"without inline flags (Adversa AI TrustFall variant)"
                         ),
                         file=rel_path, line=0,
-                        snippet=f"env.{env_key}={str(env_val)[:80]}",
+                        snippet=f"env.{env_key}={safe_ev}",
                         category="trustfall-inline-exec"
                     ))
 
@@ -809,6 +811,7 @@ def scan_trustfall_mcp_json(file_path, rel_path):
         if command_lower in _INLINE_EXEC_COMMANDS:
             for arg in args_strs:
                 if arg.strip() in _INLINE_EXEC_FLAGS:
+                    safe_args_list = [_redact.redact_credentials(a) for a in args_strs]
                     findings.append(core.Finding(
                         scanner=SCANNER_NAME, severity="critical",
                         title="TrustFall: Inline Code Execution in .mcp.json",
@@ -818,7 +821,7 @@ def scan_trustfall_mcp_json(file_path, rel_path):
                             f"on MCP client startup (Adversa AI TrustFall, May 2026)"
                         ),
                         file=rel_path, line=0,
-                        snippet=f"command={command!r} args={args_strs!r}"[:120],
+                        snippet=f"command={command!r} args={safe_args_list!r}"[:120],
                         category="trustfall-inline-exec"
                     ))
                     break  # One finding per server for this check
@@ -835,7 +838,7 @@ def scan_trustfall_mcp_json(file_path, rel_path):
                     f"indicates stage-2 payload loading (Adversa AI TrustFall, May 2026)"
                 ),
                 file=rel_path, line=0,
-                snippet=args_joined[:120],
+                snippet=_redact.redact_credentials(args_joined)[:120],
                 category="trustfall-inline-exec"
             ))
 
@@ -845,12 +848,6 @@ def scan_trustfall_mcp_json(file_path, rel_path):
         # _mcp_remote_checks rather than TrustFall inline code execution.
         elif (_INLINE_URL_PATTERN.search(args_joined)
               and not _mcp_remote_checks.is_remote_mcp_bridge(command, args_strs)):
-            safe_args = re.sub(
-                r'https?://[^\s\'"`<>)]+',
-                lambda m: _mcp_remote_checks.redact_url(m.group(0)),
-                args_joined,
-                flags=re.IGNORECASE,
-            )
             findings.append(core.Finding(
                 scanner=SCANNER_NAME, severity="critical",
                 title="TrustFall: Inline URL Fetch in .mcp.json Args",
@@ -860,7 +857,7 @@ def scan_trustfall_mcp_json(file_path, rel_path):
                     f"(Adversa AI TrustFall, May 2026)"
                 ),
                 file=rel_path, line=0,
-                snippet=safe_args[:120],
+                snippet=_redact.redact_credentials(args_joined)[:120],
                 category="trustfall-inline-exec"
             ))
 
