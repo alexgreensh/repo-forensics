@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 import rule_loader
 import _mcp_code_checks as mcp_code
+import _mcp_elicitation_checks as mcp_elicit
 from _shared_patterns import EXFIL_VERBS
 
 
@@ -296,7 +297,7 @@ def scan_tool_metadata_poisoning(content, rel_path, ext):
 def scan_mcp_elicitation(content, rel_path, ext, file_path=None, repo_path=None):
     """Detect MCP elicitation calls requesting credential-like fields."""
     findings = []
-    for line_no, fields, snippet in mcp_code.find_elicitation_credential_hits(
+    for line_no, fields, snippet in mcp_elicit.find_elicitation_credential_hits(
         content, ext, file_path=file_path, repo_path=repo_path,
     ):
         findings.append(core.Finding(
