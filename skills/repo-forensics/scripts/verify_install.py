@@ -13,7 +13,9 @@ is established for marketplace distribution.
 Created by Alex Greenshpun
 """
 
+import hashlib
 import os
+import stat
 import sys
 import json
 
@@ -25,6 +27,10 @@ SOURCE_ONLY_MANIFEST_FILES = {
     ".agents/plugins/marketplace.json",
     ".claude-plugin/marketplace.json",
 }
+PACKAGE_REWRITTEN_MANIFEST_FILES = {
+    ".claude-plugin/marketplace.json",
+}
+RESERVED_SYMLINK_NAMES = ("skill",)
 
 
 def get_skill_root():
@@ -56,11 +62,125 @@ def is_plugin_cache_layout(repo_root):
 
 
 def is_marketplace_mirror_layout(repo_root):
-    """The nested Codex plugin omits the source checkout's .agents catalog."""
+    """Return True if repo_root sits at plugins/repo-forensics (not a symlink)."""
     path = os.path.normpath(repo_root)
+    if os.path.islink(path):
+        return False
     return (os.path.basename(path) == "repo-forensics"
             and os.path.basename(os.path.dirname(path)) == "plugins"
             and os.path.isfile(os.path.join(path, ".codex-plugin", "plugin.json")))
+
+
+def _path_has_symlink_component(base_dir, rel_parts):
+    """Return True if any component from base_dir through rel_parts is a symlink."""
+    cur = base_dir
+    for part in rel_parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return True
+    return False
+
+
+def get_tracked_package_manifest_checksums(repo_root):
+    """Compute SHA-256 hashes for package-rewritten catalogs.
+
+    Prefers the staged/synced mirror under plugins/repo-forensics/ so one
+    --generate run covers both source and packaged catalogs directly from the
+    files produced by sync_codex_marketplace_plugin.sh. Falls back to applying
+    the same deterministic rewrite when the mirror has not been synced yet.
+    """
+    repo_root_real = os.path.realpath(repo_root)
+    checksums = {}
+    for rel in sorted(PACKAGE_REWRITTEN_MANIFEST_FILES):
+        rel_parts = rel.split("/")
+        mirror_parts = ["plugins", "repo-forensics"] + rel_parts
+        mirror_path = os.path.join(repo_root, *mirror_parts)
+        if (
+            os.path.isfile(mirror_path)
+            and not _path_has_symlink_component(repo_root, mirror_parts)
+            and os.path.realpath(mirror_path).startswith(repo_root_real + os.sep)
+        ):
+            digest = sha256_file(mirror_path)
+            if digest is not None:
+                checksums[rel] = digest
+                continue
+
+        src_path = os.path.join(repo_root, *rel_parts)
+        if (
+            os.path.isfile(src_path)
+            and not _path_has_symlink_component(repo_root, rel_parts)
+            and os.path.realpath(src_path).startswith(repo_root_real + os.sep)
+        ):
+            try:
+                with open(src_path, "rb") as fh:
+                    raw = fh.read()
+            except OSError:
+                continue
+            rewritten = raw.replace(
+                b'"source": "./plugins/repo-forensics"',
+                b'"source": "./"',
+            )
+            checksums[rel] = hashlib.sha256(rewritten).hexdigest()
+    return checksums
+
+
+def get_tracked_sibling_skill_files(repo_root, skill_root):
+    """Enumerate shipped files in sibling skills (e.g. skills/forensify)."""
+    skills_dir = os.path.join(repo_root, "skills")
+    if not os.path.isdir(skills_dir) or os.path.islink(skills_dir):
+        return []
+
+    own_name = os.path.basename(os.path.normpath(skill_root))
+    skip_dirs = {'.git', '__pycache__', '.pytest_cache', 'tests', '.cache', '.ruff_cache'}
+    skip_files = {'.DS_Store'}
+    tracked = []
+
+    try:
+        entries = sorted(os.listdir(skills_dir))
+    except OSError:
+        return []
+
+    for skill_name in entries:
+        if skill_name == own_name or skill_name in skip_dirs:
+            continue
+        sibling_dir = os.path.join(skills_dir, skill_name)
+        if os.path.islink(sibling_dir) or not os.path.isdir(sibling_dir):
+            continue
+
+        used_git = False
+        try:
+            result = core.run_git_hardened(sibling_dir, 'ls-files', '--cached', timeout=5)
+            if result is not None and result.returncode == 0 and result.stdout.strip():
+                used_git = True
+                for rel in result.stdout.strip().splitlines():
+                    parts = rel.replace(os.sep, "/").split("/")
+                    if any(p in skip_dirs for p in parts[:-1]):
+                        continue
+                    if parts[-1] in skip_files or parts[-1].endswith(('.pyc', '.pyo')):
+                        continue
+                    fp = os.path.join(sibling_dir, *parts)
+                    if _path_has_symlink_component(sibling_dir, parts) or not os.path.isfile(fp):
+                        continue
+                    tracked.append(f"skills/{skill_name}/{'/'.join(parts)}")
+        except Exception:
+            used_git = False
+
+        if not used_git:
+            for root, dirs, files in os.walk(sibling_dir, followlinks=False):
+                dirs[:] = sorted(
+                    d for d in dirs
+                    if d not in skip_dirs and not os.path.islink(os.path.join(root, d))
+                )
+                for f in sorted(files):
+                    if f in skip_files or f.endswith(('.pyc', '.pyo')):
+                        continue
+                    fp = os.path.join(root, f)
+                    if os.path.islink(fp) or not os.path.isfile(fp):
+                        continue
+                    rel = os.path.relpath(fp, repo_root).replace(os.sep, '/')
+                    tracked.append(rel)
+
+    return sorted(set(tracked))
 
 
 def get_tracked_hook_files(repo_root):
@@ -304,6 +424,14 @@ def generate_checksums(skill_root):
         fp = os.path.join(repo_root, rel)
         source_manifest_checksums[rel] = sha256_file(fp)
 
+    package_manifest_checksums = get_tracked_package_manifest_checksums(repo_root)
+
+    sibling_skill_files = get_tracked_sibling_skill_files(repo_root, skill_root)
+    sibling_skill_checksums = {}
+    for rel in sibling_skill_files:
+        fp = os.path.join(repo_root, *rel.split("/"))
+        sibling_skill_checksums[rel] = sha256_file(fp)
+
     output = {
         'version': '2',
         'generator': 'repo-forensics/verify_install',
@@ -322,6 +450,12 @@ def generate_checksums(skill_root):
     if source_manifest_checksums:
         output['repo_source_manifests'] = source_manifest_checksums
         output['source_manifest_count'] = len(source_manifest_checksums)
+    if package_manifest_checksums:
+        output['repo_package_manifests'] = package_manifest_checksums
+        output['package_manifest_count'] = len(package_manifest_checksums)
+    if sibling_skill_checksums:
+        output['repo_sibling_skills'] = sibling_skill_checksums
+        output['sibling_skill_count'] = len(sibling_skill_checksums)
 
     out_path = os.path.join(skill_root, 'checksums.json')
     with open(out_path, 'w', encoding='utf-8') as f:
@@ -337,6 +471,10 @@ def generate_checksums(skill_root):
         extras.append(f"{len(manifest_checksums)} manifest files")
     if source_manifest_checksums:
         extras.append(f"{len(source_manifest_checksums)} source manifest files")
+    if package_manifest_checksums:
+        extras.append(f"{len(package_manifest_checksums)} package manifest files")
+    if sibling_skill_checksums:
+        extras.append(f"{len(sibling_skill_checksums)} sibling skill files")
     extras_msg = f" + {' + '.join(extras)}" if extras else ""
     print(f"[+] Generated checksums.json: {len(checksums)} files tracked{extras_msg}")
     return out_path
@@ -403,8 +541,56 @@ def verify_checksums(skill_root):
     expected_hooks = data.get('repo_hooks', {})
     repo_root = get_repo_root(skill_root)
     repo_root_real = os.path.realpath(repo_root)
-    plugin_cache_layout = is_plugin_cache_layout(repo_root)
-    package_layout = plugin_cache_layout or is_marketplace_mirror_layout(repo_root)
+
+    # Parse manifest expectations up front so layout detection uses real on-disk
+    # lstat checks instead of trusting directory names alone.
+    expected_manifests_raw = data.get('repo_manifests', {})
+    expected_manifests = {}
+    compat_source_manifests = {}
+    for rel, expected_hash in expected_manifests_raw.items():
+        if rel in SOURCE_ONLY_MANIFEST_FILES:
+            compat_source_manifests[rel] = expected_hash
+        else:
+            expected_manifests[rel] = expected_hash
+    expected_source_manifests = {
+        **compat_source_manifests,
+        **data.get('repo_source_manifests', {}),
+    }
+    expected_package_manifests = data.get('repo_package_manifests', {})
+    expected_symlinks = data.get('repo_symlinks', {})
+
+    # A checkout with .git, a nested plugins/repo-forensics mirror, or any
+    # source-only catalog on disk (checked via lstat) is NEVER treated as a
+    # packaged layout, regardless of directory name or path alias.
+    source_only_absent_in_pkg = [
+        rel for rel in expected_source_manifests
+        if rel not in PACKAGE_REWRITTEN_MANIFEST_FILES
+        and rel not in expected_package_manifests
+    ]
+    has_source_markers = (
+        os.path.lexists(os.path.join(repo_root, ".git"))
+        or os.path.lexists(os.path.join(repo_root, "plugins", "repo-forensics"))
+        or any(
+            os.path.lexists(os.path.join(repo_root, *rel.split("/")))
+            for rel in source_only_absent_in_pkg
+        )
+    )
+    location_looks_packaged = (
+        not os.path.islink(os.path.normpath(repo_root))
+        and (is_plugin_cache_layout(repo_root) or is_marketplace_mirror_layout(repo_root))
+    )
+    matches_package_catalogs = (
+        bool(expected_package_manifests)
+        and all(
+            not _path_has_symlink_component(repo_root, rel.split("/"))
+            and sha256_file(os.path.join(repo_root, *rel.split("/"))) == expected_hash
+            for rel, expected_hash in expected_package_manifests.items()
+        )
+    )
+    package_layout = (not has_source_markers) and (
+        location_looks_packaged or matches_package_catalogs
+    )
+
     tampered_hooks = []
     missing_hooks = []
     for rel, expected_hash in expected_hooks.items():
@@ -422,25 +608,49 @@ def verify_checksums(skill_root):
             tampered_hooks.append(rel)
             report.append(f"  HOOK TAMPERED: {rel} (expected {expected_hash[:12]}..., got {actual_hash[:12]}...)")
 
-    # Detect NEW untracked hook files. #41 landed the enumeration half of the
-    # "hooks/ subdirectories escaped the registry" fix (get_tracked_hook_files
-    # now recurses), but not the verification half: a wrapper planted under
-    # hooks/ or hooks/cursor/ would otherwise pass audit as VERIFIED because
-    # every *claimed* file still matches. An audit that says CLEAN while a
-    # malicious wrapper sits on disk is the exact failure the registry exists to
-    # prevent. Folded into all_extra so the summary drops from VERIFIED to
-    # PARTIAL (same posture as new skill files / symlinks).
+    # Detect NEW untracked hook files.
     extra_hooks = []
     current_hook_files = set(get_tracked_hook_files(repo_root))
     for rel in sorted(current_hook_files - set(expected_hooks)):
         extra_hooks.append(rel)
         report.append(f"  NEW HOOK FILE: {rel} (not in checksums.json)")
 
-    # Check repo-level symlinks against manifest. Caught by torture-room
-    # security-sentinel Finding 3 — the backward-compat skill symlink at
-    # repo root points into skills/repo-forensics/, but it lives outside
-    # skill_root and would otherwise be invisible to verification.
-    expected_symlinks = data.get('repo_symlinks', {})
+    # Check sibling skill files (e.g. skills/forensify/*) in both layouts.
+    expected_sibling_skills = data.get('repo_sibling_skills', {})
+    tampered_siblings = []
+    missing_siblings = []
+    for rel, expected_hash in expected_sibling_skills.items():
+        parts = rel.split("/")
+        raw_path = os.path.join(repo_root, *parts)
+        fp = os.path.realpath(raw_path)
+        if not fp.startswith(repo_root_real + os.sep):
+            tampered_siblings.append(rel)
+            report.append(f"  SIBLING SKILL REJECTED: {rel} (path traversal attempt)")
+            continue
+        if _path_has_symlink_component(repo_root, parts):
+            tampered_siblings.append(rel)
+            report.append(f"  SIBLING SKILL REJECTED: {rel} (unexpected symlink)")
+            continue
+        actual_hash = sha256_file(fp)
+        if actual_hash is None:
+            missing_siblings.append(rel)
+            report.append(f"  SIBLING SKILL MISSING: {rel} (not found on disk)")
+            continue
+        if actual_hash != expected_hash:
+            tampered_siblings.append(rel)
+            report.append(
+                f"  SIBLING SKILL TAMPERED: {rel} "
+                f"(expected {expected_hash[:12]}..., got {actual_hash[:12]}...)"
+            )
+
+    extra_siblings = []
+    current_sibling_files = set(get_tracked_sibling_skill_files(repo_root, skill_root))
+    for rel in sorted(current_sibling_files - set(expected_sibling_skills)):
+        extra_siblings.append(rel)
+        report.append(f"  NEW SIBLING SKILL FILE: {rel} (not in checksums.json)")
+
+    # Check repo-level symlinks using lstat so an occupied reserved path
+    # (directory, file, or outward symlink) can never be mistaken for absent.
     current_symlinks = get_tracked_symlinks(repo_root, skill_root)
 
     tampered_symlinks = []
@@ -449,7 +659,14 @@ def verify_checksums(skill_root):
     skipped_symlinks = []
 
     for name, expected_target in expected_symlinks.items():
-        if name not in current_symlinks:
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            tampered_symlinks.append(name)
+            report.append(f"  SYMLINK REJECTED: {name} (invalid symlink name)")
+            continue
+        raw_path = os.path.join(repo_root, name)
+        try:
+            st = os.lstat(raw_path)
+        except FileNotFoundError:
             if package_layout:
                 skipped_symlinks.append(name)
                 report.append(
@@ -460,30 +677,54 @@ def verify_checksums(skill_root):
             missing_symlinks.append(name)
             report.append(f"  SYMLINK MISSING: {name} (declared in manifest, not found on disk)")
             continue
-        if current_symlinks[name] != expected_target:
+        except OSError as exc:
+            tampered_symlinks.append(name)
+            report.append(f"  SYMLINK TAMPERED: {name} (lstat failed: {exc})")
+            continue
+
+        if package_layout:
             tampered_symlinks.append(name)
             report.append(
                 f"  SYMLINK TAMPERED: {name} "
-                f"(expected target '{expected_target}', got '{current_symlinks[name]}')"
+                "(reserved path must be absent in package layout, found on disk)"
             )
+            continue
+
+        if not stat.S_ISLNK(st.st_mode):
+            tampered_symlinks.append(name)
+            report.append(
+                f"  SYMLINK TAMPERED: {name} "
+                f"(expected symlink to '{expected_target}', found non-symlink)"
+            )
+            continue
+
+        actual_target = _portable_link(os.readlink(raw_path))
+        resolved = os.path.realpath(raw_path)
+        if actual_target != expected_target or (
+            resolved != skill_root_real and not resolved.startswith(skill_root_real + os.sep)
+        ):
+            tampered_symlinks.append(name)
+            report.append(
+                f"  SYMLINK TAMPERED: {name} "
+                f"(expected target '{expected_target}', got '{actual_target}')"
+            )
+
+    if package_layout:
+        for reserved in RESERVED_SYMLINK_NAMES:
+            if reserved in expected_symlinks:
+                continue
+            if os.path.lexists(os.path.join(repo_root, reserved)):
+                tampered_symlinks.append(reserved)
+                report.append(
+                    f"  SYMLINK TAMPERED: {reserved} "
+                    "(reserved path must be absent in package layout, found on disk)"
+                )
 
     for name in sorted(set(current_symlinks) - set(expected_symlinks)):
         extra_symlinks.append(name)
         report.append(f"  NEW SYMLINK: {name} -> {current_symlinks[name]} (not in checksums.json)")
 
-    # Check agent plugin manifest files
-    expected_manifests_raw = data.get('repo_manifests', {})
-    expected_manifests = {}
-    compat_source_manifests = {}
-    for rel, expected_hash in expected_manifests_raw.items():
-        if rel in SOURCE_ONLY_MANIFEST_FILES:
-            compat_source_manifests[rel] = expected_hash
-        else:
-            expected_manifests[rel] = expected_hash
-    expected_source_manifests = {
-        **compat_source_manifests,
-        **data.get('repo_source_manifests', {}),
-    }
+    # Check agent plugin manifest files (always required in both layouts)
     tampered_manifests = []
     missing_manifests = []
     for rel, expected_hash in expected_manifests.items():
@@ -501,48 +742,100 @@ def verify_checksums(skill_root):
             tampered_manifests.append(rel)
             report.append(f"  MANIFEST TAMPERED: {rel} (expected {expected_hash[:12]}..., got {actual_hash[:12]}...)")
 
+    # Check marketplace catalogs:
+    # - In source layout: verify every entry in expected_source_manifests.
+    # - In package layout: verify every entry in expected_package_manifests on disk,
+    #   and confirm every source-only catalog is truly absent via lstat.
     tampered_source_manifests = []
     missing_source_manifests = []
     skipped_source_manifests = []
-    for rel, expected_hash in expected_source_manifests.items():
-        if package_layout:
-            skipped_source_manifests.append(rel)
-            report.append(
-                f"  SOURCE MANIFEST SKIPPED: {rel} "
-                "(plugin package layout does not verify source marketplace catalogs)"
-            )
-            continue
-        fp = os.path.realpath(os.path.join(repo_root, rel))
-        if not fp.startswith(repo_root_real + os.sep):
-            tampered_source_manifests.append(rel)
-            report.append(f"  SOURCE MANIFEST REJECTED: {rel} (path traversal attempt)")
-            continue
-        actual_hash = sha256_file(fp)
-        if actual_hash is None:
-            missing_source_manifests.append(rel)
-            report.append(f"  SOURCE MANIFEST MISSING: {rel} (not found on disk)")
-            continue
-        if actual_hash != expected_hash:
-            tampered_source_manifests.append(rel)
-            report.append(
-                f"  SOURCE MANIFEST TAMPERED: {rel} "
-                f"(expected {expected_hash[:12]}..., got {actual_hash[:12]}...)"
-            )
+    checked_package_manifests = 0
+    if package_layout:
+        pkg_manifests_to_check = dict(expected_package_manifests)
+        for rel in PACKAGE_REWRITTEN_MANIFEST_FILES:
+            if rel in expected_source_manifests and rel not in pkg_manifests_to_check:
+                pkg_manifests_to_check[rel] = expected_source_manifests[rel]
+        for rel, expected_hash in pkg_manifests_to_check.items():
+            parts = rel.split("/")
+            raw_path = os.path.join(repo_root, *parts)
+            fp = os.path.realpath(raw_path)
+            if not fp.startswith(repo_root_real + os.sep):
+                tampered_source_manifests.append(rel)
+                report.append(f"  PACKAGE MANIFEST REJECTED: {rel} (path traversal attempt)")
+                continue
+            if _path_has_symlink_component(repo_root, parts):
+                tampered_source_manifests.append(rel)
+                report.append(f"  PACKAGE MANIFEST REJECTED: {rel} (unexpected symlink)")
+                continue
+            actual_hash = sha256_file(fp)
+            if actual_hash is None:
+                missing_source_manifests.append(rel)
+                report.append(f"  PACKAGE MANIFEST MISSING: {rel} (not found on disk)")
+                continue
+            if actual_hash != expected_hash:
+                tampered_source_manifests.append(rel)
+                report.append(
+                    f"  PACKAGE MANIFEST TAMPERED: {rel} "
+                    f"(expected {expected_hash[:12]}..., got {actual_hash[:12]}...)"
+                )
+                continue
+            checked_package_manifests += 1
+
+        for rel in source_only_absent_in_pkg:
+            raw_path = os.path.join(repo_root, *rel.split("/"))
+            try:
+                os.lstat(raw_path)
+            except FileNotFoundError:
+                skipped_source_manifests.append(rel)
+                report.append(
+                    f"  SOURCE MANIFEST SKIPPED: {rel} "
+                    "(source-only catalog verified absent in package layout)"
+                )
+            else:
+                tampered_source_manifests.append(rel)
+                report.append(
+                    f"  SOURCE MANIFEST TAMPERED: {rel} "
+                    "(source-only catalog unexpectedly present in package layout)"
+                )
+    else:
+        for rel, expected_hash in expected_source_manifests.items():
+            parts = rel.split("/")
+            raw_path = os.path.join(repo_root, *parts)
+            fp = os.path.realpath(raw_path)
+            if not fp.startswith(repo_root_real + os.sep):
+                tampered_source_manifests.append(rel)
+                report.append(f"  SOURCE MANIFEST REJECTED: {rel} (path traversal attempt)")
+                continue
+            if _path_has_symlink_component(repo_root, parts):
+                tampered_source_manifests.append(rel)
+                report.append(f"  SOURCE MANIFEST REJECTED: {rel} (unexpected symlink)")
+                continue
+            actual_hash = sha256_file(fp)
+            if actual_hash is None:
+                missing_source_manifests.append(rel)
+                report.append(f"  SOURCE MANIFEST MISSING: {rel} (not found on disk)")
+                continue
+            if actual_hash != expected_hash:
+                tampered_source_manifests.append(rel)
+                report.append(
+                    f"  SOURCE MANIFEST TAMPERED: {rel} "
+                    f"(expected {expected_hash[:12]}..., got {actual_hash[:12]}...)"
+                )
 
     # Summary
     all_tampered = (
         len(tampered) + len(tampered_symlinks) + len(tampered_hooks) +
-        len(tampered_manifests) + len(tampered_source_manifests)
+        len(tampered_siblings) + len(tampered_manifests) + len(tampered_source_manifests)
     )
     all_missing = (
         len(missing) + len(missing_symlinks) + len(missing_hooks) +
-        len(missing_manifests) + len(missing_source_manifests)
+        len(missing_siblings) + len(missing_manifests) + len(missing_source_manifests)
     )
-    all_extra = len(extra) + len(extra_symlinks) + len(extra_hooks)
+    all_extra = len(extra) + len(extra_symlinks) + len(extra_hooks) + len(extra_siblings)
     passed = all_tampered == 0 and all_missing == 0
     total_tracked = (
         len(expected) + len(expected_symlinks) + len(expected_hooks) +
-        len(expected_manifests) + len(expected_source_manifests)
+        len(expected_sibling_skills) + len(expected_manifests) + len(expected_source_manifests)
     )
     if passed and all_extra == 0:
         extras_note = []
@@ -554,14 +847,17 @@ def verify_checksums(skill_root):
                 extras_note.append(f"{len(skipped_symlinks)} cache-optional symlinks skipped")
         if expected_hooks:
             extras_note.append(f"{len(expected_hooks)} hooks")
+        if expected_sibling_skills:
+            extras_note.append(f"{len(expected_sibling_skills)} sibling skill files")
         if expected_manifests:
             extras_note.append(f"{len(expected_manifests)} manifests")
-        if expected_source_manifests:
-            checked_source = len(expected_source_manifests) - len(skipped_source_manifests)
-            if checked_source:
-                extras_note.append(f"{checked_source} source manifests")
+        if package_layout:
+            if checked_package_manifests:
+                extras_note.append(f"{checked_package_manifests} package manifests")
             if skipped_source_manifests:
                 extras_note.append(f"{len(skipped_source_manifests)} source manifests skipped")
+        elif expected_source_manifests:
+            extras_note.append(f"{len(expected_source_manifests)} source manifests")
         extras_str = f" (+{', '.join(extras_note)})" if extras_note else ""
         report.insert(0, f"[+] VERIFIED: All {len(expected)} files{extras_str} match checksums.json (v{data.get('version', '?')})")
     elif passed:

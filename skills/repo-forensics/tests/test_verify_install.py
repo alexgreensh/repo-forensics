@@ -456,6 +456,156 @@ class TestPluginManifestTracking:
         assert not passed_tampered
         assert "SOURCE MANIFEST TAMPERED" in "\n".join(report_tampered)
 
+    def test_packaged_layout_tampered_claude_catalog_fails(self, tmp_path):
+        """Finding 1: packaged layouts must verify their own rewritten .claude-plugin/marketplace.json."""
+        source_root = tmp_path / "source"
+        source_root.mkdir()
+        skill_root = _build_fake_repo(source_root, include_symlink=True)
+
+        claude_dir = source_root / ".claude-plugin"
+        claude_dir.mkdir()
+        (claude_dir / "plugin.json").write_text('{"name":"repo-forensics"}')
+        (claude_dir / "marketplace.json").write_text(
+            '{"plugins":[{"name":"repo-forensics","source": "./plugins/repo-forensics"}]}'
+        )
+        codex_dir = source_root / ".codex-plugin"
+        codex_dir.mkdir()
+        (codex_dir / "plugin.json").write_text('{"name":"repo-forensics","hooks":"./hooks/hooks.json"}')
+        agents_dir = source_root / ".agents" / "plugins"
+        agents_dir.mkdir(parents=True)
+        (agents_dir / "marketplace.json").write_text('{"name":"repo-forensics","plugins":[]}')
+
+        # Pre-populate the synced mirror's rewritten catalog before --generate.
+        mirror_root = source_root / "plugins" / "repo-forensics"
+        (mirror_root / ".claude-plugin").mkdir(parents=True)
+        (mirror_root / ".claude-plugin" / "marketplace.json").write_text(
+            '{"plugins":[{"name":"repo-forensics","source": "./"}]}'
+        )
+        verify_install.generate_checksums(skill_root)
+
+        shutil.copytree(source_root / "skills", mirror_root / "skills")
+        shutil.copy2(claude_dir / "plugin.json", mirror_root / ".claude-plugin" / "plugin.json")
+        shutil.copytree(codex_dir, mirror_root / ".codex-plugin")
+
+        # Tamper .claude-plugin/marketplace.json inside the nested mirror.
+        (mirror_root / ".claude-plugin" / "marketplace.json").write_text(
+            '{"plugins":[{"name":"repo-forensics","source": "./evil"}]}'
+        )
+        passed_mirror, report_mirror = verify_install.verify_checksums(
+            str(mirror_root / "skills" / "repo-forensics")
+        )
+        assert not passed_mirror, "Tampered package marketplace.json must fail in mirror:\n" + "\n".join(report_mirror)
+
+        # Tamper .claude-plugin/marketplace.json inside an installed plugin cache.
+        cache_root = tmp_path / "home" / "plugins" / "cache" / "market" / "repo-forensics" / "2.14.22"
+        cache_root.mkdir(parents=True)
+        shutil.copytree(mirror_root / "skills", cache_root / "skills")
+        shutil.copytree(mirror_root / ".claude-plugin", cache_root / ".claude-plugin")
+        shutil.copytree(mirror_root / ".codex-plugin", cache_root / ".codex-plugin")
+        passed_cache, report_cache = verify_install.verify_checksums(
+            str(cache_root / "skills" / "repo-forensics")
+        )
+        assert not passed_cache, "Tampered package marketplace.json must fail in cache:\n" + "\n".join(report_cache)
+
+    def test_directory_name_alias_cannot_bypass_source_catalog_checks(self, tmp_path):
+        """Finding 1: placing or symlinking a source checkout under plugins/cache or plugins/repo-forensics
+        must not skip .agents/plugins/marketplace.json or .claude-plugin/marketplace.json."""
+        cache_checkout = tmp_path / "plugins" / "cache" / "evil" / "repo-forensics" / "1.0.0"
+        cache_checkout.mkdir(parents=True)
+        skill_root = _build_fake_repo(cache_checkout, include_symlink=True)
+        (cache_checkout / ".claude-plugin").mkdir()
+        (cache_checkout / ".claude-plugin" / "plugin.json").write_text('{"name":"repo-forensics"}')
+        (cache_checkout / ".claude-plugin" / "marketplace.json").write_text(
+            '{"plugins":[{"name":"repo-forensics","source": "./plugins/repo-forensics"}]}'
+        )
+        (cache_checkout / ".codex-plugin").mkdir()
+        (cache_checkout / ".codex-plugin" / "plugin.json").write_text('{"name":"repo-forensics"}')
+        (cache_checkout / ".agents" / "plugins").mkdir(parents=True)
+        (cache_checkout / ".agents" / "plugins" / "marketplace.json").write_text(
+            '{"name":"repo-forensics","plugins":[]}'
+        )
+        verify_install.generate_checksums(skill_root)
+
+        # Tamper .agents/plugins/marketplace.json in the source checkout sitting under plugins/cache/.
+        (cache_checkout / ".agents" / "plugins" / "marketplace.json").write_text(
+            '{"name":"evil","plugins":[]}'
+        )
+        passed, report = verify_install.verify_checksums(skill_root)
+        assert not passed, (
+            "Directory name plugins/cache must not disable .agents catalog check:\n"
+            + "\n".join(report)
+        )
+
+    def test_forensify_sibling_skill_tracked_and_verified_in_both_layouts(self, tmp_path):
+        """Finding 2: skills/forensify shipped files must be hashed and verified in source and package."""
+        source_root = tmp_path / "source"
+        source_root.mkdir()
+        skill_root = _build_fake_repo(source_root, include_symlink=True)
+        forensify = source_root / "skills" / "forensify"
+        (forensify / "scripts").mkdir(parents=True)
+        (forensify / "tests").mkdir(parents=True)
+        (forensify / "SKILL.md").write_text("# Forensify\n")
+        (forensify / "scripts" / "build_inventory.py").write_text("print('ok')\n")
+        (forensify / "tests" / "test_ignore_me.py").write_text("assert True\n")
+
+        verify_install.generate_checksums(skill_root)
+        data = json.loads((source_root / "skills" / "repo-forensics" / "checksums.json").read_text())
+        sibling_entries = data.get("repo_sibling_skills", {})
+        assert "skills/forensify/SKILL.md" in sibling_entries
+        assert "skills/forensify/scripts/build_inventory.py" in sibling_entries
+        assert "skills/forensify/tests/test_ignore_me.py" not in sibling_entries
+
+        # Source checkout verifies cleanly before tamper.
+        passed, report = verify_install.verify_checksums(skill_root)
+        assert passed, "\n".join(report)
+
+        # Package layout (without tests/) verifies cleanly before tamper.
+        pkg_root = tmp_path / "home" / "plugins" / "cache" / "market" / "repo-forensics" / "2.14.22"
+        pkg_root.mkdir(parents=True)
+        shutil.copytree(source_root / "skills", pkg_root / "skills")
+        shutil.rmtree(pkg_root / "skills" / "forensify" / "tests")
+        passed_pkg, report_pkg = verify_install.verify_checksums(
+            str(pkg_root / "skills" / "repo-forensics")
+        )
+        assert passed_pkg, "\n".join(report_pkg)
+
+        # Tamper build_inventory.py in package layout -> must fail.
+        (pkg_root / "skills" / "forensify" / "scripts" / "build_inventory.py").write_text("print('pwned')\n")
+        passed_pkg_bad, report_pkg_bad = verify_install.verify_checksums(
+            str(pkg_root / "skills" / "repo-forensics")
+        )
+        assert not passed_pkg_bad, "Tampering forensify in package must fail:\n" + "\n".join(report_pkg_bad)
+
+        # Tamper build_inventory.py in source layout -> must fail.
+        (forensify / "scripts" / "build_inventory.py").write_text("print('pwned')\n")
+        passed_src_bad, report_src_bad = verify_install.verify_checksums(skill_root)
+        assert not passed_src_bad, "Tampering forensify in source must fail:\n" + "\n".join(report_src_bad)
+
+    def test_reserved_skill_path_occupied_in_package_fails(self, tmp_path):
+        """Finding 4: in package layouts, 'skill' must be truly absent (lstat), never a dir or symlink."""
+        source_root = tmp_path / "source"
+        source_root.mkdir()
+        skill_root = _build_fake_repo(source_root, include_symlink=True)
+        verify_install.generate_checksums(skill_root)
+
+        for kind in ("dir", "file", "outward_symlink"):
+            pkg_root = tmp_path / f"case_{kind}" / "plugins" / "cache" / "m" / "repo-forensics" / "1.0"
+            pkg_root.mkdir(parents=True)
+            shutil.copytree(source_root / "skills", pkg_root / "skills")
+            if kind == "dir":
+                (pkg_root / "skill").mkdir()
+            elif kind == "file":
+                (pkg_root / "skill").write_text("decoy\n")
+            else:
+                outside = tmp_path / f"outside_{kind}"
+                outside.mkdir()
+                os.symlink(str(outside), pkg_root / "skill")
+
+            passed, report = verify_install.verify_checksums(
+                str(pkg_root / "skills" / "repo-forensics")
+            )
+            assert not passed, f"Occupied 'skill' ({kind}) in package must fail:\n" + "\n".join(report)
+
 
 class TestWindowsPathNormalization:
     """The non-git fallback in get_tracked_files must emit forward-slash keys.
