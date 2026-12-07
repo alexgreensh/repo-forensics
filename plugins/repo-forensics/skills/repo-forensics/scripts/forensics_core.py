@@ -1356,14 +1356,14 @@ def dangerous_ignore_coverage(repo_path, patterns):
     wiped_langs = []
     for pat in patterns:
         hidden = [rel for rel in source_rel
-                  if should_ignore(os.path.join(repo_path, rel), repo_path, [pat])]
+                  if _matches_ignore(rel, [pat])]
         per_pattern[pat] = len(hidden)
         suppressed_any.update(hidden)
         # Whole-language wipe: this one pattern hides every file of a language
         # that has a meaningful presence (>=2 files).
         wiped = [ext or "(no extension)" for ext, files in by_lang.items()
                  if len(files) >= 2 and all(
-                     should_ignore(os.path.join(repo_path, rel), repo_path, [pat])
+                     _matches_ignore(rel, [pat])
                      for rel in files)]
         wiped_langs.extend(wiped)
         # CRITICAL tier: a total wildcard, a literal denylist entry (incl.

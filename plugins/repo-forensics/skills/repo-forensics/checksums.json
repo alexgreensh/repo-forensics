@@ -63,7 +63,7 @@
     "scripts/dast_sandbox.sb": "05fc96d9159651d242398b0a0e811e980475134459db58923f728fd00a98499e",
     "scripts/dead_anchors_extract.py": "84097dd442184fc1e7339e291bc7ac47657d57a40326bd634f9b4fdfd5b97c0e",
     "scripts/dead_anchors_probe.py": "acf3cc06ba61462bcf466710a5bce88317e3519212ca27432656d785cc952d02",
-    "scripts/forensics_core.py": "856ee8ac07a123f6f93050929d6ca29140f217a8a54315f1a3f5f2b74518b7a5",
+    "scripts/forensics_core.py": "9b67cd5c5d0b023d76b3aeeee3740d8ee50e5870e2cebbd6c34590b86f535051",
     "scripts/gen_rule_ids.py": "e34e4cd4f71c86487038717568490aff49bc44a751ab48c88b0c38e03aeebf95",
     "scripts/hook_adapter.py": "8848f803c0cd2f0e105c99c5b90e59aba60a9acd73e3e76b204c4e24ec15fd54",
     "scripts/ioc_manager.py": "98ed7cbb6ee1ae626b342f08a47ab118f5f745352b1f77d3cfe385e2acac20e3",
