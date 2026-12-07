@@ -15,6 +15,7 @@ import sys
 import zipfile
 
 import pytest
+from shell_compat import sh_argv
 
 SCRIPTS_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "scripts")
@@ -282,12 +283,11 @@ def test_registered_in_run_forensics_and_aggregate(tmp_path):
     """End-to-end: run_forensics.sh invokes model_payloads and aggregates its finding."""
     (tmp_path / "evil.pkl").write_bytes(_make_proto4_stack_global("os", "system"))
     proc = subprocess.run(
-        [
-            "bash", RUN_FORENSICS, str(tmp_path),
-            "--skill-scan", "--offline", "--no-vulns", "--format", "json", "--max-jobs=4",
-        ],
+        sh_argv(RUN_FORENSICS, str(tmp_path),
+                "--skill-scan", "--offline", "--no-vulns", "--format", "json", "--max-jobs=4"),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
     )
     assert proc.returncode == 2, f"Expected rc=2, got {proc.returncode}: {proc.stderr}"

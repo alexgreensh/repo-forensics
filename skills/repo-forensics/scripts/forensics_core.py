@@ -1571,6 +1571,7 @@ def should_ignore(file_path, repo_root, patterns):
 
 
 def _matches_ignore(rel_path, patterns):
+    rel_path = rel_path.replace(os.sep, "/")  # patterns are written with "/", Windows paths use "\\"
     for pattern in patterns:
         if pattern.endswith('/'):
             if rel_path.startswith(pattern) or rel_path == pattern[:-1]:
@@ -1580,7 +1581,7 @@ def _matches_ignore(rel_path, patterns):
             return True
 
         if '*' not in pattern and '?' not in pattern:
-            if rel_path.startswith(pattern + os.sep) or rel_path == pattern:
+            if rel_path.startswith(pattern + "/") or rel_path == pattern:
                 return True
 
     return False

@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import pytest
+from shell_compat import sh_argv
 
 SCRIPTS_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "scripts")
@@ -371,12 +372,11 @@ def test_gap2_and_gap5_end_to_end_run_forensics(tmp_path):
         encoding="utf-8",
     )
     proc = subprocess.run(
-        [
-            "bash", RUN_FORENSICS, str(tmp_path),
-            "--skill-scan", "--offline", "--no-vulns", "--format", "json", "--max-jobs=4",
-        ],
+        sh_argv(RUN_FORENSICS, str(tmp_path),
+                "--skill-scan", "--offline", "--no-vulns", "--format", "json", "--max-jobs=4"),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
     )
     assert proc.returncode == 2, f"Expected rc=2, got {proc.returncode}: {proc.stderr}"

@@ -335,7 +335,8 @@ class TestConfigWriteRequests:
         )
         findings = scanner.main(str(tmp_path))
         assert any(
-            f.category == "config-write-request" and f.file.startswith("plugins/repo-forensics/")
+            f.category == "config-write-request"
+            and f.file.replace("\\", "/").startswith("plugins/repo-forensics/")
             for f in findings
         )
 

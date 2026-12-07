@@ -187,7 +187,7 @@ class TestFinding1SharedExclusionPolicy:
 class TestFinding2PartialReadVisibility:
     def test_ast_partial_read_per_file_and_aggregate_emit_scan_incomplete(self, tmp_path):
         source = "import ctypes\nVALUES = [1,\n          2]\n"
-        (tmp_path / "inventory.py").write_text(source)
+        (tmp_path / "inventory.py").write_bytes(source.encode("utf-8"))  # no CRLF on Windows
         total = len(source.encode("utf-8"))
         assert total == 40
 
