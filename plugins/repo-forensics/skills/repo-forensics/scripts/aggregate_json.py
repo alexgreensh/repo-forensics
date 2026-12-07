@@ -14,8 +14,7 @@ import subprocess
 import sys
 import time
 
-# CLI and hook entry points both import sibling scanner modules (correlation, redaction).
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # sibling modules for CLI and hooks
 import _redact
 from _scan_budget import is_budget_abort
 
