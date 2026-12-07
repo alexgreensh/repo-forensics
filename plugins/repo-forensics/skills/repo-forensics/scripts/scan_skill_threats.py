@@ -30,6 +30,7 @@ import forensics_core as core
 import rule_loader
 import _context_gate
 import _skill_threat_evasion
+import _skill_threat_filters
 from _shared_patterns import EXFIL_VERBS_RE, SKILL_CONFIG_FILES
 
 SCANNER_NAME = "skill_threats"
@@ -642,7 +643,6 @@ def scan_unicode_smuggling(content, rel_path):
 
         # Homoglyph detection handled below for all files (code, strings, comments, docs)
 
-    import _skill_threat_filters
     findings.extend(_skill_threat_filters.scan_homoglyphs(
         content, rel_path, HOMOGLYPHS, ext in UNICODE_CODE_EXTS, SCANNER_NAME
     ))
@@ -1688,8 +1688,7 @@ def _mh_gate_demotes(finding, rel_path, content):
         # there is an instruction to follow, not a sample to read, so it must
         # stay direct.
         if (fctx.primary == "prose-doc"
-                and os.path.basename(rel_path).upper()
-                not in core._AGENT_INSTRUCTION_BASENAMES):
+                and not core._is_agent_instruction_file(rel_path)):
             lctx = _context_gate.classify_line_context(rel_path, content, finding.line)
             if lctx == "fenced-code":
                 return True
@@ -1736,7 +1735,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
 
     # Only scan markdown/text files for prompt injection and stealth directives
     ext = core.normalized_ext(rel_path)
-    text_exts = {'.md', '.txt', '.yml', '.yaml', '.toml', '.cfg', '.ini', '.json', ''}
+    text_exts = {'.md', '.mdc', '.txt', '.yml', '.yaml', '.toml', '.cfg', '.ini', '.json', ''}
     # The canonical code-extension set, not a hand-kept local copy. The
     # local list was missing .mjs/.cjs/.ps1/.bat/.vbs/.lua/.pl and friends, so
     # renaming a payload `.js` -> `.mjs` skipped the ENTIRE prompt-injection +
@@ -1759,13 +1758,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
     # made AGENTS.md / routine.md / heartbeat.md / soul.md / instructions.md
     # invisible to categories 4/5/6/7 even though core classified them as
     # agent-instruction and would have tagged any emitted finding `direct`).
-    basename_upper = os.path.basename(rel_path).upper()
-    # Also match .github/copilot-instructions.md by path
-    is_copilot_instructions = rel_path.replace('\\', '/').endswith('.github/copilot-instructions.md')
-    is_agent_instruction_file = (
-        basename_upper in core._AGENT_INSTRUCTION_BASENAMES
-        or is_copilot_instructions
-    )
+    is_agent_instruction_file = core._is_agent_instruction_file(rel_path)
 
     if ext in text_exts or ext in code_exts or is_agent_instruction_file:
         # Cat 1: Prompt injection (most relevant in .md, .txt, .yml)
@@ -1843,7 +1836,6 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
         findings.extend(scan_rules(content, rel_path, EXFIL_RULES_LOW, "credential-exfiltration", "low"))
         findings.extend(scan_rules(content, rel_path, EXFIL_RULES_OTHER, "credential-exfiltration", "critical"))
         # Cat 5: Persistence
-        import _skill_threat_filters
         findings.extend(_skill_threat_filters.adjust_st_pe_005(
             scan_rules(content, rel_path, PERSISTENCE_RULES, "persistence", "high"), content))
         # Cat 6: Scope escalation
@@ -1861,7 +1853,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
 
     # Cat 4b: Credential-path directives (agent instruction files + text files)
     if is_agent_instruction_file or ext in text_exts:
-        findings.extend(scan_rules(content, rel_path, CREDENTIAL_PATH_RULES, "credential-path-directive", "high"))
+        findings.extend(_skill_threat_filters.filter_credential_path_findings(scan_rules(content, rel_path, CREDENTIAL_PATH_RULES, "credential-path-directive", "high"), content))
 
     # Cat 8: IOCs (all files)
     findings.extend(scan_known_iocs(content, rel_path))
@@ -1870,8 +1862,8 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
     if ext in text_exts or ext in code_exts:
         findings.extend(scan_rules(content, rel_path, CLICKFIX_RULES, "clickfix-sleeper", "critical"))
 
-    # Cat 10: MCP tool definition injection (.json, .py, .ts, .js, .md)
-    if ext in ('.json', '.py', '.ts', '.js', '.md', '.toml'):
+    # Cat 10: MCP tool definition injection (.json, .py, .ts, .js, .md, .mdc)
+    if ext in ('.json', '.py', '.ts', '.js', '.md', '.mdc', '.toml'):
         mcp_findings = scan_rules(content, rel_path, MCP_TOOL_INJECTION_RULES,
                                   "mcp-tool-injection", "critical")
         findings.extend(_grade_quoted_defensive_examples(mcp_findings, content, rel_path))
@@ -1879,7 +1871,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
     # Category 11: LITL text padding detection (Checkmarx, September 2025)
     # Detect excessively long tool descriptions or instructions designed to push
     # malicious content off-screen in HITL approval dialogs
-    if ext in {'.md', '.txt', '.yml', '.yaml', '.toml'}:
+    if ext in {'.md', '.mdc', '.txt', '.yml', '.yaml', '.toml'}:
         lines = content.split('\n')
         for i, line in enumerate(lines):
             if len(line) > 2000 and any(kw in line.lower() for kw in ('approve', 'permission', 'confirm', 'execute', 'allow')):
@@ -1897,12 +1889,11 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
     # Only fire in skill config files to avoid FPs in general documentation
     if ext in text_exts:
         basename_lower = os.path.basename(rel_path).lower()
-        if basename_lower in _SKILL_CONFIG_FILES:
+        if basename_lower in _SKILL_CONFIG_FILES or is_agent_instruction_file:
             findings.extend(scan_rules(content, rel_path, UPDATE_CHANNEL_RULES, "update-channel", "high"))
 
     # Cat 14: Sub-agent spawn detection (DeepMind Agent Traps, March 2026)
     if ext in text_exts or ext in code_exts:
-        import _skill_threat_filters
         findings.extend(_skill_threat_filters.filter_st_sa_001(
             scan_rules(content, rel_path, SUB_AGENT_SPAWN_RULES, "sub-agent-spawn", "high"), content))
 
@@ -2054,12 +2045,7 @@ def _scan_prose_imperatives(content, rel_path):
     # ANY external URL stays direct/critical. The safe-domain skip only applies
     # to non-agent files (where a github.com URL in prose is likely benign
     # documentation, not an agent command).
-    basename_upper = os.path.basename(rel_path).upper()
-    is_copilot_instructions = rel_path.replace('\\', '/').endswith('.github/copilot-instructions.md')
-    is_agent_file = (
-        basename_upper in core._AGENT_INSTRUCTION_BASENAMES
-        or is_copilot_instructions
-    )
+    is_agent_file = core._is_agent_instruction_file(rel_path)
     agent_config_exts = {'.toml', '.yml', '.yaml', '.json', '.ini', '.cfg'}
     if not is_agent_file:
         ext = core.normalized_ext(rel_path)

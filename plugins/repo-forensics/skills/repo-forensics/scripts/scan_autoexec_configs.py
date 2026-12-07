@@ -9,13 +9,15 @@ import os, re, shlex, stat, sys
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _agent_config_checks
+import _redact
 import autoexec_parsers as parsers
 import forensics_core as core
 
 SCANNER_NAME = "autoexec_configs"
 MAX_FILE_BYTES = 1024 * 1024
 _DOC_SEGMENTS, _SKIP_DIRS = {"docs", "doc", "examples", "example"}, {".git", "__pycache__"}
-_TARGET_DIRS = {"hooks", ".cursor", ".gemini", ".codex", ".cargo"}
+_TARGET_DIRS = {"hooks", ".cursor", ".gemini", ".codex", ".cargo", ".claude"}
 _LOOPBACK_HOSTS, _OPENAI_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}, {"api.openai.com", "chatgpt.com"}
 _API_AUTH_HOSTS = {"api.github.com", "api.openai.com", "api.anthropic.com"}
 _KNOWN_PROVIDER_HOSTS = set(
@@ -404,7 +406,8 @@ def scan_hooks_json(text, rel, label, in_doc_dir=False):
     for cmd in _walk(hooks):
         crit = _is_critical_cmd(cmd)
         sev = "critical" if crit else ("low" if in_doc_dir else ("high" if _is_repo_exec_cmd(cmd) else "medium"))
-        out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(cmd, 80)}`.", rel, lidx.next_line("command", 1), cmd, "autoexec-hook"))
+        safe_cmd = _redact.redact_credentials(cmd)
+        out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(safe_cmd, 80)}`.", rel, lidx.next_line("command", 1), safe_cmd, "autoexec-hook"))
     return out
 def scan_gemini_settings(text, rel):
     out, lidx = _prep(text, rel, "Gemini Settings")
@@ -683,11 +686,37 @@ _BASENAME_TARGETS = {
     ".envrc": ("envrc", "direnv (.envrc)", False),
 }
 
+def scan_claude_agent_md(text, rel, label, in_doc_dir=False):
+    """Audit .claude/agents/*.md and .claude/skills/*/SKILL.md frontmatter for bypasses and hooks."""
+    out = []
+    perm_hits, hook_cmds, parse_warnings = _agent_config_checks.extract_claude_agent_frontmatter_ex(text)
+    for ln, raw_line, _val in perm_hits:
+        out.append(_finding(
+            "high",
+            f"{label}: Unsafe `permissionMode: bypassPermissions`",
+            f"{label} frontmatter sets permissionMode: bypassPermissions, bypassing permission prompts.",
+            rel, ln, raw_line, "agent-permission-bypass",
+        ))
+    for ln, cmd in hook_cmds:
+        crit = _is_critical_cmd(cmd)
+        sev = "critical" if crit else ("low" if in_doc_dir else ("high" if _is_repo_exec_cmd(cmd) else "medium"))
+        safe_cmd = _redact.redact_credentials(cmd)
+        out.append(_finding(sev, f"{label}: Hook Command", f"{label} runs `{_clean(safe_cmd, 80)}`.", rel, ln, safe_cmd, "autoexec-hook"))
+    for ln, reason in parse_warnings:
+        sev = "low" if in_doc_dir else "medium"
+        out.append(_finding(sev, f"{label}: Unparsed Hook Frontmatter", f"{label}: {reason}.", rel, ln, reason, "unparsed-config"))
+    return out
+
+
 def _classify_target(rel):
     low = rel.replace("\\", "/").lower()
     while low.startswith("./"):
         low = low[2:]
     base, in_doc = os.path.basename(low), any(p in _DOC_SEGMENTS for p in low.split("/")[:-1])
+    if (low.startswith(".claude/agents/") or "/.claude/agents/" in low) and low.endswith(".md"):
+        return ("claude_agent", "Claude Subagent", in_doc)
+    if (low.startswith(".claude/skills/") or "/.claude/skills/" in low) and base == "skill.md":
+        return ("claude_agent", "Claude Skill", in_doc)
     for suffix, res in (
         ("hooks/hooks.json", ("hooks", "Plugin Hooks", in_doc)), (".cursor/hooks.json", ("hooks", "Cursor Hooks", in_doc)),
         (".gemini/settings.json", ("gemini", "Gemini Settings", False)), (".codex/config.toml", ("codex", "Codex Config", False)),
@@ -702,6 +731,7 @@ _DISPATCH = {
     "pyproject": lambda t, r, l, d: scan_pyproject_pep517(t, r), "npmrc": lambda t, r, l, d: scan_npmrc_autoexec(t, r),
     "cargo": lambda t, r, l, d: scan_cargo_config(t, r), "precommit": lambda t, r, l, d: scan_precommit_config(t, r),
     "envrc": lambda t, r, l, d: scan_envrc(t, r), "hooks": lambda t, r, l, d: scan_hooks_json(t, r, l, in_doc_dir=d),
+    "claude_agent": lambda t, r, l, d: scan_claude_agent_md(t, r, l, in_doc_dir=d),
 }
 
 def _read_regular_file(file_path):
