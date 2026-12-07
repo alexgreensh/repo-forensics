@@ -1425,6 +1425,11 @@ def warn_forensicsignore(repo_path):
         if p not in broad:
             broad.append(p)
     total_suppressions = len(patterns) + len(rule_suppressions)
+    from _ignore_guard import hidden_protected, finding_kwargs
+
+    hits = [] if critical or not patterns else hidden_protected(
+        [r for _a, r in walk_repo(repo_path, ignore_patterns=[])], patterns, _matches_ignore, _is_agent_instruction_file)
+    findings.extend([Finding(**finding_kwargs(hits))] if hits else [])
 
     if critical:
         # CRITICAL tier: total wildcard (`*`, `**`, `.`, `*.*`), a literal
@@ -1553,7 +1558,7 @@ def build_output_skip_findings(repo_path):
 
 
 def should_ignore(file_path, repo_root, patterns):
-    """Checks if a file path matches any ignore pattern."""
+    """Checks if a file path matches any ignore pattern (agent-executed files never match)."""
     if not patterns:
         return False
 
@@ -1561,7 +1566,11 @@ def should_ignore(file_path, repo_root, patterns):
         rel_path = os.path.relpath(file_path, repo_root)
     except ValueError:
         return False
+    from _ignore_guard import is_protected
+    return not is_protected(rel_path, _is_agent_instruction_file) and _matches_ignore(rel_path, patterns)
 
+
+def _matches_ignore(rel_path, patterns):
     for pattern in patterns:
         if pattern.endswith('/'):
             if rel_path.startswith(pattern) or rel_path == pattern[:-1]:
