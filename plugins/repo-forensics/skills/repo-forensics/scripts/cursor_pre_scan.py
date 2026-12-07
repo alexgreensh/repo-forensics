@@ -391,6 +391,9 @@ def _critical_file_tampered(plugin_root, skill_dir, checksums_path):
         ("scripts/_safe_exec.py", os.path.join(skill_dir, "scripts", "_safe_exec.py")),
         ("scripts/pre_scan_extras.py", os.path.join(skill_dir, "scripts", "pre_scan_extras.py")),
         ("scripts/_fallback_pkg_tables.py", os.path.join(skill_dir, "scripts", "_fallback_pkg_tables.py")),
+        ("scripts/_scan_budget.py", os.path.join(skill_dir, "scripts", "_scan_budget.py")),
+        ("scripts/_skill_line_match.py", os.path.join(skill_dir, "scripts", "_skill_line_match.py")),
+        ("scripts/_walk_policy.py", os.path.join(skill_dir, "scripts", "_walk_policy.py")),
         ("data/compromised_versions.json", os.path.join(skill_dir, "data", "compromised_versions.json")),
         ("hooks/python-launcher.sh", os.path.join(plugin_root, "hooks", "python-launcher.sh")),
     ]

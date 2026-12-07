@@ -303,6 +303,9 @@ _critical_file_tampered() {
         "scripts/_safe_exec.py|$sd/scripts/_safe_exec.py" \
         "scripts/pre_scan_extras.py|$sd/scripts/pre_scan_extras.py" \
         "scripts/_fallback_pkg_tables.py|$sd/scripts/_fallback_pkg_tables.py" \
+        "scripts/_scan_budget.py|$sd/scripts/_scan_budget.py" \
+        "scripts/_skill_line_match.py|$sd/scripts/_skill_line_match.py" \
+        "scripts/_walk_policy.py|$sd/scripts/_walk_policy.py" \
         "data/compromised_versions.json|$sd/data/compromised_versions.json" \
         "hooks/python-launcher.sh|$PLUGIN_ROOT/hooks/python-launcher.sh"; do
         k="${pair%%|*}"; p="${pair#*|}"
