@@ -2,6 +2,21 @@
 
 All notable changes to repo-forensics. Versions follow semver.
 
+## [2.14.22] - 2026-12-07
+
+### Added
+- New `model_payloads` scanner: pickle-based model files (such as `.pkl` and `.pt`) that run code when loaded are blocked, and chat templates that reach into Python internals are flagged. Files it cannot fully read are reported as incomplete, never clean.
+- Agent rule files (Cursor rules, Copilot instructions, Claude agents) and remote MCP server configs are now scanned. Tokens found in them are redacted from every report format.
+- MCP servers whose tool descriptions tell the agent what to do, and elicitation prompts that ask users for passwords or keys, are flagged.
+- Skill rules for lookalike-letter shell pipes, fetch-and-obey instructions, credential uploads, reverse shells and download-then-run commands (#97, #100, #101).
+- Executables posing as AI model files, miner-marked binaries and launch-time payload staging are flagged (#96, #98).
+
+### Fixed
+- Adding the marketplace on claude.ai no longer fails validation (#102, #103).
+- Files padded to run out the scan clock now get a visible "scan incomplete" warning instead of a clean result, and hostile 1 MB skill files that used to stall the scan past 20 seconds now finish in under 3, with no lost detections.
+- Installs now verify every packaged file, including the forensify skill, in both the source and plugin layouts.
+- A missing skill author is reported at low severity (#99), and normal SaaS MCP setups (Linear, GitHub) no longer raise a warning.
+
 ## [2.14.21] - 2026-12-02
 
 ### Added
