@@ -58,7 +58,7 @@
     "scripts/autoexec_parsers.py": "6bedb85bb60f4fac88f58fad64bbb36f92125e29577701162a15bf09e09ce41d",
     "scripts/corpus_sync.py": "7feb0e2de6ede9ac909da8b5f8335cfd9e0181f97dc2b4b355b751e8ddb3234e",
     "scripts/cursor_hook.py": "7ede75d7b33f2ca3684d22ae4fb05e28b2b59d923ddd66b314a3be3c64b606ba",
-    "scripts/cursor_pre_scan.py": "6d87c898e5c58fb8ce5f9b3da049857972dadde6f3be5222c6069ca180ece957",
+    "scripts/cursor_pre_scan.py": "961cdceceed0a22bd669cf0d0d1999789f553455b12dba4da2643deadf8e66e1",
     "scripts/dast_sandbox.sb": "05fc96d9159651d242398b0a0e811e980475134459db58923f728fd00a98499e",
     "scripts/dead_anchors_extract.py": "84097dd442184fc1e7339e291bc7ac47657d57a40326bd634f9b4fdfd5b97c0e",
     "scripts/dead_anchors_probe.py": "acf3cc06ba61462bcf466710a5bce88317e3519212ca27432656d785cc952d02",
@@ -132,25 +132,25 @@
     "hooks/scan_guard.sh": "2a3cca3e5f1cf1bd5f3e25eef2cd3181279b564399543856defaa659b4d322fa",
     "hooks/uninstall_refresh_daemon.sh": "10c1d6e542186af94498b0e6d0d412cae93459364839280bd05094a1e6de0155",
     "hooks/cursor/run_auto_scan.sh": "2202bd341a85f6c4c3ba5d46dc17402f6010a3eca704f5cec1ad92085f4c0f80",
-    "hooks/cursor/run_pre_scan.sh": "09e4335a486cd38ec1698701a5ac47455fe46da0f2772b2ee84b59f54cc3e6a9",
+    "hooks/cursor/run_pre_scan.sh": "f23b702bc9e2d7427a06e02c6bed33905a4a77538dcfd44cdf3986e77c328716",
     "hooks/cursor/run_session_scan.sh": "27647e7daf6594152b09db9b59953c578d95f9160f132a07987addccf9aa691e"
   },
   "hook_count": 13,
   "repo_manifests": {
-    ".claude-plugin/plugin.json": "18882570fc730bfada6cc57a31b7e1e6e8cdf792447d76ec860d135956607bc3",
-    ".codex-plugin/plugin.json": "53926899f5058b2e4545693b3a75917bcba10844ba8a19ac76a8982b1bc832a4",
+    ".claude-plugin/plugin.json": "94b108439e4da5d70fb3d6461d0a25a9d5dde019a00b2ee5fe9efd56f6ef0200",
+    ".codex-plugin/plugin.json": "bbd6dfde4f561dce1b48a304dbc28d510539e013a0f678580ba73c47daa4812a",
     ".cursor-plugin/hooks.json": "cce060ecb8adadf8b614e12e81b20bdd3f2f37a1d6c49cb35205ae84b9e3a7bb",
-    ".cursor-plugin/plugin.json": "3e66eb9b2b28d78810d9ba80535d3ca40ca438c98c1955dee69f2cd9749434f6",
-    ".kimi-plugin/plugin.json": "fddf48a92eac1b7f9da7792ef545a1517498011144447532d0dbad5850199b66"
+    ".cursor-plugin/plugin.json": "263fc126396743b28e7d1fdfefd5f612493d87e6b2f3355cfc463ab3ef03d0ba",
+    ".kimi-plugin/plugin.json": "5b339514d0906f143cac2df08fc9e522aa80fd3d641d9bf8769f5df29fc0c3d2"
   },
   "manifest_count": 5,
   "repo_source_manifests": {
     ".agents/plugins/marketplace.json": "1fb6dcd1f514fe8787cf52c0d3f8982ac509b0c1e09fe70c1a0cd1590d6fb15e",
-    ".claude-plugin/marketplace.json": "9fba56c2c7c3fd9c33caba7c6968948425ab461dc3d116c071cf042aa1a4e559"
+    ".claude-plugin/marketplace.json": "f31e4aa1dd114f394420b32e3f7e9cef78eea9f93b982a011e9ae7901426f0a8"
   },
   "source_manifest_count": 2,
   "repo_package_manifests": {
-    ".claude-plugin/marketplace.json": "73a4a72cf49bbaede66e779a15fa325d6561ecb1d9c7295b3252dbc22edc2142"
+    ".claude-plugin/marketplace.json": "954232b0f3bc46c65000ed2704b3d6817f3342803d7e1bcd382c1e5a66fd0b5e"
   },
   "package_manifest_count": 1,
   "repo_sibling_skills": {
