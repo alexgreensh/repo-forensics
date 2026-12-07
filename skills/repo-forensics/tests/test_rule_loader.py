@@ -527,7 +527,7 @@ def test_c1_all_shipped_packs_load_fully():
     expected = {
         "secrets": 46,
         "sast": 153,
-        "skill_threats": 127,
+        "skill_threats": 128,
         "mcp_security": 46,
         "shared": 5,
         "runtime_dynamism": 70,

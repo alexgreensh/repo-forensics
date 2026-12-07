@@ -595,3 +595,4 @@ ST-PR-018,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,17,
 SA-PY-033,SA,code-injection,scan_sast.py,SAST_PATTERNS,,high
 SA-PY-034,SA,code-injection,scan_sast.py,SAST_PATTERNS,,medium
 SA-SH-027,SA,code-injection,scan_sast.py,SAST_PATTERNS,,high
+ST-PR-019,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,18,
