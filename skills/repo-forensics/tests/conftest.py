@@ -418,6 +418,13 @@ def clean_repo(tmp_path):
 _MAX_ID = 80
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "perf: ReDoS and adversarial-input timing regression tests",
+    )
+
+
 def pytest_make_parametrize_id(config, val, argname):
     """Keep long string parameters out of test ids.
 

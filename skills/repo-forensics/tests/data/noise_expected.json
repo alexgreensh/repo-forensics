@@ -1933,7 +1933,7 @@
         ],
         [
           "ST-MH-005",
-          "critical"
+          "high"
         ]
       ]
     },
@@ -2081,7 +2081,7 @@
       "skill_threats": [
         [
           "ST-MH-003",
-          "critical"
+          "high"
         ]
       ]
     },

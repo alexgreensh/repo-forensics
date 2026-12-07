@@ -25,7 +25,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
-import rule_loader
+import rule_loader, _sast_filters
 
 SCANNER_NAME = "sast"
 
@@ -1359,7 +1359,7 @@ def scan_file(file_path, rel_path):
         print(f"[!] Skipped {rel_path}: {e}", file=sys.stderr)
     findings = core.downgrade_inert_literal_imports(findings, source, _DYNAMIC_IMPORT_IDS,
                                                     file_path, rel_path)
-    return _filter_static_sql_execute(_filter_python_shell_docstring_examples(findings, source, ext), source, ext)
+    return _sast_filters.filter_findings(_filter_static_sql_execute(_filter_python_shell_docstring_examples(findings, source, ext), source, ext), source, ext)
 
 
 def scan_text(text, rel_path, ext=None):
@@ -1422,7 +1422,7 @@ def scan_text(text, rel_path, ext=None):
                 ))
     findings.extend(_scan_structured_tls(text, rel_path, ext, rules))
     findings = core.downgrade_inert_literal_imports(findings, text, _DYNAMIC_IMPORT_IDS)
-    return _filter_static_sql_execute(_filter_python_shell_docstring_examples(findings, text, ext), text, ext)
+    return _sast_filters.filter_findings(_filter_static_sql_execute(_filter_python_shell_docstring_examples(findings, text, ext), text, ext), text, ext)
 
 
 def main():

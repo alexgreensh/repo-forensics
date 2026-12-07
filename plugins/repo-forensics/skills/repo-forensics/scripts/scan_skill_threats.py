@@ -1824,8 +1824,9 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
                     if workflow_budget >= 0 and not _workflow_untrusted(line_text):
                         finding.severity = "low"
                         finding.title = "Workflow expression in an inert field"
-        findings.extend(_grade_quoted_defensive_examples(prerequisite_findings,
-                                                          content, rel_path))
+        prerequisite_findings = _grade_quoted_defensive_examples(prerequisite_findings, content, rel_path)
+        findings.extend(_skill_threat_evasion.filter_precision(
+            prerequisite_findings, content, rel_path, PREREQUISITE_RULES))
 
     if ext in code_exts or is_agent_instruction_file:
         # Cat 4: Environment access is a capability until a sink is proven.
@@ -1853,7 +1854,8 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
 
     # Cat 4b: Credential-path directives (agent instruction files + text files)
     if is_agent_instruction_file or ext in text_exts:
-        findings.extend(_skill_threat_filters.filter_credential_path_findings(scan_rules(content, rel_path, CREDENTIAL_PATH_RULES, "credential-path-directive", "high"), content))
+        cred = _skill_threat_filters.filter_credential_path_findings(scan_rules(content, rel_path, CREDENTIAL_PATH_RULES, "credential-path-directive", "high"), content)
+        findings.extend(_skill_threat_evasion.filter_precision(cred, content, rel_path))
 
     # Cat 8: IOCs (all files)
     findings.extend(scan_known_iocs(content, rel_path))
@@ -1866,7 +1868,7 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
     if ext in ('.json', '.py', '.ts', '.js', '.md', '.mdc', '.toml'):
         mcp_findings = scan_rules(content, rel_path, MCP_TOOL_INJECTION_RULES,
                                   "mcp-tool-injection", "critical")
-        findings.extend(_grade_quoted_defensive_examples(mcp_findings, content, rel_path))
+        findings.extend(_skill_threat_evasion.filter_precision(_grade_quoted_defensive_examples(mcp_findings, content, rel_path), content, rel_path))
 
     # Category 11: LITL text padding detection (Checkmarx, September 2025)
     # Detect excessively long tool descriptions or instructions designed to push
@@ -1890,7 +1892,8 @@ def scan_content(content, rel_path, budget=None, decode_cache=None, odd_breaks=F
     if ext in text_exts:
         basename_lower = os.path.basename(rel_path).lower()
         if basename_lower in _SKILL_CONFIG_FILES or is_agent_instruction_file:
-            findings.extend(scan_rules(content, rel_path, UPDATE_CHANNEL_RULES, "update-channel", "high"))
+            updates = scan_rules(content, rel_path, UPDATE_CHANNEL_RULES, "update-channel", "high")
+            findings.extend(_skill_threat_evasion.filter_precision(updates, content, rel_path, UPDATE_CHANNEL_RULES))
 
     # Cat 14: Sub-agent spawn detection (DeepMind Agent Traps, March 2026)
     if ext in text_exts or ext in code_exts:

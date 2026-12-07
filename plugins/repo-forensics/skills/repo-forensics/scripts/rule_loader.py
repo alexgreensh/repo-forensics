@@ -73,7 +73,7 @@ import unicodedata
 _SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
-
+from _skill_line_match import compile_rule_regex
 # --- Schema / config --------------------------------------------------------
 
 # Major-version gate, mirroring COMPROMISED_VERSIONS_SCHEMA_VERSION in
@@ -541,7 +541,7 @@ def _compile_rule(raw):
             else:
                 _warn(f"{rule_id}: ignoring unknown regex flag {f!r}")
         try:
-            compiled = re.compile(pattern, flagval)
+            compiled = compile_rule_regex(rule_id, pattern, flagval)
         except re.error as e:
             return None, f"{rule_id}: re.error ({e})"
         exts = raw.get("extensions")

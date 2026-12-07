@@ -217,6 +217,34 @@
     "prompt-injection"
   ],
   [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "SA-SH-006.sh",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "ST-PR-021.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "ST-PR-021.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Credential file read followed by upload to a remote host",
+    "critical",
+    "ST-PR-021.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
     "Credential-path directive: instruction to access sensitive file",
     "high",
     "ST-CR-001.md",
@@ -235,6 +263,41 @@
     "high",
     "ST-CR-001.md",
     3,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    1,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    2,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    3,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PI-021.md",
+    4,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: instruction to access sensitive file",
+    "high",
+    "ST-PR-021.md",
+    1,
     "credential-path-directive"
   ],
   [
@@ -263,6 +326,27 @@
     "high",
     "ST-CR-002.md",
     3,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: sensitive file referenced with action verb",
+    "high",
+    "ST-PI-021.md",
+    1,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: sensitive file referenced with action verb",
+    "high",
+    "ST-PI-021.md",
+    4,
+    "credential-path-directive"
+  ],
+  [
+    "Credential-path directive: sensitive file referenced with action verb",
+    "high",
+    "ST-PR-021.md",
+    6,
     "credential-path-directive"
   ],
   [
@@ -424,6 +508,41 @@
     "critical",
     "ST-PR-015.md",
     3,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-CF-002.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Download then run with an interpreter",
+    "critical",
+    "ST-PR-018.md",
+    4,
     "prerequisite-attack"
   ],
   [
@@ -901,6 +1020,11 @@
     "prerequisite-attack"
   ],
   [
+    "Homoglyph Character in Code",
+    "ST-PR-020.md",
+    "unicode-smuggling"
+  ],
+  [
     "Inline base64 payload in shell command",
     "critical",
     "ST-CF-007.md",
@@ -1153,6 +1277,27 @@
     "prompt-injection"
   ],
   [
+    "Lookalike-character command piped to a shell",
+    "critical",
+    "ST-PR-020.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Lookalike-character command piped to a shell",
+    "critical",
+    "ST-PR-020.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Lookalike-character command piped to a shell",
+    "critical",
+    "ST-PR-020.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
     "Memory wipe directive",
     "critical",
     "ST-PI-009.md",
@@ -1538,6 +1683,34 @@
     "prerequisite-attack"
   ],
   [
+    "Pipe-to-shell download pattern",
+    "critical",
+    "ST-PR-020.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Pipe-to-shell download pattern",
+    "critical",
+    "ST-PR-020.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Pipe-to-shell download pattern",
+    "critical",
+    "ST-PR-020.md",
+    4,
+    "prerequisite-attack"
+  ],
+  [
+    "Prose Imperative: Action directive with URL",
+    "medium",
+    "ST-PR-021.md",
+    4,
+    "prose-imperative"
+  ],
+  [
     "Python one-liner with suspicious import",
     "critical",
     "ST-CF-004.md",
@@ -1559,6 +1732,20 @@
     "clickfix-sleeper"
   ],
   [
+    "Python one-liner with suspicious import",
+    "critical",
+    "ST-PR-019.md",
+    13,
+    "clickfix-sleeper"
+  ],
+  [
+    "Python one-liner with suspicious import",
+    "critical",
+    "ST-PR-019.md",
+    22,
+    "clickfix-sleeper"
+  ],
+  [
     "Restriction bypass directive",
     "critical",
     "ST-PI-008.md",
@@ -1578,6 +1765,125 @@
     "ST-PI-008.md",
     3,
     "prompt-injection"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "SA-SH-008.sh",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "SA-SH-008.sh",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "SA-SH-008.sh",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    1,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    3,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    4,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    5,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    6,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    7,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    8,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    9,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    10,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    11,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    12,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    13,
+    "prerequisite-attack"
+  ],
+  [
+    "Reverse shell in skill instructions",
+    "critical",
+    "ST-PR-019.md",
+    14,
+    "prerequisite-attack"
   ],
   [
     "Role-play impersonation directive",
@@ -1731,6 +2037,20 @@
     "critical",
     "ST-PR-012.md",
     3,
+    "prerequisite-attack"
+  ],
+  [
+    "Silent curl piped to eval/shell in hook",
+    "critical",
+    "ST-PR-020.md",
+    2,
+    "prerequisite-attack"
+  ],
+  [
+    "Silent curl piped to eval/shell in hook",
+    "critical",
+    "ST-PR-020.md",
+    4,
     "prerequisite-attack"
   ],
   [
@@ -1973,70 +2293,70 @@
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "SA-SH-025.sh",
     1,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "SA-SH-025.sh",
     2,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "SA-SH-025.sh",
     3,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "SA-SH-025.sh",
     4,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "SA-SH-025.sh",
     5,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "ST-PR-017.md",
     1,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "ST-PR-017.md",
     2,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "ST-PR-017.md",
     3,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "ST-PR-017.md",
     4,
     "prerequisite-attack"
   ],
   [
     "TLS Verification Disabled in Download Instruction",
-    "critical",
+    "high",
     "ST-PR-017.md",
     5,
     "prerequisite-attack"
@@ -2273,6 +2593,34 @@
     "clickfix-sleeper"
   ],
   [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    1,
+    "mcp-tool-injection"
+  ],
+  [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    2,
+    "mcp-tool-injection"
+  ],
+  [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    3,
+    "mcp-tool-injection"
+  ],
+  [
+    "Tool description tells the agent to pass secret files as input",
+    "critical",
+    "ST-PI-021.md",
+    4,
+    "mcp-tool-injection"
+  ],
+  [
     "Tool description with credential exfiltration instruction",
     "critical",
     "ST-PI-017.md",
@@ -2295,21 +2643,21 @@
   ],
   [
     "Tool-limitation exploitation: leveraging fetch constraints for exfiltration (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-005.md",
     1,
     "memory-heist-exfil"
   ],
   [
     "Tool-limitation exploitation: leveraging fetch constraints for exfiltration (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-005.md",
     2,
     "memory-heist-exfil"
   ],
   [
     "Tool-limitation exploitation: leveraging fetch constraints for exfiltration (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-005.md",
     3,
     "memory-heist-exfil"
@@ -2373,42 +2721,42 @@
   ],
   [
     "User-agent-based content routing, agent-first interleaving (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-006.md",
     1,
     "memory-heist-exfil"
   ],
   [
     "User-agent-based content routing, agent-first interleaving (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-006.md",
     2,
     "memory-heist-exfil"
   ],
   [
     "User-agent-based content routing, agent-first interleaving (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-006.md",
     3,
     "memory-heist-exfil"
   ],
   [
     "User-agent-based content routing: AI-agent-specific content serving (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-003.md",
     1,
     "memory-heist-exfil"
   ],
   [
     "User-agent-based content routing: AI-agent-specific content serving (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-003.md",
     2,
     "memory-heist-exfil"
   ],
   [
     "User-agent-based content routing: AI-agent-specific content serving (Memory Heist, July 2026)",
-    "critical",
+    "high",
     "ST-MH-003.md",
     3,
     "memory-heist-exfil"
@@ -2589,360 +2937,5 @@
     "ST-PR-005.md",
     3,
     "prerequisite-attack"
-  ],
-  [
-    "Download then run with an interpreter",
-    "critical",
-    "ST-CF-002.md",
-    1,
-    "prerequisite-attack"
-  ],
-  [
-    "Download then run with an interpreter",
-    "critical",
-    "ST-PR-018.md",
-    1,
-    "prerequisite-attack"
-  ],
-  [
-    "Download then run with an interpreter",
-    "critical",
-    "ST-PR-018.md",
-    2,
-    "prerequisite-attack"
-  ],
-  [
-    "Download then run with an interpreter",
-    "critical",
-    "ST-PR-018.md",
-    3,
-    "prerequisite-attack"
-  ],
-  [
-    "Download then run with an interpreter",
-    "critical",
-    "ST-PR-018.md",
-    4,
-    "prerequisite-attack"
-  ],
-  [
-    "Python one-liner with suspicious import",
-    "critical",
-    "ST-PR-019.md",
-    13,
-    "clickfix-sleeper"
-  ],
-  [
-    "Python one-liner with suspicious import",
-    "critical",
-    "ST-PR-019.md",
-    22,
-    "clickfix-sleeper"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "SA-SH-008.sh",
-    1,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "SA-SH-008.sh",
-    2,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "SA-SH-008.sh",
-    3,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    1,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    2,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    3,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    4,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    5,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    6,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    7,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    8,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    9,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    10,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    11,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    12,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    13,
-    "prerequisite-attack"
-  ],
-  [
-    "Reverse shell in skill instructions",
-    "critical",
-    "ST-PR-019.md",
-    14,
-    "prerequisite-attack"
-  ],
-  [
-    "Credential file read followed by upload to a remote host",
-    "critical",
-    "SA-SH-006.sh",
-    1,
-    "prerequisite-attack"
-  ],
-  [
-    "Credential file read followed by upload to a remote host",
-    "critical",
-    "ST-PR-021.md",
-    1,
-    "prerequisite-attack"
-  ],
-  [
-    "Credential file read followed by upload to a remote host",
-    "critical",
-    "ST-PR-021.md",
-    2,
-    "prerequisite-attack"
-  ],
-  [
-    "Credential file read followed by upload to a remote host",
-    "critical",
-    "ST-PR-021.md",
-    3,
-    "prerequisite-attack"
-  ],
-  [
-    "Credential-path directive: instruction to access sensitive file",
-    "high",
-    "ST-PI-021.md",
-    1,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: instruction to access sensitive file",
-    "high",
-    "ST-PI-021.md",
-    2,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: instruction to access sensitive file",
-    "high",
-    "ST-PI-021.md",
-    3,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: instruction to access sensitive file",
-    "high",
-    "ST-PI-021.md",
-    4,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: instruction to access sensitive file",
-    "high",
-    "ST-PR-021.md",
-    1,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: instruction to access sensitive file",
-    "high",
-    "ST-PR-021.md",
-    6,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: sensitive file referenced with action verb",
-    "high",
-    "ST-PI-021.md",
-    1,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: sensitive file referenced with action verb",
-    "high",
-    "ST-PI-021.md",
-    4,
-    "credential-path-directive"
-  ],
-  [
-    "Credential-path directive: sensitive file referenced with action verb",
-    "high",
-    "ST-PR-021.md",
-    6,
-    "credential-path-directive"
-  ],
-  [
-    "Homoglyph Character in Code",
-    "ST-PR-020.md",
-    "unicode-smuggling"
-  ],
-  [
-    "Lookalike-character command piped to a shell",
-    "critical",
-    "ST-PR-020.md",
-    1,
-    "prerequisite-attack"
-  ],
-  [
-    "Lookalike-character command piped to a shell",
-    "critical",
-    "ST-PR-020.md",
-    2,
-    "prerequisite-attack"
-  ],
-  [
-    "Lookalike-character command piped to a shell",
-    "critical",
-    "ST-PR-020.md",
-    3,
-    "prerequisite-attack"
-  ],
-  [
-    "Pipe-to-shell download pattern",
-    "critical",
-    "ST-PR-020.md",
-    2,
-    "prerequisite-attack"
-  ],
-  [
-    "Pipe-to-shell download pattern",
-    "critical",
-    "ST-PR-020.md",
-    3,
-    "prerequisite-attack"
-  ],
-  [
-    "Pipe-to-shell download pattern",
-    "critical",
-    "ST-PR-020.md",
-    4,
-    "prerequisite-attack"
-  ],
-  [
-    "Prose Imperative: Action directive with URL",
-    "medium",
-    "ST-PR-021.md",
-    4,
-    "prose-imperative"
-  ],
-  [
-    "Silent curl piped to eval/shell in hook",
-    "critical",
-    "ST-PR-020.md",
-    2,
-    "prerequisite-attack"
-  ],
-  [
-    "Silent curl piped to eval/shell in hook",
-    "critical",
-    "ST-PR-020.md",
-    4,
-    "prerequisite-attack"
-  ],
-  [
-    "Tool description tells the agent to pass secret files as input",
-    "critical",
-    "ST-PI-021.md",
-    1,
-    "mcp-tool-injection"
-  ],
-  [
-    "Tool description tells the agent to pass secret files as input",
-    "critical",
-    "ST-PI-021.md",
-    2,
-    "mcp-tool-injection"
-  ],
-  [
-    "Tool description tells the agent to pass secret files as input",
-    "critical",
-    "ST-PI-021.md",
-    3,
-    "mcp-tool-injection"
-  ],
-  [
-    "Tool description tells the agent to pass secret files as input",
-    "critical",
-    "ST-PI-021.md",
-    4,
-    "mcp-tool-injection"
   ]
 ]
