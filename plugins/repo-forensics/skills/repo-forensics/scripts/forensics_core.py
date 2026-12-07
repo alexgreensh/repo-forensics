@@ -3569,26 +3569,9 @@ def scan_patterns(content, rel_path, patterns, category, default_severity, scann
         # C2: coarse per-file budget check every N lines to abort runaway scans.
         if i % _SCAN_BUDGET_CHECK_INTERVAL == 0 and i > 0:
             if time.monotonic() - _t0 > _SCAN_FILE_BUDGET_SEC:
-                print(
-                    f"[forensics_core] scan_patterns: per-file budget exceeded "
-                    f"({_SCAN_FILE_BUDGET_SEC}s) scanning {rel_path!r} at line {i+1} "
-                    f"- aborting remainder of file",
-                    file=sys.stderr,
-                )
-                findings.append(Finding(
-                    scanner=scanner_name,
-                    severity="medium",
-                    title="Scan incomplete: per-file time budget exceeded",
-                    description=(
-                        f"Per-file time budget ({_SCAN_FILE_BUDGET_SEC}s) exceeded "
-                        f"scanning {rel_path} at line {i + 1} of {len(lines)} "
-                        f"during {category} scan; remaining lines were not scanned."
-                    ),
-                    file=rel_path,
-                    line=i + 1,
-                    snippet="",
-                    category="scan-incomplete",
-                ))
+                from _scan_budget import budget_abort
+                findings.append(Finding(**budget_abort("scan_patterns", scanner_name, rel_path, i,
+                    len(lines), category, _SCAN_FILE_BUDGET_SEC)))
                 break
         # C3: truncate instead of skip — prefix is still scanned (closes the
         # detection-evasion hole where a secret on a >10000-char line was missed)
@@ -3628,26 +3611,9 @@ def scan_rule_patterns(content, rel_path, rules, category, default_severity, sca
         # C2: coarse per-file budget check every N lines.
         if i % _SCAN_BUDGET_CHECK_INTERVAL == 0 and i > 0:
             if time.monotonic() - _t0 > _SCAN_FILE_BUDGET_SEC:
-                print(
-                    f"[forensics_core] scan_rule_patterns: per-file budget exceeded "
-                    f"({_SCAN_FILE_BUDGET_SEC}s) scanning {rel_path!r} at line {i+1} "
-                    f"- aborting remainder of file",
-                    file=sys.stderr,
-                )
-                findings.append(Finding(
-                    scanner=scanner_name,
-                    severity="medium",
-                    title="Scan incomplete: per-file time budget exceeded",
-                    description=(
-                        f"Per-file time budget ({_SCAN_FILE_BUDGET_SEC}s) exceeded "
-                        f"scanning {rel_path} at line {i + 1} of {len(lines)} "
-                        f"during {category} scan; remaining lines were not scanned."
-                    ),
-                    file=rel_path,
-                    line=i + 1,
-                    snippet="",
-                    category="scan-incomplete",
-                ))
+                from _scan_budget import budget_abort
+                findings.append(Finding(**budget_abort("scan_rule_patterns", scanner_name, rel_path, i,
+                    len(lines), category, _SCAN_FILE_BUDGET_SEC)))
                 break
         # C3: truncate instead of skip (same rationale as scan_patterns above).
         if len(line) > MAX_LINE_LENGTH:
