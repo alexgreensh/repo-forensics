@@ -10,7 +10,7 @@ import os
 
 _PROTECTED_BASENAMES = {
     "plugin.json", "marketplace.json", "hooks.json", ".mcp.json", "mcp.json",
-    "settings.json", "settings.local.json", "package.json", "setup.py",
+    "package.json", "setup.py",
     "setup.cfg", "pyproject.toml", ".envrc", "devcontainer.json", ".forensicsignore",
 }
 _PROTECTED_DIRS = (".claude/", ".cursor/", ".codex/", ".gemini/", ".kimi/",
