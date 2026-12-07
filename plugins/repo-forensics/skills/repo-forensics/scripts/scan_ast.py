@@ -944,7 +944,7 @@ def scan_file(file_path, rel_path, budget=None):
     visitor = ObfuscationVisitor(rel_path, source_lines, budget=budget)
     visitor.bind(tree)
     visitor.visit(tree)
-    visitor.findings.extend(_ast_launch_checks.check(tree, rel_path, source_lines))
+    visitor.findings.extend(_ast_launch_checks.check(tree, rel_path, source_lines, file_path=file_path))
     try:
         if _context_gate.classify_file_context(rel_path, source).is_test_fixture:
             for finding in visitor.findings:
@@ -957,8 +957,15 @@ def scan_file(file_path, rel_path, budget=None):
 
 
 def main():
-    args = core.parse_common_args(sys.argv, "Python AST Obfuscation Detector")
+    launch_only = '--launch-only' in sys.argv[1:]
+    argv = [a for a in sys.argv if a != '--launch-only']
+    args = core.parse_common_args(argv, "Python AST Obfuscation Detector")
     repo_path = args.repo_path
+
+    if launch_only:
+        core.emit_status(args.format, f"[*] Running launch-time AST checks in {repo_path}...")
+        core.output_findings(_ast_launch_checks.scan_repo(repo_path), args.format, SCANNER_NAME)
+        return
 
     core.emit_status(args.format, f"[*] Running AST analysis on Python files in {repo_path}...")
 

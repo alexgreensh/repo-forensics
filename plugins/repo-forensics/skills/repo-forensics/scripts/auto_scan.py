@@ -3025,14 +3025,15 @@ def run_targeted_scan(repo_path):
             except Exception as e:
                 print(f"[!] Scanner {futures[future]} failed: {e}", file=sys.stderr)
 
-    # Raw-content fallbacks (trifecta, registry hijack) and cheap header-only
-    # binary masquerade check (bounded time/byte budget), run before correlate().
+    # Raw-content fallbacks, bounded header-only binary and launch-AST checks.
     try:
         import forensics_core as core
         import scan_binary
+        import _ast_launch_checks
         all_findings.extend(f.to_dict() for f in core.detect_trifecta_raw(repo_path))
         all_findings.extend(f.to_dict() for f in core.detect_registry_hijack_raw(repo_path))
         all_findings.extend(f.to_dict() for f in scan_binary.scan_headers(repo_path))
+        all_findings.extend(f.to_dict() for f in _ast_launch_checks.scan_repo(repo_path))
     except (ImportError, OSError, AttributeError) as e:
         print(f"[!] Raw-content scan failed: {e}", file=sys.stderr)
 
@@ -3141,12 +3142,7 @@ def format_output(findings, command='', pattern_type='', scanned_target='',
     if pattern_type:
         lines.append(f"Triggered by: {pattern_type} command")
 
-    # Sanitize the scanner-authored title/description (defense in depth) and do
-    # NOT echo the raw `snippet` here. The snippet is the attacker-controlled
-    # payload; the only place it appears is inside the injection-safe
-    # adjudication block below, behind the `> SNIPPET: ` prefix. Echoing it
-    # unprefixed in this summary list would reintroduce the exact prompt-injection
-    # surface U8 closes ("no unprefixed attacker text anywhere in the output").
+    # Sanitize title/description and never echo raw attacker snippet here (U8).
     try:
         import adjudication as _adj
         _clean = _adj.sanitize_snippet
@@ -3166,14 +3162,16 @@ def format_output(findings, command='', pattern_type='', scanned_target='',
             cleaned = _re.sub(r"\s+", " ", cleaned).strip()
             return cleaned[:max_len]
 
-    for f in findings[:15]:
+    # Surface scan-incomplete notices outside the 15-finding cap so partial coverage is never hidden.
+    shown = [f for f in findings if f.get('category') != 'scan-incomplete']
+    incomplete = [f for f in findings if f.get('category') == 'scan-incomplete']
+    for f in shown[:15] + incomplete:
         sev = f.get('severity', 'low').upper()
         title = _clean(f.get('title', 'Unknown'), max_len=160)
         desc = _clean(f.get('description', ''), max_len=300)
         lines.append(f"[{sev}] {title}: {desc}")
-
-    if len(findings) > 15:
-        lines.append(f"... and {len(findings) - 15} more findings. Run full scan for details.")
+    if len(shown) > 15:
+        lines.append(f"... and {len(shown) - 15} more findings. Run full scan for details.")
 
     if critical_count > 0:
         lines.append(f"VERDICT: {critical_count} CRITICAL finding(s). Do not proceed without review.")

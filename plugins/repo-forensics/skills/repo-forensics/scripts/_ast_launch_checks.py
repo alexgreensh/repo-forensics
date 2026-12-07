@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch-time payload staging checks for scan_ast.
+"""Launch-time payload staging checks for scan_ast and fast-path scanners.
 
 Three narrow Python AST patterns seen in agent-tool malware that ships its
 payload inside the cloned repository:
@@ -8,13 +8,15 @@ payload inside the cloned repository:
     from stdin from a non-literal source, e.g. Popen([sys.executable, '-'],
     stdin=PIPE);
   * a COM server written under the current user's Classes hive
-    (CreateKey/SetValue under HKEY_CURRENT_USER for CLSID ... InprocServer32);
+    (CreateKey/SetValue/SetValueEx under HKEY_CURRENT_USER for CLSID ... InprocServer32);
   * in-memory executable code loading through ctypes VirtualAlloc/VirtualAllocEx
     with executable protection or a subsequent executable VirtualProtect.
 """
 
 import ast
+import os
 import re
+import time
 
 import forensics_core as core
 
@@ -27,38 +29,50 @@ _VIRTUAL_ALLOC = {'VirtualAlloc', 'VirtualAllocEx'}
 _VIRTUAL_PROTECT = {'VirtualProtect', 'VirtualProtectEx'}
 _WINREG_WRITE_FUNCS = {'CreateKey', 'CreateKeyEx', 'SetValue', 'SetValueEx'}
 _WINREG_OPEN_FUNCS = {'OpenKey', 'OpenKeyEx'}
-_WINREG_WRITE_ACCESS_NAMES = {
-    'KEY_SET_VALUE', 'KEY_CREATE_SUB_KEY', 'KEY_WRITE', 'KEY_ALL_ACCESS',
-}
-_WINREG_WRITE_ACCESS_MASK = 0x0002 | 0x0004  # KEY_SET_VALUE | KEY_CREATE_SUB_KEY
 _HKCU_VALUE = 0x80000001
 _CTYPES_LOADERS = {'windll', 'cdll', 'oledll', 'WinDLL', 'CDLL', 'OleDLL'}
+_CTYPES_DLL_FACTORIES = {'WinDLL', 'CDLL', 'OleDLL', 'LoadLibrary'}
+_CTYPES_DLL_CONTAINERS = {'windll', 'cdll', 'oledll'}
+_NON_EXEC_PROTECT_NAMES = {
+    'PAGE_NOACCESS', 'PAGE_READONLY', 'PAGE_READWRITE', 'PAGE_WRITECOPY',
+}
 _PY_ARG_FLAGS = {'-W', '-X'}
+_LAUNCH_FAST_TOKENS = ('subprocess', 'winreg', 'ctypes')
+_LAUNCH_TIME_BUDGET = 2.0
+_LAUNCH_BYTE_BUDGET = 4 * 1024 * 1024
+_LAUNCH_FILE_CAP = 512 * 1024
+_LOCAL_MOD_CAP = 256 * 1024
 
 
-def _eval_str(node, str_vars=None):
+def _eval_str(node, str_vars=None, mod_str_vars=None):
     """Return constant string value for simple literals and concatenations."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name) and str_vars and node.id in str_vars:
         return str_vars[node.id]
+    if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and mod_str_vars and (node.value.id, node.attr) in mod_str_vars):
+        return mod_str_vars[(node.value.id, node.attr)]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _eval_str(node.left, str_vars)
-        right = _eval_str(node.right, str_vars)
+        left = _eval_str(node.left, str_vars, mod_str_vars)
+        right = _eval_str(node.right, str_vars, mod_str_vars)
         if left is not None and right is not None:
             return left + right
     return None
 
 
-def _eval_int(node, int_vars=None):
+def _eval_int(node, int_vars=None, mod_int_vars=None):
     """Return constant int value for literals, bitwise-ORs, and simple bindings."""
     if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
         return node.value
     if isinstance(node, ast.Name) and int_vars and node.id in int_vars:
         return int_vars[node.id]
+    if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and mod_int_vars and (node.value.id, node.attr) in mod_int_vars):
+        return mod_int_vars[(node.value.id, node.attr)]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        left = _eval_int(node.left, int_vars)
-        right = _eval_int(node.right, int_vars)
+        left = _eval_int(node.left, int_vars, mod_int_vars)
+        right = _eval_int(node.right, int_vars, mod_int_vars)
         if left is not None and right is not None:
             return left | right
     return None
@@ -71,7 +85,96 @@ def _kw_value(call_node, name):
     return None
 
 
-def _collect_env(tree):
+def _is_direct_literal_input(node):
+    """True for constant str/bytes/None, constant f-string, or literal .encode()."""
+    if isinstance(node, ast.Constant) and (node.value is None or isinstance(node.value, (str, bytes))):
+        return True
+    if isinstance(node, ast.JoinedStr):
+        return all(isinstance(v, ast.Constant) for v in node.values)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'encode' and _is_direct_literal_input(node.func.value)):
+        return True
+    return False
+
+
+def _load_local_module_consts(mod_name, level, file_path):
+    """Statically extract simple top-level int/str constants from a local sibling module."""
+    if not file_path or not mod_name:
+        return {}, {}
+    base_dir = os.path.dirname(os.path.abspath(file_path))
+    if level > 1:
+        for _ in range(level - 1):
+            base_dir = os.path.dirname(base_dir)
+    rel_parts = [p for p in mod_name.split('.') if p and p not in ('.', '..')]
+    if not rel_parts:
+        return {}, {}
+    candidates = [
+        os.path.join(base_dir, *rel_parts) + '.py',
+        os.path.join(base_dir, *rel_parts, '__init__.py'),
+    ]
+    target = next((c for c in candidates if os.path.isfile(c)), None)
+    if not target:
+        return {}, {}
+    try:
+        if os.path.getsize(target) > _LOCAL_MOD_CAP:
+            return {}, {}
+        with open(target, 'r', encoding='utf-8', errors='ignore') as f:
+            src = f.read(_LOCAL_MOD_CAP)
+        mod_tree = ast.parse(src, filename=target)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return {}, {}
+
+    ints, strs = {}, {}
+    for stmt in mod_tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name = stmt.targets[0].id
+            ival = _eval_int(stmt.value, ints)
+            if ival is not None:
+                ints[name] = ival
+            sval = _eval_str(stmt.value, strs)
+            if sval is not None:
+                strs[name] = sval
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            name = stmt.target.id
+            ival = _eval_int(stmt.value, ints)
+            if ival is not None:
+                ints[name] = ival
+            sval = _eval_str(stmt.value, strs)
+            if sval is not None:
+                strs[name] = sval
+    return ints, strs
+
+
+def _is_ctypes_dll_expr(node, env):
+    """True when node refers to a ctypes DLL loader/object (e.g. ctypes.windll.kernel32)."""
+    if isinstance(node, ast.Name):
+        return node.id in env['ctypes_dll_vars']
+    if isinstance(node, ast.Attribute):
+        if isinstance(node.value, ast.Name) and node.value.id in env['ctypes_loaders']:
+            return True
+        if (isinstance(node.value, ast.Attribute)
+                and node.value.attr in _CTYPES_DLL_CONTAINERS
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id in env['ctypes_modules']):
+            return True
+    if isinstance(node, ast.Call):
+        fn = node.func
+        if isinstance(fn, ast.Name) and fn.id in env['ctypes_loaders']:
+            return True
+        if isinstance(fn, ast.Attribute) and fn.attr in _CTYPES_DLL_FACTORIES:
+            if isinstance(fn.value, ast.Name) and (
+                fn.value.id in env['ctypes_modules'] or fn.value.id in env['ctypes_loaders']
+            ):
+                return True
+            if (isinstance(fn.value, ast.Attribute)
+                    and fn.value.attr in _CTYPES_DLL_CONTAINERS
+                    and isinstance(fn.value.value, ast.Name)
+                    and fn.value.value.id in env['ctypes_modules']):
+                return True
+    return False
+
+
+def _collect_env(tree, file_path=None):
     """Collect module imports, aliases, local defs, and simple constant bindings."""
     env = {
         'sp_modules': set(),
@@ -85,11 +188,25 @@ def _collect_env(tree):
         'winreg_consts': {},
         'uses_ctypes': False,
         'ctypes_modules': set(),
+        'ctypes_loaders': set(),
+        'ctypes_dll_vars': set(),
+        'ctypes_func_vars': {},
         'local_defs': set(),
         'str_vars': {},
         'int_vars': {},
+        'mod_str_vars': {},
+        'mod_int_vars': {},
+        'literal_input_vars': set(),
         'hkcu_com_handles': set(),
     }
+    non_literal_vars = set()
+    mod_cache = {}
+
+    def get_mod_consts(mod_name, level):
+        key = (mod_name, level)
+        if key not in mod_cache:
+            mod_cache[key] = _load_local_module_consts(mod_name, level, file_path)
+        return mod_cache[key]
 
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -107,6 +224,12 @@ def _collect_env(tree):
                 elif root == 'ctypes':
                     env['uses_ctypes'] = True
                     env['ctypes_modules'].add(alias)
+                elif file_path:
+                    ints, strs = get_mod_consts(a.name, 0)
+                    for k, v in ints.items():
+                        env['mod_int_vars'][(alias, k)] = v
+                    for k, v in strs.items():
+                        env['mod_str_vars'][(alias, k)] = v
         elif isinstance(n, ast.ImportFrom):
             mod = n.module or ''
             root = mod.split('.')[0]
@@ -129,25 +252,63 @@ def _collect_env(tree):
                         env['winreg_funcs'][alias] = a.name
                     else:
                         env['winreg_consts'][alias] = a.name
-        elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
-            target = n.targets[0].id
-            sval = _eval_str(n.value, env['str_vars'])
-            if sval is not None:
-                env['str_vars'][target] = sval
-            ival = _eval_int(n.value, env['int_vars'])
-            if ival is not None:
-                env['int_vars'][target] = ival
+                elif root == 'ctypes':
+                    if a.name in _CTYPES_LOADERS:
+                        env['ctypes_loaders'].add(alias)
+                elif file_path and mod:
+                    ints, strs = get_mod_consts(mod, n.level or 0)
+                    if a.name in ints:
+                        env['int_vars'][alias] = ints[a.name]
+                    if a.name in strs:
+                        env['str_vars'][alias] = strs[a.name]
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+            if isinstance(n, ast.Assign):
+                target_node = n.targets[0] if len(n.targets) == 1 else None
+                val_node = n.value
+            else:
+                target_node = n.target
+                val_node = n.value
+            if isinstance(target_node, ast.Name) and val_node is not None:
+                target = target_node.id
+                sval = _eval_str(val_node, env['str_vars'], env['mod_str_vars'])
+                if sval is not None:
+                    env['str_vars'][target] = sval
+                ival = _eval_int(val_node, env['int_vars'], env['mod_int_vars'])
+                if ival is not None:
+                    env['int_vars'][target] = ival
+                if _is_direct_literal_input(val_node):
+                    if target not in non_literal_vars:
+                        env['literal_input_vars'].add(target)
+                else:
+                    non_literal_vars.add(target)
+                    env['literal_input_vars'].discard(target)
 
-    # Second pass: track registry handles opened/created on HKCU CLSID InprocServer32.
+    # Second pass: track ctypes DLL/function bindings and HKCU COM registry handles
+    # (including both direct assignments and `with ... as handle:` context managers).
+    def _record_reg_handle(call_node, var_name):
+        fn = _resolve_winreg_func(call_node, env)
+        if fn in ('CreateKey', 'CreateKeyEx', 'OpenKey', 'OpenKeyEx'):
+            key_arg = call_node.args[0] if len(call_node.args) >= 1 else _kw_value(call_node, 'key')
+            sub_arg = call_node.args[1] if len(call_node.args) >= 2 else _kw_value(call_node, 'sub_key')
+            if _is_hkcu(key_arg, env) and _is_com_hijack_path(sub_arg, env):
+                env['hkcu_com_handles'].add(var_name)
+
     for n in ast.walk(tree):
         if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            target = n.targets[0].id
             if isinstance(n.value, ast.Call):
-                fn = _resolve_winreg_func(n.value, env)
-                if fn in ('CreateKey', 'CreateKeyEx', 'OpenKey', 'OpenKeyEx'):
-                    key_arg = n.value.args[0] if len(n.value.args) >= 1 else _kw_value(n.value, 'key')
-                    sub_arg = n.value.args[1] if len(n.value.args) >= 2 else _kw_value(n.value, 'sub_key')
-                    if _is_hkcu(key_arg, env) and _is_com_hijack_path(sub_arg, env):
-                        env['hkcu_com_handles'].add(n.targets[0].id)
+                _record_reg_handle(n.value, target)
+            if env['uses_ctypes']:
+                if _is_ctypes_dll_expr(n.value, env):
+                    env['ctypes_dll_vars'].add(target)
+                elif (isinstance(n.value, ast.Attribute)
+                      and n.value.attr in (_VIRTUAL_ALLOC | _VIRTUAL_PROTECT)
+                      and _is_ctypes_dll_expr(n.value.value, env)):
+                    env['ctypes_func_vars'][target] = n.value.attr
+        elif isinstance(n, ast.With):
+            for item in n.items:
+                if isinstance(item.context_expr, ast.Call) and isinstance(item.optional_vars, ast.Name):
+                    _record_reg_handle(item.context_expr, item.optional_vars.id)
     return env
 
 
@@ -156,7 +317,7 @@ def _is_interpreter(node, env):
         return isinstance(node.value, ast.Name) and node.value.id in env['sys_modules']
     if isinstance(node, ast.Name) and node.id in env['sys_exec_names']:
         return True
-    sval = _eval_str(node, env['str_vars'])
+    sval = _eval_str(node, env['str_vars'], env['mod_str_vars'])
     if sval is not None:
         base = sval.replace('\\', '/').rsplit('/', 1)[-1]
         return bool(_INTERPRETERS.match(base))
@@ -185,7 +346,7 @@ def _argv_reads_stdin(elts, env):
     """Return True when interpreter argv selects '-' as the program source."""
     i = 0
     while i < len(elts):
-        sval = _eval_str(elts[i], env['str_vars'])
+        sval = _eval_str(elts[i], env['str_vars'], env['mod_str_vars'])
         if sval is None:
             return False
         if sval == '-':
@@ -215,14 +376,14 @@ def _is_devnull(node, env):
     return False
 
 
-def _is_literal_input(node):
-    """True for constant str/bytes/None or literal string .encode() calls."""
-    if isinstance(node, ast.Constant) and (node.value is None or isinstance(node.value, (str, bytes))):
+def _is_literal_input(node, env=None):
+    """True for constant str/bytes/None, simple literal variable bindings, or .encode()."""
+    if _is_direct_literal_input(node):
         return True
-    if isinstance(node, ast.JoinedStr):
-        return all(isinstance(v, ast.Constant) for v in node.values)
+    if env and isinstance(node, ast.Name) and node.id in env['literal_input_vars']:
+        return True
     if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == 'encode' and _is_literal_input(node.func.value)):
+            and node.func.attr == 'encode' and _is_literal_input(node.func.value, env)):
         return True
     return False
 
@@ -231,7 +392,7 @@ def _has_dynamic_stdin(node, env):
     """True when stdin or input= supplies non-literal program text to the child."""
     input_val = _kw_value(node, 'input')
     if input_val is not None:
-        return not _is_literal_input(input_val)
+        return not _is_literal_input(input_val, env)
     stdin_val = _kw_value(node, 'stdin')
     if stdin_val is None:
         return False
@@ -260,29 +421,18 @@ def _is_hkcu(node, env):
     if isinstance(node, ast.Name):
         if env['winreg_consts'].get(node.id) == 'HKEY_CURRENT_USER':
             return True
-    return _eval_int(node, env['int_vars']) == _HKCU_VALUE
+    return _eval_int(node, env['int_vars'], env['mod_int_vars']) == _HKCU_VALUE
 
 
 def _is_com_hijack_path(node, env):
     if node is None:
         return False
-    sval = _eval_str(node, env['str_vars'])
+    sval = _eval_str(node, env['str_vars'], env['mod_str_vars'])
     return bool(sval and _COM_HIJACK.search(sval))
 
 
-def _has_write_access(node, env):
-    if node is None:
-        return False
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Attribute) and sub.attr in _WINREG_WRITE_ACCESS_NAMES:
-            return True
-        if isinstance(sub, ast.Name) and env['winreg_consts'].get(sub.id) in _WINREG_WRITE_ACCESS_NAMES:
-            return True
-    ival = _eval_int(node, env['int_vars'])
-    return ival is not None and bool(ival & _WINREG_WRITE_ACCESS_MASK)
-
-
 def _is_hkcu_com_write(call_node, env):
+    """True only on an actual registry write call (CreateKey*/SetValue*)."""
     fn = _resolve_winreg_func(call_node, env)
     if fn is None:
         return False
@@ -296,45 +446,76 @@ def _is_hkcu_com_write(call_node, env):
         if fn == 'SetValue':
             return _is_hkcu(key_arg, env) and _is_com_hijack_path(sub_arg, env)
         return False
-    if fn in _WINREG_OPEN_FUNCS:
-        access_arg = call_node.args[3] if len(call_node.args) >= 4 else _kw_value(call_node, 'access')
-        return (
-            _is_hkcu(key_arg, env)
-            and _is_com_hijack_path(sub_arg, env)
-            and _has_write_access(access_arg, env)
-        )
     return False
 
 
 def _resolve_win_mem_call(call_node, env):
-    """Return canonical VirtualAlloc*/VirtualProtect* name if call_node invokes one."""
+    """Return canonical VirtualAlloc*/VirtualProtect* name only on a ctypes DLL receiver."""
     if not env['uses_ctypes']:
         return None
     f = call_node.func
     if isinstance(f, ast.Attribute) and f.attr in (_VIRTUAL_ALLOC | _VIRTUAL_PROTECT):
-        return f.attr
-    if isinstance(f, ast.Name) and f.id in (_VIRTUAL_ALLOC | _VIRTUAL_PROTECT):
-        if f.id not in env['local_defs']:
-            return f.id
+        if _is_ctypes_dll_expr(f.value, env):
+            return f.attr
+        return None
+    if isinstance(f, ast.Name) and f.id not in env['local_defs']:
+        return env['ctypes_func_vars'].get(f.id)
     return None
 
 
-def _is_exec_protect(node, env):
-    """True when Windows memory protection flags include execute permission."""
+def _classify_protect(node, env):
+    """Classify Windows memory protection flags: 'exec', 'non_exec', or 'unknown'."""
     if node is None:
-        return False
+        return 'unknown'
+    has_non_exec_name = False
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and sub.id.upper().startswith('PAGE_EXECUTE'):
-            return True
-        if isinstance(sub, ast.Attribute) and sub.attr.upper().startswith('PAGE_EXECUTE'):
-            return True
-    ival = _eval_int(node, env['int_vars'])
-    # PAGE_EXECUTE=0x10, PAGE_EXECUTE_READ=0x20, PAGE_EXECUTE_READWRITE=0x40,
-    # PAGE_EXECUTE_WRITECOPY=0x80 all sit in the 0xF0 nibble.
-    return ival is not None and bool(ival & 0xF0)
+        if isinstance(sub, ast.Name):
+            up = sub.id.upper()
+            if up.startswith('PAGE_EXECUTE'):
+                return 'exec'
+            if up in _NON_EXEC_PROTECT_NAMES:
+                has_non_exec_name = True
+        elif isinstance(sub, ast.Attribute):
+            up = sub.attr.upper()
+            if up.startswith('PAGE_EXECUTE'):
+                return 'exec'
+            if up in _NON_EXEC_PROTECT_NAMES:
+                has_non_exec_name = True
+    ival = _eval_int(node, env['int_vars'], env['mod_int_vars'])
+    if ival is not None:
+        # PAGE_EXECUTE=0x10, PAGE_EXECUTE_READ=0x20, PAGE_EXECUTE_READWRITE=0x40,
+        # PAGE_EXECUTE_WRITECOPY=0x80 all sit in the 0xF0 nibble.
+        return 'exec' if bool(ival & 0xF0) else 'non_exec'
+    if has_non_exec_name and isinstance(node, (ast.Name, ast.Attribute)):
+        return 'non_exec'
+    return 'unknown'
 
 
-def check(tree, rel_path, source_lines):
+def _extract_var_name(node):
+    """Unwrap simple ctypes casts/wrappers to recover the buffer variable name."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Call) and node.args:
+        return _extract_var_name(node.args[0])
+    return None
+
+
+def _collect_call_targets(tree):
+    """Map Call nodes to the variable name they are assigned to (if any)."""
+    targets = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            var = n.targets[0].id
+            if isinstance(n.value, ast.Call):
+                targets[id(n.value)] = var
+                if n.value.args and isinstance(n.value.args[0], ast.Call):
+                    targets[id(n.value.args[0])] = var
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and isinstance(n.value, ast.Call):
+            targets[id(n.value)] = n.target.id
+    return targets
+
+
+def check(tree, rel_path, source_lines, file_path=None):
     findings = []
 
     def add(severity, title, description, node, category):
@@ -345,10 +526,12 @@ def check(tree, rel_path, source_lines):
             description=description, file=rel_path, line=line,
             snippet=snippet, category=category))
 
-    env = _collect_env(tree)
+    env = _collect_env(tree, file_path=file_path)
+    call_targets = _collect_call_targets(tree)
     seen_com = set()
     alloc_calls = []
-    has_exec_protect = False
+    exec_protected_vars = set()
+    exec_protect_calls = []
 
     for n in ast.walk(tree):
         if not isinstance(n, ast.Call):
@@ -379,20 +562,101 @@ def check(tree, rel_path, source_lines):
         if mem_fn in _VIRTUAL_ALLOC:
             idx = 4 if mem_fn == 'VirtualAllocEx' else 3
             prot = n.args[idx] if len(n.args) > idx else _kw_value(n, 'flProtect')
-            alloc_calls.append((n, _is_exec_protect(prot, env)))
+            alloc_calls.append((n, call_targets.get(id(n)), _classify_protect(prot, env)))
         elif mem_fn in _VIRTUAL_PROTECT:
-            idx = 3 if mem_fn == 'VirtualProtectEx' else 2
-            prot = n.args[idx] if len(n.args) > idx else _kw_value(n, 'flNewProtect')
-            if _is_exec_protect(prot, env):
-                has_exec_protect = True
+            addr_idx = 1 if mem_fn == 'VirtualProtectEx' else 0
+            prot_idx = 3 if mem_fn == 'VirtualProtectEx' else 2
+            addr = n.args[addr_idx] if len(n.args) > addr_idx else _kw_value(n, 'lpAddress')
+            prot = n.args[prot_idx] if len(n.args) > prot_idx else _kw_value(n, 'flNewProtect')
+            if _classify_protect(prot, env) == 'exec':
+                buf_var = _extract_var_name(addr)
+                if buf_var:
+                    exec_protected_vars.add(buf_var)
+                exec_protect_calls.append((n, buf_var))
 
     seen_alloc = set()
-    for call_node, is_exec in alloc_calls:
-        if (is_exec or has_exec_protect) and call_node.lineno not in seen_alloc:
+    matched_protect_vars = set()
+    for call_node, target_var, prot_state in alloc_calls:
+        if call_node.lineno in seen_alloc:
+            continue
+        if prot_state == 'exec' or (target_var and target_var in exec_protected_vars):
             seen_alloc.add(call_node.lineno)
+            if target_var and target_var in exec_protected_vars:
+                matched_protect_vars.add(target_var)
             add("high", "In-Memory Code Loading: ctypes VirtualAlloc",
                 "ctypes allocates or transitions memory to executable protection via VirtualAlloc, "
                 "the usual first step of mapping a payload into a process without a file on disk.",
                 call_node, "memory-loading")
+        elif prot_state == 'unknown':
+            seen_alloc.add(call_node.lineno)
+            add("medium", "In-Memory Code Loading: ctypes VirtualAlloc (unresolved protection)",
+                "ctypes calls VirtualAlloc with a protection flag that could not be resolved statically. "
+                "Verify whether executable protection is requested.",
+                call_node, "memory-loading")
+
+    for vp_node, buf_var in exec_protect_calls:
+        if buf_var not in matched_protect_vars and vp_node.lineno not in seen_alloc:
+            seen_alloc.add(vp_node.lineno)
+            add("high", "In-Memory Code Loading: ctypes VirtualProtect",
+                "ctypes transitions memory to executable protection via VirtualProtect.",
+                vp_node, "memory-loading")
+
+    return findings
+
+
+def scan_repo(repo_path, time_budget=_LAUNCH_TIME_BUDGET, byte_budget=_LAUNCH_BYTE_BUDGET,
+              max_file_bytes=_LAUNCH_FILE_CAP):
+    """Bounded launch-time AST check across Python files for fast-path scanners."""
+    findings = []
+    ignore_patterns = core.load_ignore_patterns(repo_path)
+    deadline = time.monotonic() + time_budget
+    bytes_read = 0
+
+    for file_path, rel_path in core.walk_repo(repo_path, ignore_patterns, skip_binary=True):
+        if not file_path.endswith('.py'):
+            continue
+        if time.monotonic() > deadline:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="medium",
+                title="Launch AST scan incomplete: time budget reached",
+                description=f"Stopped launch-time AST check after {time_budget:.1f}s before scanning all Python files.",
+                file=rel_path, line=0, snippet="time budget exhausted",
+                category="scan-incomplete",
+            ))
+            break
+        remaining = byte_budget - bytes_read
+        if remaining <= 0:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="medium",
+                title="Launch AST scan incomplete: byte budget reached",
+                description=f"Stopped launch-time AST check after reading {bytes_read} bytes (budget {byte_budget}).",
+                file=rel_path, line=0, snippet="byte budget exhausted",
+                category="scan-incomplete",
+            ))
+            break
+
+        try:
+            read_cap = min(max_file_bytes, remaining)
+            with open(file_path, 'rb') as f:
+                raw = f.read(read_cap)
+            bytes_read += len(raw)
+        except OSError:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="medium",
+                title="Launch AST scan incomplete: read error",
+                description=f"Could not read {rel_path}; launch-time AST coverage is incomplete.",
+                file=rel_path, line=0, snippet="read error",
+                category="scan-incomplete",
+            ))
+            continue
+
+        source = raw.decode('utf-8', errors='ignore')
+        if not source.strip() or not any(tok in source for tok in _LAUNCH_FAST_TOKENS):
+            continue
+        try:
+            tree = ast.parse(source, filename=file_path)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        findings.extend(check(tree, rel_path, source.split('\n'), file_path=file_path))
 
     return findings

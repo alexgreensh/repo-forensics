@@ -30,13 +30,27 @@ MACHO_ARM64_LE = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0,
 MACHO_64_BE = struct.pack(">IIIIIIII", 0xFEEDFACF, 0x01000007, 0, 2, 0, 0, 0, 0)
 MACHO_32_LE = struct.pack("<IIIIIII", 0xFEEDFACE, 7, 0, 2, 0, 0, 0)
 MACHO_32_BE = struct.pack(">IIIIIII", 0xFEEDFACE, 18, 0, 2, 0, 0, 0)
-# Universal (fat) Mach-O headers (nfat_arch = 2).
-MACHO_FAT32_BE = struct.pack(">II", 0xCAFEBABE, 2) + bytes(40)
-MACHO_FAT32_LE = struct.pack("<II", 0xCAFEBABE, 2) + bytes(40)
-MACHO_FAT64_BE = struct.pack(">II", 0xCAFEBABF, 2) + bytes(40)
-MACHO_FAT64_LE = struct.pack("<II", 0xCAFEBABF, 2) + bytes(40)
-# Java 17 class file header: magic 0xCAFEBABE, minor=0, major=61 (0x003D).
-JAVA_CLASS_17 = struct.pack(">IHH", 0xCAFEBABE, 0, 61) + bytes(40)
+# Universal (fat) Mach-O headers with structurally valid architecture tables (nfat_arch = 2).
+def _make_fat32(endian):
+    hdr = struct.pack(f"{endian}II", 0xCAFEBABE, 2)
+    a1 = struct.pack(f"{endian}IIIII", 0x0100000C, 0, 48, 16, 12)
+    a2 = struct.pack(f"{endian}IIIII", 0x01000007, 0, 64, 16, 12)
+    return hdr + a1 + a2 + bytes(32)
+
+
+def _make_fat64(endian):
+    hdr = struct.pack(f"{endian}II", 0xCAFEBABF, 2)
+    a1 = struct.pack(f"{endian}IIQQII", 0x0100000C, 0, 72, 16, 12, 0)
+    a2 = struct.pack(f"{endian}IIQQII", 0x01000007, 0, 88, 16, 12, 0)
+    return hdr + a1 + a2 + bytes(32)
+
+
+MACHO_FAT32_BE = _make_fat32(">")
+MACHO_FAT32_LE = _make_fat32("<")
+MACHO_FAT64_BE = _make_fat64(">")
+MACHO_FAT64_LE = _make_fat64("<")
+# Java 17 class file header: magic 0xCAFEBABE, minor=0, major=61, cp_count=2, UTF8 tag(1).
+JAVA_CLASS_17 = struct.pack(">IHHHBH", 0xCAFEBABE, 0, 61, 2, 1, 1) + b"A" + bytes(32)
 
 
 def _elf(extra=b"", pad=256):

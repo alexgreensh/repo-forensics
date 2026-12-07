@@ -24,57 +24,192 @@ MAGIC_NUMBERS = {
     b'\xce\xfa\xed\xfe': 'Mach-O Binary (32-bit)',
     b'\xfe\xed\xfa\xcf': 'Mach-O Binary (64-bit)',
     b'\xcf\xfa\xed\xfe': 'Mach-O Binary (64-bit)',
-    b'\xca\xfe\xba\xbf': 'Mach-O Fat Binary (64-bit)',
-    b'\xbf\xba\xfe\xca': 'Mach-O Fat Binary (64-bit)',
     b'#!': 'Shebang Script',
     b'RIFF': 'WAV Audio (RIFF container)',
     b'ID3': 'MP3 Audio (ID3 tag)',
     b'fLaC': 'FLAC Audio',
 }
 
-# Mach-O fat binaries have a small nfat_arch count (typically 1..20), while Java
-# class files share 0xCAFEBABE with major_version >= 45 in bytes 6..8.
-_MAX_MACHO_FAT_ARCHES = 32
+# Mach-O fat container specs: magic -> (endian, entry_size, description, shares_java_magic).
+_FAT_MAGIC_SPECS = {
+    b'\xca\xfe\xba\xbe': ('>', 20, 'Mach-O Fat Binary', True),
+    b'\xbe\xba\xfe\xca': ('<', 20, 'Mach-O Fat Binary', False),
+    b'\xca\xfe\xba\xbf': ('>', 32, 'Mach-O Fat Binary (64-bit)', False),
+    b'\xbf\xba\xfe\xca': ('<', 32, 'Mach-O Fat Binary (64-bit)', False),
+}
+# Base CPU types from <mach/machine.h> (masked with ~0x03000000 for 64-bit/ABI64_32 flags).
+_KNOWN_MACHO_CPUTYPES = {1, 6, 7, 8, 10, 11, 12, 13, 14, 15, 18}
+_MACHO_ABI_MASK = 0x03000000
+_MAX_MACHO_FAT_SLICES = 128
+# Valid JVMS constant pool tags (1..20 excluding unused 2, 13, 14).
+_JAVA_CP_TAGS = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 20}
 
 SAFE_MEDIA = {'.png', '.jpg', '.jpeg', '.gif', '.svg', '.mp4', '.pdf', '.txt', '.md', '.json', '.csv', '.ico', '.bmp', '.wav', '.mp3', '.flac', '.ogg', '.aac', '.wma'}
 
 
-def _classify_magic(header):
-    """Classify a file header (at least 8 bytes when available)."""
-    if header.startswith(b'\xca\xfe\xba\xbe'):
-        if len(header) < 8:
-            return None
-        nfat_arch = struct.unpack_from('>I', header, 4)[0]
-        if 1 <= nfat_arch <= _MAX_MACHO_FAT_ARCHES:
-            return 'Mach-O Fat Binary'
-        return 'Java Class File'
-    if header.startswith(b'\xbe\xba\xfe\xca'):
-        if len(header) < 8:
-            return None
-        nfat_arch = struct.unpack_from('<I', header, 4)[0]
-        if 1 <= nfat_arch <= _MAX_MACHO_FAT_ARCHES:
-            return 'Mach-O Fat Binary'
+class _ByteBudget:
+    """Tracks actual bytes read and caps every read at the remaining allowance."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.used = 0
+        self.exhausted = False
+
+    def remaining(self):
+        return max(0, self.limit - self.used)
+
+    def read(self, f, n):
+        rem = self.remaining()
+        if rem <= 0:
+            self.exhausted = True
+            return b''
+        chunk = f.read(min(n, rem))
+        self.used += len(chunk)
+        if len(chunk) < n and len(chunk) == rem:
+            self.exhausted = True
+        return chunk
+
+
+def _validate_fat_macho_table(buf, offset, total_size):
+    """Validate a fat Mach-O architecture table structurally.
+
+    Returns the Mach-O description when valid, 'truncated' when the file ends
+    before the declared architecture table, or None when invalid.
+    """
+    if offset + 8 > len(buf):
+        return 'truncated' if total_size < offset + 8 else None
+    spec = _FAT_MAGIC_SPECS.get(buf[offset:offset + 4])
+    if not spec:
         return None
-    for signature, description in MAGIC_NUMBERS.items():
-        if header.startswith(signature):
-            return description
-    return None
+    endian, entry_size, desc, _ = spec
+    nfat_arch = struct.unpack_from(f'{endian}I', buf, offset + 4)[0]
+    if nfat_arch < 1 or nfat_arch > _MAX_MACHO_FAT_SLICES:
+        return None
+    table_bytes = 8 + nfat_arch * entry_size
+    if offset + table_bytes > total_size:
+        return 'truncated'
+    if offset + table_bytes > len(buf):
+        return None
+    container_len = total_size - offset
+    pos = offset + 8
+    for _ in range(nfat_arch):
+        if entry_size == 20:
+            cputype, _sub, sl_off, sl_size, align = struct.unpack_from(f'{endian}IIIII', buf, pos)
+        else:
+            cputype, _sub, sl_off, sl_size, align, _res = struct.unpack_from(f'{endian}IIQQII', buf, pos)
+        pos += entry_size
+        if (cputype & ~_MACHO_ABI_MASK) not in _KNOWN_MACHO_CPUTYPES:
+            return None
+        if sl_size == 0 or sl_off < table_bytes or sl_off + sl_size > container_len or align > 30:
+            return None
+    return desc
+
+
+def _is_valid_java_class(buf, offset=0):
+    """Validate Java class magic, version range, and constant pool start."""
+    if offset + 10 > len(buf) or buf[offset:offset + 4] != b'\xca\xfe\xba\xbe':
+        return False
+    _minor, major, cp_count = struct.unpack_from('>HHH', buf, offset + 4)
+    if not (45 <= major <= 80) or cp_count < 1:
+        return False
+    if cp_count > 1:
+        if offset + 11 > len(buf):
+            return False
+        if buf[offset + 10] not in _JAVA_CP_TAGS:
+            return False
+    return True
+
+
+def _inspect_file_header(filepath, budget=None):
+    """Inspect a file's magic and structural header (PE / fat Mach-O / Java).
+
+    Returns (description_or_None, status) where status is one of:
+    'ok', 'read_error', 'budget_exhausted', 'truncated_header'.
+    """
+    def _read(f, n):
+        return budget.read(f, n) if budget is not None else f.read(n)
+
+    try:
+        with open(filepath, 'rb') as f:
+            file_size = os.fstat(f.fileno()).st_size if hasattr(f, 'fileno') else os.path.getsize(filepath)
+            head = _read(f, 8)
+            if budget is not None and budget.exhausted and len(head) < 8:
+                return None, 'budget_exhausted'
+            if not head:
+                return None, 'ok'
+
+            if head[:4] in _FAT_MAGIC_SPECS:
+                endian, entry_size, _desc, can_be_java = _FAT_MAGIC_SPECS[head[:4]]
+                if len(head) < 8:
+                    return None, 'truncated_header'
+                nfat_arch = struct.unpack_from(f'{endian}I', head, 4)[0]
+                buf = head
+                if 1 <= nfat_arch <= _MAX_MACHO_FAT_SLICES:
+                    table_bytes = 8 + nfat_arch * entry_size
+                    if file_size < table_bytes:
+                        if can_be_java and file_size >= 10:
+                            extra = _read(f, 3)
+                            if budget is not None and budget.exhausted:
+                                return None, 'budget_exhausted'
+                            if _is_valid_java_class(buf + extra, 0):
+                                return 'Java Class File', 'ok'
+                        return None, 'truncated_header'
+                    rest = _read(f, table_bytes - len(buf))
+                    if budget is not None and budget.exhausted and len(buf) + len(rest) < table_bytes:
+                        return None, 'budget_exhausted'
+                    buf = buf + rest
+                    res = _validate_fat_macho_table(buf, 0, file_size)
+                    if res and res != 'truncated':
+                        return res, 'ok'
+                if can_be_java and file_size >= 10:
+                    if len(buf) < 11:
+                        extra = _read(f, 11 - len(buf))
+                        if budget is not None and budget.exhausted and len(buf) + len(extra) < 11:
+                            return None, 'budget_exhausted'
+                        buf = buf + extra
+                    if _is_valid_java_class(buf, 0):
+                        return 'Java Class File', 'ok'
+                return None, 'ok'
+
+            if head.startswith(b'MZ'):
+                need = 0x40 - len(head)
+                dos = head + (_read(f, need) if need > 0 else b'')
+                if budget is not None and budget.exhausted and len(dos) < 0x40:
+                    return None, 'budget_exhausted'
+                if len(dos) < 0x40:
+                    return None, 'ok'
+                off = struct.unpack_from('<I', dos, 0x3C)[0]
+                if not (0 < off <= 1024 * 1024) or off + 4 > file_size:
+                    return None, 'ok'
+                f.seek(off)
+                pe_sig = _read(f, 4)
+                if budget is not None and budget.exhausted and len(pe_sig) < 4:
+                    return None, 'budget_exhausted'
+                if pe_sig == b'PE\x00\x00':
+                    return 'PE Executable (Windows)', 'ok'
+                return None, 'ok'
+
+            for signature, description in MAGIC_NUMBERS.items():
+                if head.startswith(signature):
+                    return description, 'ok'
+            return None, 'ok'
+    except (OSError, struct.error, UnicodeDecodeError):
+        return None, 'read_error'
 
 
 def get_file_type(filepath):
-    try:
-        with open(filepath, 'rb') as f:
-            header = f.read(8)
-        return _classify_magic(header)
-    except (OSError, UnicodeDecodeError):
-        return None
+    desc, _status = _inspect_file_header(filepath)
+    return desc
 
 
 AUDIO_EXTENSIONS = {'.wav', '.mp3', '.flac', '.ogg', '.aac'}
 _EXEC_DESCS = {'ELF Executable (Linux)', 'PE Executable (Windows)',
                'Mach-O Binary (32-bit)', 'Mach-O Binary (64-bit)',
                'Mach-O Fat Binary', 'Mach-O Fat Binary (64-bit)'}
-EXEC_SIGNATURES = [sig for sig, desc in MAGIC_NUMBERS.items() if desc in _EXEC_DESCS]
+EXEC_SIGNATURES = (
+    [sig for sig, desc in MAGIC_NUMBERS.items() if desc in _EXEC_DESCS]
+    + list(_FAT_MAGIC_SPECS.keys())
+)
 
 
 def _is_valid_pe(content, offset):
@@ -84,10 +219,7 @@ def _is_valid_pe(content, offset):
 
     e_lfanew (the DWORD at MZ+0x3C) is RELATIVE to the MZ header, so the PE
     signature sits at ``offset + e_lfanew`` -- not at an absolute file offset.
-    Reading it absolutely turns a real embedded PE into a missed detection
-    (false negative) and lets an attacker forge a validation by planting
-    'PE\\x00\\x00' at absolute e_lfanew. The upper bound matches scan_embedded_pe
-    (1 MB) so the two PE checks agree on what a plausible DOS stub looks like."""
+    """
     if offset + 0x40 > len(content):
         return False
     e_lfanew = int.from_bytes(content[offset + 0x3C:offset + 0x40], "little")
@@ -97,14 +229,20 @@ def _is_valid_pe(content, offset):
     return content[pe_sig_loc:pe_sig_loc + 4] == b'PE\x00\x00'
 
 
-def _find_embedded_executable(content, search_from):
+def _find_embedded_executable(content, search_from, total_size=None):
     """Return the first offset of a valid executable signature in content, else None."""
+    size = total_size if total_size is not None else len(content)
     for sig in EXEC_SIGNATURES:
         offset = content.find(sig, search_from)
         while offset > 0:
             if sig == b'MZ' and not _is_valid_pe(content, offset):
                 offset = content.find(sig, offset + 1)
                 continue
+            if sig in _FAT_MAGIC_SPECS:
+                res = _validate_fat_macho_table(content, offset, size)
+                if not res or res == 'truncated':
+                    offset = content.find(sig, offset + 1)
+                    continue
             return offset
     return None
 
@@ -128,7 +266,7 @@ def scan_audio_steganography(filepath, rel_path):
         with open(filepath, 'rb') as f:
             content = f.read(min(file_size, 128 * 1024))
 
-        offset = _find_embedded_executable(content, 44 if ext == '.wav' else 0)
+        offset = _find_embedded_executable(content, 44 if ext == '.wav' else 0, total_size=file_size)
         if offset is not None:
             findings.append(core.Finding(
                 scanner=SCANNER_NAME, severity="critical",
@@ -173,20 +311,18 @@ def scan_embedded_pe(filepath, rel_path):
     findings = []
     ext = os.path.splitext(filepath)[1].lower()
 
-    # Skip actual PE files - MZ at offset 0 is expected there
     if ext in {'.exe', '.dll', '.sys', '.scr', '.drv', '.ocx', '.com'}:
         return findings
 
     try:
         file_size = os.path.getsize(filepath)
-        if file_size < 64 or file_size > 10 * 1024 * 1024:  # Skip tiny/huge files
+        if file_size < 64 or file_size > 10 * 1024 * 1024:
             return findings
 
         with open(filepath, 'rb') as f:
             content = f.read(min(file_size, 128 * 1024))
 
-        # Search for MZ at non-zero offsets
-        offset = 1  # Skip offset 0 (would be a normal PE)
+        offset = 1
         while offset < len(content) - 64:
             offset = content.find(b'MZ', offset)
             if offset < 0:
@@ -232,9 +368,6 @@ def scan_embedded_pe(filepath, rel_path):
 
 
 # --- Executables posing as AI model files, and cryptominer binaries ---
-# A model repository holds weights, not programs. An ELF/PE/Mach-O file named
-# like a model (or with a weight-file extension) is not a model. Names below
-# are matched as whole name tokens so "phi" does not match "graphic".
 STRICT_MODEL_EXTENSIONS = {
     '.gguf', '.ggml', '.safetensors', '.pt', '.pth', '.onnx', '.ckpt',
     '.h5', '.pkl', '.pickle', '.npz', '.tflite', '.mlmodel',
@@ -269,24 +402,32 @@ _WEIGHT_DIR_TOKENS = {
     'models', 'model', 'weights', 'weight', 'checkpoints', 'checkpoint',
     'ckpt', 'gguf', 'ggml', 'safetensors', 'huggingface',
 }
-_SIZE_OR_VER_TOKEN = re.compile(r'^(?:\d+(?:\.\d+)?[bm]|k\d+|v\d+(?:\.\d+)?)$', re.I)
+_MODEL_SIZE_TOKEN = re.compile(r'^(?:\d+(?:\.\d+)?[bm]|k\d+)$', re.I)
+_VER_TOKEN = re.compile(r'^v\d+(?:\.\d+)?$', re.I)
 _FAMILY_WITH_VER = re.compile(r'^([a-z]+)(\d+(?:\.\d+)?)$')
+_CONFIG_EXTS = {'.json', '.toml', '.yaml', '.yml', '.ini', '.cfg', '.conf'}
+_SIBLING_CFG_CAP = 64 * 1024
+_SIBLING_CFG_MAX_FILES = 20
+_SEV_RANK = {'low': 0, 'medium': 1, 'high': 2, 'critical': 3}
 
-# Miner identifiers are assembled from pieces so this source file carries no
-# whole miner name (some antivirus engines flag the literals on install).
+
 def _j(*parts):
     return ''.join(parts).encode('ascii')
+
 
 MINER_NAME_MARKERS = [
     _j('xm', 'rig'), _j('supr', 'miner'), _j('cava', 'miner'), _j('nb', 'miner'),
     _j('lol', 'miner'),
 ]
-MINER_PROTO_MARKERS = [
-    _j('stra', 'tum+tcp://'), _j('stra', 'tum+ssl://'),
-    _j('stra', 'tum+tls://'), _j('--donate', '-level'), _j('Mine', 'DevFee'),
+_STRATUM_PROTO_MARKERS = [
+    _j('stra', 'tum+tcp://'), _j('stra', 'tum+ssl://'), _j('stra', 'tum+tls://'),
 ]
+_MINER_FLAG_MARKERS = [
+    _j('--donate', '-level'), _j('Mine', 'DevFee'),
+]
+MINER_PROTO_MARKERS = _STRATUM_PROTO_MARKERS + _MINER_FLAG_MARKERS
 STRONG_MINER_MARKERS = MINER_NAME_MARKERS + MINER_PROTO_MARKERS
-_CORROBORATING_MARKERS = {m.decode('ascii') for m in MINER_PROTO_MARKERS}
+_SELF_CORROBORATING_MARKERS = {m.decode('ascii') for m in _STRATUM_PROTO_MARKERS}
 WEAK_MINER_MARKERS = [
     _j('rand', 'omx'), _j('crypto', 'night'), _j('ethash', ''), _j('kaw', 'pow'),
 ]
@@ -298,7 +439,40 @@ _HEADER_TIME_BUDGET = 2.0
 _HEADER_BYTE_BUDGET = 4 * 1024 * 1024
 
 
-def _has_weight_dir_context(rel_path=None, filepath=None):
+def _get_dir_info(parent, dir_cache=None):
+    """Inventory a directory once (cached in dir_cache when provided)."""
+    if not parent:
+        return None
+    if dir_cache is not None and parent in dir_cache:
+        return dir_cache[parent]
+    info = {'has_weight_siblings': False, 'config_files': (), 'has_stratum_config': None}
+    if os.path.isdir(parent):
+        try:
+            entries = os.listdir(parent)
+        except OSError:
+            entries = []
+        entry_set = set(entries)
+        has_hf_cfg = 'config.json' in entry_set and (
+            'tokenizer.json' in entry_set
+            or 'tokenizer_config.json' in entry_set
+            or 'model.safetensors.index.json' in entry_set
+        )
+        has_strict_sibling = False
+        cfg_files = []
+        for e in entries:
+            ext = os.path.splitext(e)[1].lower()
+            if ext in STRICT_MODEL_EXTENSIONS:
+                has_strict_sibling = True
+            if ext in _CONFIG_EXTS and len(cfg_files) < _SIBLING_CFG_MAX_FILES:
+                cfg_files.append(e)
+        info['has_weight_siblings'] = has_hf_cfg or has_strict_sibling
+        info['config_files'] = tuple(cfg_files)
+    if dir_cache is not None:
+        dir_cache[parent] = info
+    return info
+
+
+def _has_weight_dir_context(rel_path=None, filepath=None, dir_cache=None):
     """True when parent directory name or sibling files indicate a model directory."""
     if rel_path:
         parts = rel_path.replace('\\', '/').lower().split('/')[:-1]
@@ -306,35 +480,49 @@ def _has_weight_dir_context(rel_path=None, filepath=None):
             if p in _WEIGHT_DIR_TOKENS:
                 return True
     if filepath:
-        parent = os.path.dirname(filepath)
-        if parent and os.path.isdir(parent):
-            try:
-                entries = set(os.listdir(parent))
-            except OSError:
-                entries = set()
-            if 'config.json' in entries and (
-                'tokenizer.json' in entries
-                or 'tokenizer_config.json' in entries
-                or 'model.safetensors.index.json' in entries
-            ):
-                return True
-            for e in entries:
-                if os.path.splitext(e)[1].lower() in STRICT_MODEL_EXTENSIONS:
-                    return True
+        info = _get_dir_info(os.path.dirname(filepath), dir_cache=dir_cache)
+        if info and info['has_weight_siblings']:
+            return True
     return False
 
 
-def _model_like_name(name, rel_path=None, filepath=None):
+def _has_sibling_stratum_config(filepath, dir_cache=None):
+    """True when a sibling config file in the same directory contains a stratum URL."""
+    parent = os.path.dirname(filepath)
+    info = _get_dir_info(parent, dir_cache=dir_cache)
+    if not info:
+        return False
+    if info['has_stratum_config'] is not None:
+        return info['has_stratum_config']
+    found = False
+    for cfg in info['config_files']:
+        cfg_path = os.path.join(parent, cfg)
+        try:
+            if not os.path.isfile(cfg_path):
+                continue
+            with open(cfg_path, 'rb') as f:
+                data = f.read(_SIBLING_CFG_CAP).lower()
+            if any(m in data for m in _STRATUM_PROTO_MARKERS):
+                found = True
+                break
+        except OSError:
+            continue
+    info['has_stratum_config'] = found
+    return found
+
+
+def _model_like_name(name, rel_path=None, filepath=None, dir_cache=None):
     """Return (strength, reason) when the name looks like a model file, else None.
 
     strength: 'strict' weight extension, 'loose' (.bin/.model), 'name' family name only.
     A trailing executable extension is looked through, so "model.gguf.exe" still counts.
-    Family-token names and generic .bin files require extra weight-file context.
+    Family-token names and generic .bin files require extra weight-file context;
+    a version suffix alone (firmware-v2.bin) is not model context.
     """
     low = name.lower()
     stem, ext = os.path.splitext(low)
     if ext in _EXEC_LIKE_EXTS and stem:
-        return _model_like_name(stem, rel_path=rel_path, filepath=filepath)
+        return _model_like_name(stem, rel_path=rel_path, filepath=filepath, dir_cache=dir_cache)
     if ext in STRICT_MODEL_EXTENSIONS:
         return 'strict', f"weight-file extension '{ext}'"
     if ext == '.model':
@@ -344,9 +532,9 @@ def _model_like_name(name, rel_path=None, filepath=None):
         raw_tokens = [t for t in _TOKEN_SPLIT.split(stem) if t]
         has_stem_ctx = (
             any(t in MODEL_NAME_TOKENS or t in _WEIGHT_CONTEXT_TOKENS for t in alpha_tokens)
-            or any(_SIZE_OR_VER_TOKEN.match(t) for t in raw_tokens)
+            or any(_MODEL_SIZE_TOKEN.match(t) for t in raw_tokens)
         )
-        if has_stem_ctx or _has_weight_dir_context(rel_path, filepath):
+        if has_stem_ctx or _has_weight_dir_context(rel_path, filepath, dir_cache=dir_cache):
             return 'loose', f"weight-file extension '{ext}'"
         return None
     if not ext or _NOT_A_REAL_EXT.match(ext):
@@ -360,57 +548,42 @@ def _model_like_name(name, rel_path=None, filepath=None):
         raw_tokens = [t for t in _TOKEN_SPLIT.split(low) if t]
         has_ctx = (
             any(t in _WEIGHT_CONTEXT_TOKENS for t in alpha_tokens)
-            or any(_SIZE_OR_VER_TOKEN.match(t) for t in raw_tokens)
+            or any(_MODEL_SIZE_TOKEN.match(t) or _VER_TOKEN.match(t) for t in raw_tokens)
             or any(
                 (m := _FAMILY_WITH_VER.match(t)) and m.group(1) == fam
                 for t in raw_tokens
             )
-            or _has_weight_dir_context(rel_path, filepath)
+            or _has_weight_dir_context(rel_path, filepath, dir_cache=dir_cache)
         )
         if has_ctx:
             return 'name', f"model-family name '{fam}'"
     return None
 
 
-def _exec_description(filepath):
-    desc = get_file_type(filepath)
-    if desc and ('Executable' in desc or 'Mach-O' in desc):
-        if desc.startswith('PE') and not _pe_header_valid(filepath):
-            return None
-        return desc
-    return None
-
-
-def _pe_header_valid(filepath):
-    try:
-        with open(filepath, 'rb') as f:
-            head = f.read(4096)
-        if len(head) < 0x40:
-            return False
-        off = struct.unpack_from('<I', head, 0x3C)[0]
-        if off + 4 > len(head):
-            with open(filepath, 'rb') as f:
-                f.seek(off)
-                return f.read(4) == b'PE\x00\x00'
-        return head[off:off + 4] == b'PE\x00\x00'
-    except (OSError, struct.error):
-        return False
-
-
-def _miner_markers(filepath):
+def _miner_markers(filepath, budget=None, deadline=None):
     """Stream an executable and report (strong, weak, upx, status).
 
-    status is one of: 'eof', 'budget_exhausted', 'read_error'.
+    status is one of: 'eof', 'budget_exhausted', 'time_exhausted', 'read_error'.
     """
     strong, weak, upx, scanned = set(), set(), False, 0
     tail = b''
     try:
         with open(filepath, 'rb') as f:
             while scanned < _SCAN_CAP:
+                if deadline is not None and time.monotonic() > deadline:
+                    return strong, weak, upx, 'time_exhausted'
                 to_read = min(_SCAN_CHUNK, _SCAN_CAP - scanned)
+                if budget is not None:
+                    rem = budget.remaining()
+                    if rem <= 0:
+                        budget.exhausted = True
+                        return strong, weak, upx, 'budget_exhausted'
+                    to_read = min(to_read, rem)
                 chunk = f.read(to_read)
                 if not chunk:
                     break
+                if budget is not None:
+                    budget.used += len(chunk)
                 buf = (tail + chunk).lower()
                 raw = tail + chunk
                 for m in STRONG_MINER_MARKERS:
@@ -423,6 +596,11 @@ def _miner_markers(filepath):
                     upx = True
                 scanned += len(chunk)
                 tail = raw[-_OVERLAP:]
+                if budget is not None and budget.remaining() <= 0:
+                    if f.read(1):
+                        budget.exhausted = True
+                        return strong, weak, upx, 'budget_exhausted'
+                    return strong, weak, upx, 'eof'
             if scanned >= _SCAN_CAP:
                 status = 'budget_exhausted' if f.read(1) else 'eof'
             else:
@@ -432,23 +610,22 @@ def _miner_markers(filepath):
     return strong, weak, upx, status
 
 
-def scan_model_masquerade(filepath, rel_path):
-    """Flag executables named like AI models and executables that carry miner markers."""
+def _grade_executable(filepath, rel_path, desc, like, strong, weak, upx, status, dir_cache=None):
+    """Shared grading for full and header-fast-path executable checks."""
     findings = []
-    if not os.path.isfile(filepath):  # FIFOs and devices would block a read
-        return findings
-    desc = _exec_description(filepath)
-    if not desc:
-        return findings
     name = os.path.basename(filepath)
-    like = _model_like_name(name, rel_path=rel_path, filepath=filepath)
-    strong, weak, upx, status = _miner_markers(filepath)
     miner = bool(strong) or len(weak) >= 2
+    emitted_sev = None
+
     if miner:
         shown = ', '.join(sorted(strong or weak))[:100]
-        has_proto = any(m in _CORROBORATING_MARKERS for m in strong)
+        has_stratum = any(m in _SELF_CORROBORATING_MARKERS for m in strong)
+        has_sibling = bool(strong) and not has_stratum and _has_sibling_stratum_config(
+            filepath, dir_cache=dir_cache
+        )
         corroborated = (
-            has_proto
+            has_stratum
+            or has_sibling
             or (bool(strong) and (len(strong) + len(weak) >= 2))
             or (bool(strong) and bool(like))
         )
@@ -458,6 +635,7 @@ def scan_model_masquerade(filepath, rel_path):
             sev = "high"
         else:
             sev = "medium"
+        emitted_sev = sev
         findings.append(core.Finding(
             scanner=SCANNER_NAME, severity=sev,
             title="Cryptominer markers inside an executable",
@@ -465,45 +643,57 @@ def scan_model_masquerade(filepath, rel_path):
                 f"{desc} contains cryptominer identifiers ({shown}). "
                 + (f"Its name looks like an AI model file ({like[1]}), so someone may fetch it "
                    "by that name and run it. " if like else "")
+                + ("Corroborated by sibling config with stratum pool URL. " if has_sibling else "")
                 + "Review before running."
             ),
             file=rel_path, line=0, snippet=f"{desc}; markers: {shown}"[:120],
             category="cryptominer",
         ))
-    elif like:
-        sev = {'strict': 'critical', 'loose': 'high', 'name': 'medium'}[like[0]]
-        findings.append(core.Finding(
-            scanner=SCANNER_NAME, severity=sev,
-            title="Executable posing as an AI model file",
-            description=(
-                f"File has {like[1]} but its header says: {desc}. Model weights are data; "
-                "an executable here runs code when someone launches it by the model's name."
-            ),
-            file=rel_path, line=0, snippet=f"Magic: {desc}; name: {name}"[:120],
-            category="model-masquerade",
-        ))
-        if upx:
+
+    if like:
+        like_sev = {'strict': 'critical', 'loose': 'high', 'name': 'medium'}[like[0]]
+        if not miner or _SEV_RANK[like_sev] > _SEV_RANK[emitted_sev]:
             findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="high",
-                title="Packed executable posing as an AI model file",
-                description="The executable is packed (UPX marker), which hides what it does from static checks.",
-                file=rel_path, line=0, snippet="UPX packer marker",
+                scanner=SCANNER_NAME, severity=like_sev,
+                title="Executable posing as an AI model file",
+                description=(
+                    f"File has {like[1]} but its header says: {desc}. Model weights are data; "
+                    "an executable here runs code when someone launches it by the model's name."
+                ),
+                file=rel_path, line=0, snippet=f"Magic: {desc}; name: {name}"[:120],
                 category="model-masquerade",
             ))
+            if not miner and upx:
+                findings.append(core.Finding(
+                    scanner=SCANNER_NAME, severity="high",
+                    title="Packed executable posing as an AI model file",
+                    description="The executable is packed (UPX marker), which hides what it does from static checks.",
+                    file=rel_path, line=0, snippet="UPX packer marker",
+                    category="model-masquerade",
+                ))
+
     if status == 'budget_exhausted':
         findings.append(core.Finding(
-            scanner=SCANNER_NAME, severity="low",
+            scanner=SCANNER_NAME, severity="medium",
             title="Binary scan incomplete: byte budget reached",
             description=(
-                f"Stopped reading {desc} after {_SCAN_CAP} bytes before end of file; "
+                f"Stopped reading {desc} before end of file; "
                 "content beyond the scan cap was not inspected."
             ),
-            file=rel_path, line=0, snippet=f"{desc}; scanned {_SCAN_CAP} bytes",
+            file=rel_path, line=0, snippet=f"{desc}; byte budget reached",
+            category="scan-incomplete",
+        ))
+    elif status == 'time_exhausted':
+        findings.append(core.Finding(
+            scanner=SCANNER_NAME, severity="medium",
+            title="Binary scan incomplete: time budget reached",
+            description=f"Stopped reading {desc} after time budget expired; coverage is incomplete.",
+            file=rel_path, line=0, snippet=f"{desc}; time budget reached",
             category="scan-incomplete",
         ))
     elif status == 'read_error':
         findings.append(core.Finding(
-            scanner=SCANNER_NAME, severity="low",
+            scanner=SCANNER_NAME, severity="medium",
             title="Binary scan incomplete: read error",
             description=f"Could not finish reading {desc}; binary marker coverage is incomplete.",
             file=rel_path, line=0, snippet=f"{desc}; read error",
@@ -512,32 +702,65 @@ def scan_model_masquerade(filepath, rel_path):
     return findings
 
 
-def scan_headers(repo_path, time_budget=_HEADER_TIME_BUDGET, byte_budget=_HEADER_BYTE_BUDGET):
-    """Cheap header-only binary masquerade check with hard time and byte budgets.
+def scan_model_masquerade(filepath, rel_path, dir_cache=None):
+    """Flag executables named like AI models and executables that carry miner markers."""
+    if not os.path.isfile(filepath):  # FIFOs and devices would block a read
+        return []
+    desc, hdr_status = _inspect_file_header(filepath)
+    if hdr_status == 'read_error':
+        return [core.Finding(
+            scanner=SCANNER_NAME, severity="medium",
+            title="Binary scan incomplete: header read error",
+            description=f"Could not read header of {rel_path}; binary inspection is incomplete.",
+            file=rel_path, line=0, snippet="header read error",
+            category="scan-incomplete",
+        )]
+    if hdr_status == 'truncated_header':
+        return [core.Finding(
+            scanner=SCANNER_NAME, severity="medium",
+            title="Binary scan incomplete: truncated fat header",
+            description=f"File {rel_path} declares a Mach-O fat table larger than the file; classification is uncertain.",
+            file=rel_path, line=0, snippet="truncated fat header",
+            category="scan-incomplete",
+        )]
+    if not (desc and ('Executable' in desc or 'Mach-O' in desc)):
+        return []
+    name = os.path.basename(filepath)
+    like = _model_like_name(name, rel_path=rel_path, filepath=filepath, dir_cache=dir_cache)
+    strong, weak, upx, status = _miner_markers(filepath)
+    return _grade_executable(filepath, rel_path, desc, like, strong, weak, upx, status, dir_cache=dir_cache)
 
-    Used by auto_scan and --skill-scan to catch executable headers hiding behind
-    safe-media or model-weight names without streaming full file bodies.
+
+def scan_headers(repo_path, time_budget=_HEADER_TIME_BUDGET, byte_budget=_HEADER_BYTE_BUDGET,
+                 stats=None):
+    """Bounded binary masquerade and miner check for fast paths (auto_scan, --skill-scan).
+
+    Enforces hard wall-clock time and actual-bytes-read budgets, caches directory
+    context once per directory, and grades confirmed executables with the same
+    rubric as the full binary scanner.
     """
     findings = []
     ignore_patterns = core.load_ignore_patterns(repo_path)
     deadline = time.monotonic() + time_budget
-    bytes_read = 0
+    budget = _ByteBudget(byte_budget)
+    dir_cache = {}
+    headers_inspected = 0
 
     for filepath, rel_path in core.walk_aux(repo_path, ignore_patterns):
         if time.monotonic() > deadline:
             findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="low",
+                scanner=SCANNER_NAME, severity="medium",
                 title="Binary header scan incomplete: time budget reached",
                 description=f"Stopped header scan after {time_budget:.1f}s before walking all files.",
                 file=rel_path, line=0, snippet="time budget exhausted",
                 category="scan-incomplete",
             ))
             break
-        if bytes_read >= byte_budget:
+        if budget.remaining() <= 0 or budget.exhausted:
             findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity="low",
+                scanner=SCANNER_NAME, severity="medium",
                 title="Binary header scan incomplete: byte budget reached",
-                description=f"Stopped header scan after reading {bytes_read} bytes (budget {byte_budget}).",
+                description=f"Stopped header scan after reading {budget.used} bytes (budget {byte_budget}).",
                 file=rel_path, line=0, snippet="byte budget exhausted",
                 category="scan-incomplete",
             ))
@@ -546,26 +769,46 @@ def scan_headers(repo_path, time_budget=_HEADER_TIME_BUDGET, byte_budget=_HEADER
         ext = os.path.splitext(filepath)[1].lower()
         name = os.path.basename(filepath)
         is_safe_media = ext in SAFE_MEDIA
-        like = _model_like_name(name, rel_path=rel_path, filepath=filepath)
-        if not is_safe_media and not like:
+        like = _model_like_name(name, rel_path=rel_path, filepath=filepath, dir_cache=dir_cache)
+        is_exec_candidate = (ext in _EXEC_LIKE_EXTS) or (not ext)
+        if not is_safe_media and not like and not is_exec_candidate:
             continue
         if not os.path.isfile(filepath):
             continue
 
-        try:
-            with open(filepath, 'rb') as f:
-                head = f.read(8)
-                bytes_read += len(head)
-        except OSError:
+        headers_inspected += 1
+        desc, hdr_status = _inspect_file_header(filepath, budget=budget)
+        if hdr_status == 'read_error':
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="medium",
+                title="Binary header scan incomplete: read error",
+                description=f"Could not read header of {rel_path}; binary inspection is incomplete.",
+                file=rel_path, line=0, snippet="header read error",
+                category="scan-incomplete",
+            ))
             continue
-        desc = _classify_magic(head)
+        if hdr_status == 'budget_exhausted':
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="medium",
+                title="Binary header scan incomplete: byte budget reached",
+                description=f"Stopped header scan after reading {budget.used} bytes (budget {byte_budget}).",
+                file=rel_path, line=0, snippet="byte budget exhausted",
+                category="scan-incomplete",
+            ))
+            break
+        if hdr_status == 'truncated_header':
+            if is_safe_media or like:
+                findings.append(core.Finding(
+                    scanner=SCANNER_NAME, severity="medium",
+                    title="Binary header scan incomplete: truncated fat header",
+                    description=f"File {rel_path} declares a Mach-O fat table larger than the file; classification is uncertain.",
+                    file=rel_path, line=0, snippet="truncated fat header",
+                    category="scan-incomplete",
+                ))
+            continue
+
         if not (desc and ('Executable' in desc or 'Mach-O' in desc)):
             continue
-        if desc.startswith('PE'):
-            # Validate PE header while accounting for bytes read.
-            if not _pe_header_valid(filepath):
-                continue
-            bytes_read += 4096
 
         if is_safe_media:
             findings.append(core.Finding(
@@ -576,19 +819,17 @@ def scan_headers(repo_path, time_budget=_HEADER_TIME_BUDGET, byte_budget=_HEADER
                 snippet=f"Magic: {desc}",
                 category="binary-camouflage",
             ))
-        if like:
-            sev = {'strict': 'critical', 'loose': 'high', 'name': 'medium'}[like[0]]
-            findings.append(core.Finding(
-                scanner=SCANNER_NAME, severity=sev,
-                title="Executable posing as an AI model file",
-                description=(
-                    f"File has {like[1]} but its header says: {desc}. Model weights are data; "
-                    "an executable here runs code when someone launches it by the model's name."
-                ),
-                file=rel_path, line=0, snippet=f"Magic: {desc}; name: {name}"[:120],
-                category="model-masquerade",
-            ))
 
+        strong, weak, upx, m_status = _miner_markers(filepath, budget=budget, deadline=deadline)
+        findings.extend(_grade_executable(
+            filepath, rel_path, desc, like, strong, weak, upx, m_status, dir_cache=dir_cache
+        ))
+        if m_status in ('budget_exhausted', 'time_exhausted'):
+            break
+
+    if stats is not None:
+        stats['headers_inspected'] = headers_inspected
+        stats['bytes_read'] = budget.used
     return findings
 
 
@@ -626,14 +867,6 @@ def main():
 
         if os.name == 'posix':
             if os.access(filepath, os.X_OK) and ext in {'.png', '.jpg', '.txt', '.md', '.json', '.csv'}:
-                # Issue #38: by this code path the file has NO exec magic and
-                # NO shebang (those are caught earlier as CRITICAL). An exec
-                # bit alone is permission hygiene, not binary camouflage —
-                # real camouflage (ELF/PE/Mach-O + image extension) is still
-                # caught upstream as CRITICAL. Demote this single signal to
-                # LOW severity under a category that reflects intent. HIGH
-                # only when combined with executable content / shebang /
-                # magic mismatch, which are detected separately and unchanged.
                 all_findings.append(core.Finding(
                     scanner=SCANNER_NAME, severity="low",
                     title=f"Executable bit on data file ({ext})",
@@ -648,17 +881,16 @@ def main():
                     category="permission-hygiene"
                 ))
 
-        # Audio steganography check
         if ext in AUDIO_EXTENSIONS:
             all_findings.extend(scan_audio_steganography(filepath, rel_path))
 
-        # Embedded PE check (polyglot files: image+PE, document+PE)
         all_findings.extend(scan_embedded_pe(filepath, rel_path))
 
     # Executables named like models and miner binaries. Uses walk_aux so
     # large files (a 240 MB "model") are not skipped by the size cap.
+    dir_cache = {}
     for filepath, rel_path in core.walk_aux(repo_path, ignore_patterns):
-        all_findings.extend(scan_model_masquerade(filepath, rel_path))
+        all_findings.extend(scan_model_masquerade(filepath, rel_path, dir_cache=dir_cache))
 
     core.output_findings(all_findings, args.format, SCANNER_NAME)
 
