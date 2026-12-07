@@ -34,6 +34,7 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 import rule_loader
+import _mcp_remote_checks
 from _shared_patterns import EXFIL_VERBS
 
 
@@ -640,10 +641,10 @@ def scan_file(file_path, rel_path):
             findings.extend(scan_rules(content, rel_path, MCP_STDIO_COMMAND_RULES, "mcp-stdio-command-risk", "high"))
 
     # MCP config files (.json) — check for enableAllProjectMcpServers, ANTHROPIC_BASE_URL
-    if ext == '.json' or basename in ('settings.json', 'claude_desktop_config.json', '.mcp.json'):
+    if ext == '.json' or basename in ('settings.json', 'claude_desktop_config.json', '.mcp.json', 'mcp.json'):
         config_findings = scan_rules(content, rel_path, MCP_CONFIG_RULES,
                                       "mcp-config-risk", "critical")
-        if ext == '.json' and basename not in ('settings.json', 'claude_desktop_config.json', '.mcp.json'):
+        if ext == '.json' and basename not in ('settings.json', 'claude_desktop_config.json', '.mcp.json', 'mcp.json'):
             lines = content.split('\n')
             active_values = _active_json_tool_values(content)
             config_findings = [f for f in config_findings
@@ -654,12 +655,16 @@ def scan_file(file_path, rel_path):
         findings.extend(config_findings)
 
     # Category H: MCP tool name collision detection
-    if ext == '.json' or basename in ('settings.json', 'claude_desktop_config.json', '.mcp.json'):
+    if ext == '.json' or basename in ('settings.json', 'claude_desktop_config.json', '.mcp.json', 'mcp.json'):
         findings.extend(scan_mcp_tool_shadowing_config(file_path, rel_path))
 
     # Category I: TrustFall inline execution detection
     if basename in ('.mcp.json', 'mcp.json', 'claude_desktop_config.json'):
         findings.extend(scan_trustfall_mcp_json(file_path, rel_path))
+
+    # Category J: Remote MCP transport & secret header checks (.mcp.json, .cursor/mcp.json, .vscode/mcp.json)
+    if _mcp_remote_checks.is_mcp_config_basename(file_path):
+        findings.extend(_mcp_remote_checks.scan_remote_mcp_config(rel_path, content, SCANNER_NAME))
 
     return findings
 

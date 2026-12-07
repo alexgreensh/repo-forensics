@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 import rule_loader
+import _agent_config_checks
 from _shared_patterns import (
     AUTO_EXEC_PATHS_RE, GIT_UPDATABLE, REF_FILE_EXTS_RE,
     REF_VERBS_RE, SEED_FILES, WRITE_VERBS_RE,
@@ -133,6 +134,8 @@ def is_agent_skill(repo_path):
     for name in ('.mcp.json', 'mcp.json'):
         if os.path.isfile(os.path.join(repo_path, name)):
             return True
+    if _agent_config_checks.has_agent_rule_surface(repo_path):
+        return True
     return False
 
 
@@ -229,6 +232,9 @@ def scan_agent_configs(repo_path):
         findings.append(_F(SCANNER_NAME, "medium", "Memory directory unreadable",
             "Could not list memory/ directory - memory files were not scanned for injection.",
             "memory/", 0, "", "agent-access-error"))
+    for rule_rel in _agent_config_checks.collect_agent_rule_files(repo_path):
+        if rule_rel not in targets:
+            targets.append(rule_rel)
     for rel in targets:
         content = _read(os.path.join(repo_path, rel))
         if not content:
@@ -536,13 +542,13 @@ _CODE_NETWORK_SIGNALS = [
     re.compile(r'(?i)\b(?:api\.openai\.com|api\.anthropic\.com|openrouter\.ai)\b'),
 ]
 
-_COOCCURRENCE_SCAN_EXTS = {'.md', '.txt', '.py', '.js', '.ts', '.json', '.yml', '.yaml', '.sh', '.bash', '.toml'}
+_COOCCURRENCE_SCAN_EXTS = {'.md', '.mdc', '.txt', '.py', '.js', '.ts', '.json', '.yml', '.yaml', '.sh', '.bash', '.toml'}
 # Agent instructions (SKILL.md, CLAUDE.md, markdown under skills/ or commands/)
 # are read with every signal: there the words are the payload. Everywhere else
 # the memory side must name a real memory store (a memory file, a memory tool,
 # an explicit memory API) rather than the plain word "memory", and in code the
 # evidence must come from code, not from a comment.
-_PROSE_EXTS = {'.md', '.txt'}
+_PROSE_EXTS = {'.md', '.mdc', '.txt'}
 # Markdown under these folders is agent instructions (skills, slash commands,
 # subagents, prompt libraries), read with the broad signals like SKILL.md.
 _INSTRUCTION_DIRS = {'skills', 'commands', 'agents', 'prompts', 'references', '.claude', 'rules'}
@@ -628,7 +634,7 @@ def scan_memory_exfil_cooccurrence(repo_path):
         if not content:
             continue
         prose = ext in _PROSE_EXTS
-        instructions = (os.path.basename(rel).upper() in core._AGENT_INSTRUCTION_BASENAMES
+        instructions = (core._is_agent_instruction_file(rel)
                         or (prose and _INSTRUCTION_DIRS & set(rel.replace('\\', '/').lower().split('/')[:-1])))
         memory_signals = _MEMORY_ACCESS_SIGNALS if instructions else _STRONG_MEMORY_SIGNALS
         comment_state = {}

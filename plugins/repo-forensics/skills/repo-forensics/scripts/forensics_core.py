@@ -153,7 +153,7 @@ DIRECTIVE_CATEGORIES = {
 # sub-agent-spawn, prose-imperative, credential-path-directive, stealth,
 # scope-escalation, authority-framing) stay direct. A malicious update-channel
 # directive in a SKILL.md must NOT be demoted to LOW.
-DIRECTIVE_SCANNERS = {"skill_threats", "agent_skills", "mcp_security"}
+DIRECTIVE_SCANNERS = {"skill_threats", "agent_skills", "mcp_security", "autoexec_configs"}
 
 # Agent-instruction file basenames (uppercase, matched case-insensitively).
 # These are agent-executed instruction files, not human documentation. A
@@ -161,10 +161,13 @@ DIRECTIVE_SCANNERS = {"skill_threats", "agent_skills", "mcp_security"}
 # direct and keep full severity. Mirrors the _AGENT_INSTRUCTION_FILES set in
 # scan_skill_threats.py.
 _AGENT_INSTRUCTION_BASENAMES = {
-    "SKILL.MD", "CLAUDE.MD", "AGENTS.MD", ".CURSORRULES", ".WINDSURFRULES",
+    "SKILL.MD", "CLAUDE.MD", "AGENTS.MD", ".CURSORRULES", ".WINDSURFRULES", ".CLINERULES",
     "ROUTINE.MD", "HEARTBEAT.MD", "SOUL.MD", "INSTRUCTIONS.MD",
 }
 _COPILOT_INSTRUCTIONS_SUFFIX = ".github/copilot-instructions.md"
+_AGENT_RULE_PATH_RE = re.compile(
+    r"(?:^|/)(?:\.cursor/rules/.+\.mdc|\.github/instructions/.+\.instructions\.md|\.claude/(?:rules|agents)/.+\.md|\.clinerules/.+\.md)$"
+)
 
 # Scanners that detect repo STRUCTURE / metadata anomalies rather than direct
 # malicious content (manifest drift, integrity drift, provenance gaps, dead
@@ -601,21 +604,13 @@ def _is_doc_file(file_path, content=None):
 
 
 def _is_agent_instruction_file(file_path):
-    """Return True if the file path is an agent-instruction file.
-
-    These are agent-executed instruction files (SKILL.md, CLAUDE.md,
-    AGENTS.md, routine.md, etc.), not human documentation. A directive
-    here is executable by the agent and must stay evidence_class=direct.
-    """
+    """Return True if file_path is an agent-executed instruction or rule file."""
     if not file_path:
         return False
-    basename_upper = os.path.basename(file_path).upper()
-    if basename_upper in _AGENT_INSTRUCTION_BASENAMES:
+    if os.path.basename(file_path).upper() in _AGENT_INSTRUCTION_BASENAMES:
         return True
-    normalized = file_path.replace("\\", "/").lower()
-    if normalized.endswith(_COPILOT_INSTRUCTIONS_SUFFIX):
-        return True
-    return False
+    norm = file_path.replace("\\", "/").lower()
+    return norm.endswith(_COPILOT_INSTRUCTIONS_SUFFIX) or bool(_AGENT_RULE_PATH_RE.search(norm))
 
 
 def _is_comment_or_string(snippet, ext=""):
@@ -1970,7 +1965,7 @@ _TRIFECTA_CREDENTIAL_RE = re.compile(
 # allowlist is how `.js` -> `.mjs` slipped past the trifecta scanner while
 # staying fully executable. `.md` is included on purpose — agent-instruction
 # markdown carries live directives.
-_TRIFECTA_SCAN_EXTENSIONS = set(_CODE_EXTS) | {'.md', '.markdown'}
+_TRIFECTA_SCAN_EXTENSIONS = set(_CODE_EXTS) | {'.md', '.markdown', '.mdc'}
 _TRIFECTA_MAX_SCAN_FILES = 5000
 _TRIFECTA_MAX_SCAN_BYTES = 2 * 1024 * 1024  # 2MB per file
 
