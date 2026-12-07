@@ -75,6 +75,8 @@ _CRED_KV_QUOTED_RE = re.compile(
 _CRED_KV_UNQUOTED_RE = re.compile(
     rf"(?i)\b({_CRED_KEY_NAMES})(\s*[:=]\s*)([^\s'\"`&;,]+)"
 )
+_CRED_TRIGGERS = ("token", "secret", "password", "passwd", "pwd", "credential", "api_key",
+                  "apikey", "api-key", "private_key", "authorization", "cookie", "bearer")
 _LITERAL_SKIP_WORDS = {
     "true", "false", "null", "none", "yes", "no", "required", "optional",
     "string", "number", "boolean", "object", "array", "promptstring",
@@ -262,6 +264,17 @@ def redact_credentials(text):
             return redact_url(raw) + suffix
         text = _URL_IN_TEXT_RE.sub(_repl_url, text)
 
+    # Steps 2-6 each need one of these words. ASCII lowercasing matches the
+    # regexes' (?i) exactly; non-ASCII text (e.g. long-s or Kelvin-sign case
+    # folding) always takes the full path.
+    if text.isascii():
+        low = text.lower()
+        if not any(t in low for t in _CRED_TRIGGERS):
+            return text
+    return _redact_headers_and_kv(text)
+
+
+def _redact_headers_and_kv(text):
     # 2. Authorization / secret headers with auth scheme.
     def _repl_auth_hdr(m):
         prefix, tok = m.group(1), m.group(2)
