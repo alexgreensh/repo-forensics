@@ -3025,15 +3025,14 @@ def run_targeted_scan(repo_path):
             except Exception as e:
                 print(f"[!] Scanner {futures[future]} failed: {e}", file=sys.stderr)
 
-    # Raw-content correlation fallbacks (Lethal Trifecta + registry hijack), run
-    # before correlate() so the hook path has the same raw-content feed as the
-    # full-scan build_report path. Without these the PostToolUse hook gives a
-    # false-clean on registry-hijack and trifecta payloads at install time — the
-    # exact moment interception matters most.
+    # Raw-content fallbacks (trifecta, registry hijack) and cheap header-only
+    # binary masquerade check (bounded time/byte budget), run before correlate().
     try:
         import forensics_core as core
+        import scan_binary
         all_findings.extend(f.to_dict() for f in core.detect_trifecta_raw(repo_path))
         all_findings.extend(f.to_dict() for f in core.detect_registry_hijack_raw(repo_path))
+        all_findings.extend(f.to_dict() for f in scan_binary.scan_headers(repo_path))
     except (ImportError, OSError, AttributeError) as e:
         print(f"[!] Raw-content scan failed: {e}", file=sys.stderr)
 
