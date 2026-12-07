@@ -2491,13 +2491,13 @@ def _exfil_capabilities(f):
     rule_id = f.rule_id or ""
     if (category in _EXFIL_ENV_CATEGORIES
             or (scanner, f.title) in _EXFIL_CRED_READ_PRIMITIVES
-            or rule_id.startswith("ST-EX-")
+            or rule_id.startswith("ST-EX-") or rule_id == "ST-PR-021"
             or (scanner == "secrets" and rule_id.startswith("SC-")
                 and not rule_id.startswith("SC-NET-"))):
         caps.add("env")
     if (category in _EXFIL_SENSITIVE_READ_CATEGORIES
             or (scanner, f.title) in _EXFIL_CRED_READ_PRIMITIVES
-            or rule_id == "ST-EX-004"
+            or rule_id in ("ST-EX-004", "ST-PR-021")
             or rule_id.startswith("ST-CR-")):
         caps.add("sensitive_read")
     if ((category in _EXFIL_NETWORK_CATEGORIES and scanner != "secrets")
