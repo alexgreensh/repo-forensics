@@ -61,7 +61,7 @@ Deep security auditing for repositories, AI agent skills, and MCP servers.
   failure, or unavailable service remains unresolved and never gates the verdict.
 - **Auto-scan hook** (v2): PostToolUse hook auto-triggers on `git clone`, `git pull`, `pip install`, `npm install/update`, `uv add/sync`, `bun install/add`, `pnpm install/add`, `gem install/update`, `brew install/upgrade`, etc. Zero-overhead for non-matching commands.
 - **Pre-execution gate** (v2.6): PreToolUse hook blocks known-malicious packages and pipe-to-shell commands BEFORE execution. IOC-only, <10ms latency, no subprocess calls.
-- **Session security scanner** (v2.6.3): SessionStart hook detects updated plugins/skills/MCP servers, refreshes threat databases daily, runs fast IOC check + full 30-scanner deep scan on changed items. Sub-1ms when nothing changed.
+- **Session security scanner** (v2.6.3): SessionStart hook detects updated plugins/skills/MCP servers, refreshes threat databases daily, runs fast IOC check + full 31-scanner deep scan on changed items. Sub-1ms when nothing changed.
 - **.pth file injection detection** (v2): Detects liteLLM-style Python startup injection attacks (exec/eval/base64/known IOC filenames)
 - **Transitive dependency scanning** (v2): Deep-parses `package-lock.json`, `yarn.lock`, `poetry.lock`, `Pipfile.lock` for supply chain IOCs
 - **DAST scanner** (`scan_dast.py`): Dynamic analysis of Claude Code hooks with 8 malicious payload types, sandboxed execution
@@ -90,7 +90,7 @@ Deep security auditing for repositories, AI agent skills, and MCP servers.
 - **Content-based archive detection** (v2.11.2): archives are identified by magic bytes (`PK`/`ustar`/gzip) and `is_zipfile`, not extension, so a zip renamed to dodge gating (e.g. a `.docx.txt`) or a polyglot/self-extracting zip is still opened and scanned. Scripts/executables smuggled inside an OOXML (Office) document are flagged HIGH on structure alone.
 - **Bytecode poisoning detection** (v2.11.2): a benign `.py` source shipping a malicious compiled `.pyc` (Python loads the cache over source) is caught by diffing raw `.pyc` danger markers against the sibling source — **no unmarshalling, no execution, cross-version-safe**, so the verdict never runs attacker bytecode. Best-effort multi-interpreter decode enriches the report; obfuscated `getattr`+char-built-name gadgets are also detected.
 - **Registry-hijack / dependency-confusion detection** (v2.11.2): npm/yarn/pip/bun registry or `index-url` redirected to a non-canonical host is flagged (MEDIUM — corporate mirrors are legitimate), escalating to HIGH only when the redirect co-occurs with reviewer-disarming assurance prose. Resolves `${VAR}` indirection; runs in the install-time hook too.
-- **30 scanners** with 41 correlation rules
+- **31 scanners** with 41 correlation rules
 
 ## How Detection Stays Fresh
 
@@ -139,7 +139,7 @@ Detection runs in layers, each with its own update cadence:
 
 ## Quick Start
 
-Full audit (all 30 scanners):
+Full audit (all 31 scanners):
 ```bash
 ./scripts/run_forensics.sh /path/to/repo
 ```

@@ -1017,9 +1017,9 @@ _NON_DOWNGRADABLE_CATEGORIES = {
     "compound-attack",
     "credential-read",
     "memory-forensics",
-    "memory-safety",
-    "model-confusion",
-    "provenance-forging",
+    "memory-safety", "model-confusion", "provenance-forging",
+    "model-pickle-rce", "model-template-ssti", "model-template-injection",
+    "mcp-elicitation-phishing",
 }
 
 # Scanner names that are NEVER downgradable by a capability declaration.
@@ -1029,7 +1029,7 @@ _NON_DOWNGRADABLE_SCANNERS = {
     "skill_threats", "agent_skills", "mcp_security",
     "correlation", "sast", "secrets", "dataflow",
     "trifecta_raw", "registry_hijack", "dependencies",
-    "manifest_drift", "integrity", "provenance", "dead_anchors", "oversize",
+    "manifest_drift", "integrity", "provenance", "dead_anchors", "oversize", "model_payloads",
 }
 
 

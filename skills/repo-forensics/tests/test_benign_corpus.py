@@ -77,6 +77,7 @@ _SCAN_FILE_MODULES = [
     "scan_yara",
     "scan_git_config",
     "scan_autoexec_configs",
+    "scan_model_payloads",
 ]
 
 # Scanners with specialised entry points: only called for matching filenames.

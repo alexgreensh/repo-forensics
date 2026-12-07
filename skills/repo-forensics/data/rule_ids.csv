@@ -600,3 +600,7 @@ ST-PR-020,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,19,
 ST-UC-006,ST,UC,scan_skill_threats.py,UPDATE_CHANNEL_PATTERNS,5,
 ST-PR-021,ST,PR,scan_skill_threats.py,PREREQUISITE_PATTERNS,20,
 ST-PI-021,ST,PI,scan_skill_threats.py,mcp-tool-injection,,critical
+SM-ELIC-001,SM,ELIC,scan_mcp_security.py,mcp-elicitation-phishing,,high
+MP-PKL-001,MP,PKL,scan_model_payloads.py,model-pickle-rce,,critical
+MP-TPL-001,MP,TPL,scan_model_payloads.py,model-template-ssti,,critical
+MP-TPL-002,MP,TPL,scan_model_payloads.py,model-template-injection,,high

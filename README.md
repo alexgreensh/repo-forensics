@@ -57,7 +57,7 @@ Nobody does. The vetting step doesn't exist. [1,184 malicious skills](https://ww
 
 You won't feel it. There are no symptoms.
 
-**Repo Forensics is the vetting step.** Audit any repo, skill, MCP server, or plugin before it touches your machine. Works across the AI agent ecosystem: Claude Code, OpenClaw, Codex, Cursor, NanoClaw, or anything that installs third-party code. 30 scanners, runtime behavior prediction, ClawHavoc campaign detection. Runs in seconds.
+**Repo Forensics is the vetting step.** Audit any repo, skill, MCP server, or plugin before it touches your machine. Works across the AI agent ecosystem: Claude Code, OpenClaw, Codex, Cursor, NanoClaw, or anything that installs third-party code. 31 scanners, runtime behavior prediction, ClawHavoc campaign detection. Runs in seconds.
 
 **Your code never leaves your machine.** Zero dependencies. No cloud API. No telemetry. Unlike mcp-scan, nothing is uploaded anywhere. The only things that go out are package names and versions (to look up known CVEs and check published signatures) and links the scanned repo points to (to catch hijackable dead links). `--offline` turns all of those lookups off. [Can you trust repo-forensics itself?](#can-you-trust-repo-forensics)
 
@@ -100,14 +100,14 @@ $ ./run_forensics.sh ./trusted-library
 ## How It Works
 
 <p align="center">
-  <img src="diagrams/pipeline.svg" alt="Scanning pipeline: input to 30 scanners to correlation to verdict" width="900"/>
+  <img src="diagrams/pipeline.svg" alt="Scanning pipeline: input to 31 scanners to correlation to verdict" width="900"/>
 </p>
 
-Point it at any repository. 30 scanners run in parallel, each checking a different attack surface: prompt injection, supply chain, credential theft, runtime behavior, infrastructure misconfiguration, and more. The correlation engine then cross-references findings across 41 rules to detect compound threats that no single scanner would catch. A dynamic import paired with a network fetch becomes a deferred payload loading finding. An environment variable read combined with an outbound POST becomes a data exfiltration finding.
+Point it at any repository. 31 scanners run in parallel, each checking a different attack surface: prompt injection, supply chain, credential theft, runtime behavior, infrastructure misconfiguration, and more. The correlation engine then cross-references findings across 41 rules to detect compound threats that no single scanner would catch. A dynamic import paired with a network fetch becomes a deferred payload loading finding. An environment variable read combined with an outbound POST becomes a data exfiltration finding.
 
 Every finding carries a confidence score alongside severity, surfaced through four verdict tiers: BLOCK, WARN, INFO, and SUPPRESSED. Ambiguous WARN-tier findings can be adjudicated by the host agent (Claude Code, Codex, etc.) under a prompt-injection-safe protocol -- sanitized snippets, metadata-first, no code fences -- so context that the scanner can't infer is factored in without creating a new attack surface.
 
-The result is a severity-ranked verdict with exit codes designed for CI/CD gating. Export it as text, JSON, a compact summary, or **SARIF 2.1.0** (`--format sarif`) that drops straight into the GitHub Security tab and any SARIF-consuming tooling. The 30 scanners below include a **YARA signature scanner** for curated malware, webshell, cryptominer, and hacktool families.
+The result is a severity-ranked verdict with exit codes designed for CI/CD gating. Export it as text, JSON, a compact summary, or **SARIF 2.1.0** (`--format sarif`) that drops straight into the GitHub Security tab and any SARIF-consuming tooling. The 31 scanners below include a **YARA signature scanner** for curated malware, webshell, cryptominer, and hacktool families.
 
 <details>
 <summary>SARIF mapping details</summary>
@@ -126,7 +126,7 @@ Installed as a plugin, repo-forensics also runs automatically in the background,
 | Hook | Trigger | What It Does |
 |------|---------|-------------|
 | **PreToolUse** | Before any `npm install`, `pip install`, `uv add`, `bun install`, `pnpm add`, shell command | Blocks known-malicious packages before execution. IOC-only, <10ms. |
-| **PostToolUse** | After `git clone`, `git pull`, `npm install`, `uv sync`, `brew upgrade`, etc. | Targeted 21-scanner audit on the cloned/installed code. |
+| **PostToolUse** | After `git clone`, `git pull`, `npm install`, `uv sync`, `brew upgrade`, etc. | Targeted 22-scanner audit on the cloned/installed code. |
 | **SessionStart** | Every new session | Detects changed plugins, skills, and MCP servers since last session. Bootstraps/repairs daily IOC, CISA KEV, and signed rule-pack refresh. |
 
 **Platform support:**
@@ -256,7 +256,7 @@ Every campaign above has version-pinned IOCs in `compromised_versions.json`, det
 | VirusTotal + ClawHub | ClawHub signature scanning | Surface-level. Signature-based, not structural. No prompt injection detection, no taint tracking. |
 | Manual review | Reading code | Misses zero-width unicode, cross-file taint flows, tool description injection. |
 
-**repo-forensics:** 30 scanners. Zero dependencies. Fully offline. Runtime behavior prediction. Post-incident forensics. Built for the AI agent ecosystem.
+**repo-forensics:** 31 scanners. Zero dependencies. Fully offline. Runtime behavior prediction. Post-incident forensics. Built for the AI agent ecosystem.
 
 ---
 ## What It Catches
@@ -266,12 +266,12 @@ Every campaign above has version-pinned IOCs in `compromised_versions.json`, det
 </p>
 
 ---
-## The 30 Scanners
+## The 31 Scanners
 
 Each scanner targets a distinct attack surface. Together they cover the full threat landscape for AI agent code.
 
 <p align="center">
-  <img src="diagrams/scanner-map.svg" alt="30-scanner attack surface map showing all scanners organized by threat category" width="900"/>
+  <img src="diagrams/scanner-map.svg" alt="31-scanner attack surface map showing all scanners organized by threat category" width="900"/>
 </p>
 
 | Scanner | What It Detects | Approach |
@@ -284,7 +284,7 @@ Each scanner targets a distinct attack surface. Together they cover the full thr
 | **binary** | Executables disguised as images/text/docs, **audio steganography** (executable payloads in WAV/MP3/FLAC), **embedded PE detection** (polyglot files with MZ+PE at non-zero offset) | Magic number detection, audio data section analysis, PE signature validation |
 
 <details>
-<summary>Show all 30 scanners</summary>
+<summary>Show all 31 scanners</summary>
 
 | Scanner | What It Detects | Approach |
 |---------|----------------|----------|
@@ -312,6 +312,7 @@ Each scanner targets a distinct attack surface. Together they cover the full thr
 | **yara** | Curated malware, webshell, cryptominer, and hacktool signatures (11 hand-authored rules across 4 families). Multi-string conjunctive conditions plus filesize bounds, so a match is a confirmed family indicator, not a single-token guess. `yara-python` is optional: when absent the scanner degrades to a capability gap (exit-neutral), so the core stays zero-dep and offline. Context-gated so a match on a real payload stays CRITICAL while the same bytes in docs, tests, or blocklists demote, no false-positive noise | YARA signature matching with `data/yara/{webshells,malware,cryptominers,hacktools}.yar`, per-file sha256 integrity in `data/yara/manifest.json`, evidence gating via the unified file-type and line-context classifier |
 | **runtime_floors** | Declared language runtimes with a known engine-level vulnerability (PHP2Shell, CVE-2026-109618 / CVE-2026-109619): Dockerfile `FROM php:` and docker-compose image tags on end-of-life or below-floor versions (CRITICAL, what actually deploys), composer.json/lock `php` constraints that cannot resolve to a patched release (HIGH), `config.platform.php` / `platform-overrides` pins (LOW/MEDIUM), and setup-php workflow pins (LOW/MEDIUM) | Floors are data (`data/runtime_floors.json`, keyed by advisory), so the next engine-level event is a data edit; constraints are reduced to version intervals and stay silent whenever a patched or newer release is admissible; `ARG`-resolved Docker tags; vendored `vendor/**/composer.*` metadata is skipped; every parser is linear-time |
 | **autoexec_configs** | Auto-executing repository configs for AI agents and dev/build tools: `hooks/hooks.json`, `.cursor/hooks.json`, `.codex/config.toml`, `.gemini/settings.json`, `pyproject.toml` (PEP 517 backends, hatch/poetry build hooks, URL build deps), `.npmrc` (`script-shell`, `onload-script`, `node-options`, `git`, `python`, `node-gyp`, `pnpmfile`), `.cargo/config(.toml)`, `.pre-commit-config.yaml/.yml`, and `.envrc` | Fail-closed stdlib JSON/TOML parsing with linear raw-text sweeps on parse errors or YAML, capped line lengths (10,000 chars), exact-hostname `urllib.parse` checks, case-insensitive target matching, and HIGH flags on symlinked or `.forensicsignore`-hidden configs |
+| **model_payloads** | Malicious ML model artifacts and inference templates: Python pickle opcode payloads (`.pkl`, `.pickle`, `.ckpt`, and pickle members inside `.pt`/`.pth` zip archives) resolving `GLOBAL`/`STACK_GLOBAL`/`INST` to `os`, `posix`, `nt`, `subprocess`, `builtins` (`eval`/`exec`/`__import__`/`getattr`), `socket`, `webbrowser`, or `runpy` (CRITICAL); `tokenizer_config.json` `chat_template` Jinja2 SSTI dunder/gadget traversals (CRITICAL) and prompt-injection backdoors (HIGH) | Static-only `pickletools.genops` opcode walk with lightweight stack and memo tracking (never unpickles, never imports torch), bounded file/opcode/member/time budgets |
 
 </details>
 
@@ -639,7 +640,7 @@ Writes three hooks to `~/.cursor/hooks.json`:
 | Cursor event | What it does |
 |---|---|
 | `beforeShellExecution` | Blocks known-malicious installs and pipe-to-shell **before the command executes**. Fast IOC gate only (~18ms including interpreter startup; the detection itself is microseconds). |
-| `afterShellExecution` | Targeted 21-scanner audit of what was just installed or cloned. Observe-only — it never gates execution. |
+| `afterShellExecution` | Targeted 22-scanner audit of what was just installed or cloned. Observe-only — it never gates execution. |
 | `sessionStart` | Baseline diff of plugins/skills/MCP servers, plus threat-feed refresh. Cursor does not always dispatch this in cloud contexts, so the blocking hook bootstraps the refresh daemon too, behind a once-per-session latch. |
 
 The installer merges rather than overwrites: existing non-repo-forensics hooks

@@ -3006,7 +3006,7 @@ def run_targeted_scan(repo_path):
         'scan_bytecode.py',
         'scan_dead_anchors.py',
         'scan_yara.py', 'scan_git_config.py',
-        'scan_autoexec_configs.py',
+        'scan_autoexec_configs.py', 'scan_model_payloads.py',
     ]
 
     from concurrent.futures import ThreadPoolExecutor, as_completed

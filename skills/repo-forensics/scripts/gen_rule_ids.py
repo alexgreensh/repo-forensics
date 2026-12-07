@@ -73,6 +73,9 @@ _SCANNER_ABBREV = {
     # autoexec_configs emits structural findings without *_PATTERNS tables;
     # registered for namespace completeness alongside its AE-* rows in rule_ids.csv.
     "scan_autoexec_configs.py": "AE",
+    # model_payloads emits pickle-opcode and chat_template findings without
+    # *_PATTERNS tables; registered alongside its MP-* rows in rule_ids.csv.
+    "scan_model_payloads.py": "MP",
 }
 
 # Table-name fragment -> CATEGORY abbreviation. First matching fragment wins.
