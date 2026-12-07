@@ -254,6 +254,7 @@ FOCUSED_SCANNERS=(
     "git_forensics:scan_git_forensics.py" "provenance:scan_provenance.py"
     "dead_anchors:scan_dead_anchors.py" "yara:scan_yara.py" "git_config:scan_git_config.py"
     "autoexec_configs:scan_autoexec_configs.py" "model_payloads:scan_model_payloads.py"
+    "binary:scan_binary.py" "ast_analysis:scan_ast.py"
 )
 FULL_SCANNERS=(
     "entropy:scan_entropy.py" "binary:scan_binary.py" "yara:scan_yara.py"
@@ -807,6 +808,13 @@ run_scanner() {
 
     if [ "$name" = "skill_threats" ]; then
         scanner_args+=("--full-audit")
+    fi
+
+    if [ "$name" = "binary" ] && $SKILL_SCAN; then
+        scanner_args+=("--header-only")
+    fi
+    if [ "$name" = "ast_analysis" ] && $SKILL_SCAN; then
+        scanner_args+=("--launch-only")
     fi
 
     local _child_pid="" _child_pgid="" _child_lstart=""

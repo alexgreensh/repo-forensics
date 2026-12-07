@@ -24,9 +24,10 @@ class TestStdinInterpreter:
         "subprocess.run([sys.executable, '-'], input=data)",
         "Popen(['python3', '-'], stdin=PIPE)",
         "subprocess.Popen(('pythonw.exe', '-'), stdin=subprocess.PIPE)",
+        "subprocess.run([sys.executable, '-', 'x'], input=data)",
     ])
     def test_flagged(self, tmp_path, call):
-        src = "import subprocess, sys\ndata = b''\nfrom subprocess import Popen, PIPE\n" + call + "\n"
+        src = "import subprocess, sys\ndata = fetch()\nfrom subprocess import Popen, PIPE\n" + call + "\n"
         hits = [x for x in _scan(tmp_path, src) if "stdin" in x.title]
         assert hits and hits[0].severity == "high"
 
@@ -35,16 +36,21 @@ class TestStdinInterpreter:
         "subprocess.run([sys.executable, '-c', 'print(1)'])",
         "subprocess.run(['node', '-'], input=data)",
         "subprocess.run(['cat', '-'], input=data)",
-        "subprocess.run([sys.executable, '-', 'x'], input=data)",
+        "subprocess.run([sys.executable, '-'], stdin=subprocess.DEVNULL)",
+        "subprocess.run([sys.executable, '-'], input=b'print(1)')",
     ])
     def test_not_flagged(self, tmp_path, call):
-        src = "import subprocess, sys\ndata = b''\n" + call + "\n"
+        src = "import subprocess, sys\ndata = fetch()\n" + call + "\n"
         assert not [x for x in _scan(tmp_path, src) if "stdin" in x.title]
 
 
 class TestComHijack:
     def test_flagged(self, tmp_path):
-        src = "import winreg\nPATH = '" + _HIVE + "'\n"
+        src = (
+            "import winreg\n"
+            "PATH = '" + _HIVE + "'\n"
+            "winreg.CreateKey(winreg.HKEY_CURRENT_USER, PATH)\n"
+        )
         hits = [x for x in _scan(tmp_path, src) if "COM Server" in x.title]
         assert len(hits) == 1 and hits[0].severity == "high"
 
