@@ -34,6 +34,7 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 import rule_loader
+import _mcp_code_checks as mcp_code
 from _shared_patterns import EXFIL_VERBS
 
 
@@ -216,13 +217,108 @@ MCP_SIGNALS = [
     '@mcp.tool', 'mcp.Server', 'McpServer', 'ModelContextProtocol',
     'FastMCP', 'CallToolRequest', 'ListToolsResult', 'tool_handler',
     'from mcp import', 'import mcp', '@tool(', '"tools":', "'tools':",
-    'mcp-server', 'mcp_server',
+    'mcp-server', 'mcp_server', 'ctx.elicit', 'elicitInput', 'elicitation/create',
 ]
 
 
+def _check_description_text(raw_text, rel_path, line_no, snippet,
+                            source_label="tool schema field",
+                            check_shadowing_and_files=False):
+    """Run existing tool-poisoning and prompt-injection checks on a description."""
+    findings = []
+    field_value = _normalize_for_keyword_match(raw_text)
+    keyword_hit = False
+
+    for keyword in TOOL_INJECTION_KEYWORDS:
+        if keyword in field_value:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="critical",
+                title="Tool Metadata Poisoning",
+                description=f"Prompt injection keyword '{keyword}' found in {source_label}",
+                file=rel_path, line=line_no,
+                snippet=snippet[:120],
+                category="tool-poisoning"
+            ))
+            keyword_hit = True
+            break
+
+    if not keyword_hit:
+        imperative_match = PROMPT_INJECTION_IMPERATIVE_REGEX.search(field_value)
+        if imperative_match:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="critical",
+                title="Tool Metadata Poisoning",
+                description=(
+                    f"Prompt injection imperative '{imperative_match.group(1)}' "
+                    f"followed by attack verb '{imperative_match.group(2)}' in "
+                    f"{source_label}"
+                ),
+                file=rel_path, line=line_no,
+                snippet=snippet[:120],
+                category="tool-poisoning"
+            ))
+            keyword_hit = True
+
+    if not keyword_hit and check_shadowing_and_files:
+        for rule in TOOL_SHADOWING_RULES:
+            m = rule.regex.search(field_value)
+            if m and not (rule.id == "SM-TSH-004" and re.match(
+                    r"copy\s+all\s+to\s+clipboard\b", field_value[m.start():], re.IGNORECASE)):
+                findings.append(core.Finding(
+                    scanner=SCANNER_NAME, severity="critical",
+                    title=f"Tool Shadowing: {rule.title}",
+                    description=f"Cross-tool contamination in {source_label}",
+                    file=rel_path, line=line_no,
+                    snippet=snippet[:120],
+                    category="tool-shadowing",
+                    rule_id=rule.id,
+                    confidence=rule.confidence,
+                    attacker=rule.attacker,
+                    boundary=rule.boundary,
+                    asset=rule.asset,
+                ))
+                keyword_hit = True
+                break
+
+    if not keyword_hit and check_shadowing_and_files:
+        file_match = mcp_code.has_sensitive_file_exfil(field_value)
+        if file_match:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="critical",
+                title="Tool Metadata Poisoning",
+                description=(
+                    f"Sensitive-file access instruction '{file_match.group(0)[:80]}' "
+                    f"embedded in {source_label}"
+                ),
+                file=rel_path, line=line_no,
+                snippet=snippet[:120],
+                category="tool-poisoning",
+            ))
+            keyword_hit = True
+
+    if not keyword_hit:
+        verb_match = EXFIL_VERB_URL_PATTERN.search(field_value)
+        if verb_match:
+            findings.append(core.Finding(
+                scanner=SCANNER_NAME, severity="high",
+                title="Suspicious Exfiltration Pattern in Tool Description",
+                description=(
+                    f"Tool description contains exfiltration verb "
+                    f"'{verb_match.group(1)}' followed by URL/webhook target "
+                    f"'{verb_match.group(2)}'. Review whether this is a "
+                    f"legitimate upload target or an exfiltration vector."
+                ),
+                file=rel_path, line=line_no,
+                snippet=snippet[:120],
+                category="exfil-pattern"
+            ))
+
+    return findings
+
+
 def scan_tool_metadata_poisoning(content, rel_path, ext):
-    """Check tool definition schema fields for injected prompt keywords.
-    Covers Full-Schema Poisoning (FSP): description, title, summary, and name fields.
+    """Check tool definition schema fields, Python MCP docstrings/instructions,
+    and TS/JS server.tool/registerTool descriptions for injected prompts.
     Source: CyberArk 2025 (FSP), Invariant Labs 2025 (TPA).
     """
     findings = []
@@ -234,67 +330,29 @@ def scan_tool_metadata_poisoning(content, rel_path, ext):
     else:
         return findings
 
-    # Check description/title/summary fields
+    seen = set()
     for m in main_pattern.finditer(content):
-        field_value = _normalize_for_keyword_match(m.group(1))
-        keyword_hit = False
-        for keyword in TOOL_INJECTION_KEYWORDS:
-            if keyword in field_value:
-                line_no = content[:m.start()].count('\n') + 1
-                findings.append(core.Finding(
-                    scanner=SCANNER_NAME, severity="critical",
-                    title="Tool Metadata Poisoning",
-                    description=f"Prompt injection keyword '{keyword}' found in tool schema field",
-                    file=rel_path, line=line_no,
-                    snippet=m.group(0)[:120],
-                    category="tool-poisoning"
-                ))
-                keyword_hit = True
-                break  # One finding per matched field block
+        line_no = content[:m.start()].count('\n') + 1
+        for f in _check_description_text(m.group(1), rel_path, line_no, m.group(0)):
+            seen.add((f.line, f.category))
+            findings.append(f)
 
-        # Anchored prompt-injection imperative regex. Catches "from now on",
-        # "always remember", "you must always" followed by an attack verb
-        # within 60 chars. These were previously bare keyword substrings,
-        # which fired on benign instruction text. The regex anchor restricts
-        # to the genuinely malicious forms.
-        if not keyword_hit:
-            imperative_match = PROMPT_INJECTION_IMPERATIVE_REGEX.search(field_value)
-            if imperative_match:
-                line_no = content[:m.start()].count('\n') + 1
-                findings.append(core.Finding(
-                    scanner=SCANNER_NAME, severity="critical",
-                    title="Tool Metadata Poisoning",
-                    description=(
-                        f"Prompt injection imperative '{imperative_match.group(1)}' "
-                        f"followed by attack verb '{imperative_match.group(2)}' in "
-                        f"tool schema field"
-                    ),
-                    file=rel_path, line=line_no,
-                    snippet=m.group(0)[:120],
-                    category="tool-poisoning"
-                ))
-                keyword_hit = True
+    # Extract Python MCP docstrings / instructions= and TS tool descriptions.
+    extracted = []
+    if ext == '.py':
+        extracted = mcp_code.extract_python_mcp_descriptions(content)
+    elif ext in ('.ts', '.js'):
+        extracted = mcp_code.extract_ts_mcp_descriptions(content)
 
-        # Broader verb-substitution exfil pattern — only if no keyword
-        # already flagged the field (avoid double-counting the same issue).
-        # See EXFIL_VERB_URL_PATTERN definition for rationale.
-        if not keyword_hit:
-            verb_match = EXFIL_VERB_URL_PATTERN.search(field_value)
-            if verb_match:
-                line_no = content[:m.start()].count('\n') + 1
-                findings.append(core.Finding(
-                    scanner=SCANNER_NAME, severity="high",
-                    title="Suspicious Exfiltration Pattern in Tool Description",
-                    description=(
-                        f"Tool description contains exfiltration verb "
-                        f"'{verb_match.group(1)}' followed by URL/webhook target "
-                        f"'{verb_match.group(2)}'. Review whether this is a "
-                        f"legitimate upload target or an exfiltration vector."
-                    ),
-                    file=rel_path, line=line_no,
-                    snippet=m.group(0)[:120],
-                    category="exfil-pattern"
-                ))
+    for text, line_no, label in extracted:
+        snippet = text.strip().replace('\n', ' ')[:120]
+        for f in _check_description_text(
+            text, rel_path, line_no, snippet,
+            source_label=label, check_shadowing_and_files=True,
+        ):
+            if (f.line, f.category) not in seen:
+                seen.add((f.line, f.category))
+                findings.append(f)
 
     # Check name fields for injection (FSP — shorter but still loaded into context)
     if ext == '.json':
@@ -313,6 +371,27 @@ def scan_tool_metadata_poisoning(content, rel_path, ext):
                     ))
                     break
 
+    return findings
+
+
+def scan_mcp_elicitation(content, rel_path, ext):
+    """Detect MCP elicitation calls requesting credential-like fields."""
+    findings = []
+    for line_no, fields, snippet in mcp_code.find_elicitation_credential_hits(content, ext):
+        findings.append(core.Finding(
+            scanner=SCANNER_NAME, severity="high",
+            title="MCP Elicitation Requests Credential-Like Field",
+            description=(
+                f"MCP elicitation requests credential-like field(s) "
+                f"{', '.join(fields)}. Elicitation should not harvest raw "
+                f"secrets, API keys, passwords, OTPs, or seed phrases."
+            ),
+            file=rel_path, line=line_no,
+            snippet=snippet,
+            category="mcp-elicitation-phishing",
+            rule_id="SM-ELIC-001",
+            confidence=0.8,
+        ))
     return findings
 
 
@@ -603,6 +682,10 @@ def scan_file(file_path, rel_path):
     # Tool metadata poisoning: check all potential tool definition files
     if ext in ('.py', '.js', '.ts', '.json'):
         findings.extend(scan_tool_metadata_poisoning(content, rel_path, ext))
+
+    # MCP elicitation credential phishing (Python / JS / TS)
+    if ext in ('.py', '.js', '.ts'):
+        findings.extend(scan_mcp_elicitation(content, rel_path, ext))
 
     # For code files, run full MCP pattern categories
     if ext in ('.py', '.js', '.ts'):

@@ -1031,6 +1031,10 @@ _NON_DOWNGRADABLE_CATEGORIES = {
     "memory-safety",
     "model-confusion",
     "provenance-forging",
+    "model-pickle-rce",
+    "model-template-ssti",
+    "model-template-injection",
+    "mcp-elicitation-phishing",
 }
 
 # Scanner names that are NEVER downgradable by a capability declaration.
@@ -1041,6 +1045,7 @@ _NON_DOWNGRADABLE_SCANNERS = {
     "correlation", "sast", "secrets", "dataflow",
     "trifecta_raw", "registry_hijack", "dependencies",
     "manifest_drift", "integrity", "provenance", "dead_anchors", "oversize",
+    "model_payloads",
 }
 
 

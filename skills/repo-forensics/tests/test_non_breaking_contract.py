@@ -100,6 +100,8 @@ EXPECTED_BASE_SCANNER_NAMES = {
     # hooks, Codex/Gemini configs, PEP 517 in-tree backends, .npmrc exec keys,
     # Cargo config, pre-commit local hooks, direnv .envrc).
     "autoexec_configs",
+    # 2026-12 static ML model pickle opcode & tokenizer chat_template scanner.
+    "model_payloads",
 }
 
 # Synthetic scanner entries injected by aggregate_json.py AFTER the real
