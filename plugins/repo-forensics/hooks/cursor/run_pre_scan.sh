@@ -296,6 +296,7 @@ _critical_file_tampered() {
         "scripts/forensics_core.py|$sd/scripts/forensics_core.py" \
         "scripts/rule_loader.py|$sd/scripts/rule_loader.py" \
         "scripts/safe_cache.py|$sd/scripts/safe_cache.py" \
+        "scripts/_redact.py|$sd/scripts/_redact.py" \
         "scripts/_ed25519.py|$sd/scripts/_ed25519.py" \
         "scripts/pypi_pins.py|$sd/scripts/pypi_pins.py" \
         "scripts/_cursor_scope.py|$sd/scripts/_cursor_scope.py" \
