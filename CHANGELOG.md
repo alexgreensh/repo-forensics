@@ -12,6 +12,7 @@ All notable changes to repo-forensics. Versions follow semver.
 - Executables posing as AI model files, miner-marked binaries and launch-time payload staging are flagged (#96, #98).
 
 ### Fixed
+- A scanned repo's own `.forensicsignore` can no longer hide its skills, agent rules, hooks, MCP or install configs. They are always scanned, and an attempt to hide them is reported. Ignored auto-executing configs are now flagged and scanned too.
 - Adding the marketplace on claude.ai no longer fails validation (#102, #103).
 - Files padded to run out the scan clock now get a visible "scan incomplete" warning instead of a clean result, and hostile 1 MB skill files that used to stall the scan past 20 seconds now finish in under 3, with no lost detections.
 - Installs now verify every packaged file, including the forensify skill, in both the source and plugin layouts.
