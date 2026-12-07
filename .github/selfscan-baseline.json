@@ -6,6 +6,7 @@
   ],
   "findings": {
     "agent_skills|Memory + Network co-occurrence: exfiltration risk (Memory Heist, July 2026)|plugins/repo-forensics/skills/forensify/SKILL.md|high": 1,
+    "autoexec_configs|Plugin Hooks: Auto-Executing Config Hidden by .forensicsignore|plugins/repo-forensics/hooks/hooks.json|high": 1,
     "autoexec_configs|Plugin Hooks: Hook Command|hooks/hooks.json|high": 1,
     "correlation|Lethal Trifecta (exec + network + credential read)|skills/repo-forensics/SKILL.md|critical": 1,
     "correlation|Obfuscated Code Execution|skills/repo-forensics/scripts/refresh_controller.py|high": 1,
