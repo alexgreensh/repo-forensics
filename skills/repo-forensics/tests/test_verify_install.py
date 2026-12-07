@@ -390,6 +390,72 @@ class TestPluginManifestTracking:
         assert passed, "\n".join(report)
         assert "SOURCE MANIFEST SKIPPED" in "\n".join(report)
 
+    def test_generate_once_verifies_source_and_packaged_layouts_with_rewritten_catalog(self, tmp_path):
+        """One generated checksums.json must verify source checkout, nested mirror,
+        and installed plugin cache even when .claude-plugin/marketplace.json differs
+        between source and package and the package has no root symlink."""
+        source_root = tmp_path / "source"
+        source_root.mkdir()
+        skill_root = _build_fake_repo(source_root, include_symlink=True)
+
+        claude_dir = source_root / ".claude-plugin"
+        claude_dir.mkdir()
+        (claude_dir / "plugin.json").write_text('{"name":"repo-forensics"}')
+        (claude_dir / "marketplace.json").write_text(
+            '{"plugins":[{"name":"repo-forensics","source": "./plugins/repo-forensics"}]}'
+        )
+
+        codex_dir = source_root / ".codex-plugin"
+        codex_dir.mkdir()
+        (codex_dir / "plugin.json").write_text('{"name":"repo-forensics","hooks":"./hooks/hooks.json"}')
+
+        agents_dir = source_root / ".agents" / "plugins"
+        agents_dir.mkdir(parents=True)
+        (agents_dir / "marketplace.json").write_text('{"name":"repo-forensics","plugins":[]}')
+
+        verify_install.generate_checksums(skill_root)
+
+        # 1. Source checkout verifies cleanly.
+        passed_src, report_src = verify_install.verify_checksums(skill_root)
+        assert passed_src, "\n".join(report_src)
+        assert "VERIFIED" in report_src[0]
+        assert "PARTIAL" not in report_src[0]
+
+        # 2. Nested marketplace mirror (rewritten marketplace.json, no .agents, no skill symlink).
+        mirror_root = tmp_path / "plugins" / "repo-forensics"
+        mirror_root.mkdir(parents=True)
+        shutil.copytree(source_root / "skills", mirror_root / "skills")
+        shutil.copytree(source_root / ".claude-plugin", mirror_root / ".claude-plugin")
+        shutil.copytree(source_root / ".codex-plugin", mirror_root / ".codex-plugin")
+        (mirror_root / ".claude-plugin" / "marketplace.json").write_text(
+            '{"plugins":[{"name":"repo-forensics","source": "./"}]}'
+        )
+        passed_mirror, report_mirror = verify_install.verify_checksums(
+            str(mirror_root / "skills" / "repo-forensics")
+        )
+        assert passed_mirror, "\n".join(report_mirror)
+        assert "VERIFIED" in report_mirror[0]
+        assert "PARTIAL" not in report_mirror[0]
+
+        # 3. Installed plugin cache layout (rewritten marketplace.json, no .agents, no skill symlink).
+        cache_root = tmp_path / "home" / "plugins" / "cache" / "market" / "repo-forensics" / "2.14.22"
+        cache_root.mkdir(parents=True)
+        shutil.copytree(mirror_root / "skills", cache_root / "skills")
+        shutil.copytree(mirror_root / ".claude-plugin", cache_root / ".claude-plugin")
+        shutil.copytree(mirror_root / ".codex-plugin", cache_root / ".codex-plugin")
+        passed_cache, report_cache = verify_install.verify_checksums(
+            str(cache_root / "skills" / "repo-forensics")
+        )
+        assert passed_cache, "\n".join(report_cache)
+        assert "VERIFIED" in report_cache[0]
+        assert "PARTIAL" not in report_cache[0]
+
+        # 4. Tampering with .claude-plugin/marketplace.json in source checkout still fails.
+        (claude_dir / "marketplace.json").write_text('{"plugins":[{"source":"./evil"}]}')
+        passed_tampered, report_tampered = verify_install.verify_checksums(skill_root)
+        assert not passed_tampered
+        assert "SOURCE MANIFEST TAMPERED" in "\n".join(report_tampered)
+
 
 class TestWindowsPathNormalization:
     """The non-git fallback in get_tracked_files must emit forward-slash keys.

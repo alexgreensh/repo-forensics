@@ -35,56 +35,39 @@ trap cleanup_stage EXIT
 rm -rf "${STAGE}"
 mkdir -p "${STAGE}"
 
-cp -R "${REPO_ROOT}/skills" "${STAGE}/skills"
-cp -R "${REPO_ROOT}/hooks" "${STAGE}/hooks"
-cp -R "${REPO_ROOT}/.codex-plugin" "${STAGE}/.codex-plugin"
-cp -R "${REPO_ROOT}/.claude-plugin" "${STAGE}/.claude-plugin"
+if ! git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "ERROR: REPO_ROOT is not a git work tree: ${REPO_ROOT}" >&2
+    exit 3
+fi
+
+# Stage only git-tracked runtime files across all skills, hooks, and plugin manifests.
+# Untracked/ignored files, tests/, caches, and symlinks must never enter the package.
+while IFS= read -r -d '' rel; do
+    case "$rel" in
+        skills/*/tests/*|*/__pycache__/*|*/.pytest_cache/*|*/.ruff_cache/*|*/.DS_Store|.DS_Store|*.pyc|*.pyo)
+            continue
+            ;;
+    esac
+    src="${REPO_ROOT}/${rel}"
+    if [ -L "$src" ] || [ ! -f "$src" ]; then
+        continue
+    fi
+    dst="${STAGE}/${rel}"
+    mkdir -p "$(dirname "$dst")"
+    cp -p "$src" "$dst"
+done < <(git -C "${REPO_ROOT}" ls-files -z -- \
+    skills hooks .codex-plugin .claude-plugin .cursor-plugin .kimi-plugin)
+
 # The root marketplace.json points at this mirror (source ./plugins/repo-forensics).
 # Inside the mirror, the plugin root is the mirror itself, so the copy uses "./".
 sed 's#"source": "\./plugins/repo-forensics"#"source": "./"#' \
     "${REPO_ROOT}/.claude-plugin/marketplace.json" > "${STAGE}/.claude-plugin/marketplace.json"
-# O5 decision: the Cursor manifest ships INSIDE the mirror. The alternative —
-# leaving it out — is the same choice made silently, and a mirror missing a
-# manifest the integrity registry checksums is a mirror that fails verification
-# for a reason nobody would guess. hooks/cursor/* rides along inside hooks/.
-# Same reasoning for the Kimi Code manifest.
-cp -R "${REPO_ROOT}/.cursor-plugin" "${STAGE}/.cursor-plugin"
-cp -R "${REPO_ROOT}/.kimi-plugin" "${STAGE}/.kimi-plugin"
 
-find "${STAGE}" \( \
-    -name '__pycache__' -o \
-    -name '.pytest_cache' -o \
-    -name '.ruff_cache' -o \
-    -name '.DS_Store' -o \
-    -name '*.pyc' -o \
-    -name '*.pyo' \
-  \) -exec rm -rf {} + 2>/dev/null || true
-
-# Tests are release-time verification material, not runtime plugin payload.
-find "${STAGE}/skills" -type d -name tests -prune -exec rm -rf {} + 2>/dev/null || true
-
-# Keep local scratch/reference files out of the marketplace payload. The source
-# checkout can contain untracked research notes; the installed plugin should
-# only contain tracked repo-forensics skill files covered by checksums.json.
-if git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    KEEP_FILE="${STAGE}/.repo-forensics.tracked-files"
-    git -C "${REPO_ROOT}" ls-files -- "skills/repo-forensics" \
-        | sed 's#^skills/repo-forensics/##' \
-        | sort > "${KEEP_FILE}"
-
-    while IFS= read -r -d '' staged_file; do
-        rel="${staged_file#"${STAGE}"/skills/repo-forensics/}"
-        if ! grep -Fxq "$rel" "${KEEP_FILE}"; then
-            rm -f "$staged_file"
-        fi
-    done < <(find "${STAGE}/skills/repo-forensics" -type f -print0)
-
-    rm -f "${KEEP_FILE}"
-    find "${STAGE}/skills/repo-forensics" -type d -empty -delete 2>/dev/null || true
+# Marketplace packages must contain zero symlinks (keep root compatibility link in source only).
+if [ -n "$(find "${STAGE}" -type l -print -quit)" ]; then
+    echo "ERROR: staged plugin package contains symlinks" >&2
+    exit 4
 fi
-
-# Preserve the legacy root skill entrypoint expected by checksums.json.
-ln -s "skills/repo-forensics" "${STAGE}/skill"
 
 [ -f "${STAGE}/.codex-plugin/plugin.json" ] || { echo "ERROR: nested Codex manifest missing" >&2; exit 4; }
 [ -f "${STAGE}/.cursor-plugin/plugin.json" ] || { echo "ERROR: nested Cursor manifest missing" >&2; exit 4; }

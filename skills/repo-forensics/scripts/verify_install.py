@@ -21,7 +21,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forensics_core as core
 
 sha256_file = core.sha256_file
-SOURCE_ONLY_MANIFEST_FILES = {".agents/plugins/marketplace.json"}
+SOURCE_ONLY_MANIFEST_FILES = {
+    ".agents/plugins/marketplace.json",
+    ".claude-plugin/marketplace.json",
+}
 
 
 def get_skill_root():
@@ -47,7 +50,7 @@ def is_plugin_cache_layout(repo_root):
     """Return True when repo_root is an installed agent plugin cache payload."""
     parts = os.path.realpath(repo_root).split(os.sep)
     return any(
-        parts[i] == "plugins" and i + 1 < len(parts) and parts[i + 1] == "cache"
+        parts[i] == "plugins" and i + 1 < len(parts) and parts[i + 1] in ("cache", "managed")
         for i in range(len(parts))
     )
 
@@ -139,23 +142,28 @@ def get_tracked_runtime_manifest_files(repo_root):
             if not os.path.isfile(full_path):
                 continue
             if entry.endswith('.json'):
-                tracked.append(f"{dirname}/{entry}")
+                rel = f"{dirname}/{entry}"
+                if rel in SOURCE_ONLY_MANIFEST_FILES:
+                    continue
+                tracked.append(rel)
 
     return tracked
 
 
 def get_tracked_source_manifest_files(repo_root):
-    """Get source-checkout-only marketplace manifests.
+    """Get source-checkout-only marketplace catalogs.
 
-    Codex discovers local marketplaces from .agents/plugins/marketplace.json in
-    the source checkout, but installed plugin cache payloads do not retain that
-    catalog. Track it for release/source verification without making installed
-    Codex cache verification fail on a file that is not runtime payload.
+    Source checkouts carry marketplace catalogs that either do not ship in
+    installed plugin caches (.agents/plugins/marketplace.json) or are rewritten
+    for the nested mirror (.claude-plugin/marketplace.json). Track them under
+    repo_source_manifests so source checkouts verify them while packaged
+    layouts skip them instead of failing on legitimate layout differences.
     """
     tracked = []
-    agents_marketplace = os.path.join(repo_root, ".agents", "plugins", "marketplace.json")
-    if os.path.isfile(agents_marketplace):
-        tracked.append(".agents/plugins/marketplace.json")
+    for rel in sorted(SOURCE_ONLY_MANIFEST_FILES):
+        full_path = os.path.join(repo_root, *rel.split("/"))
+        if os.path.isfile(full_path):
+            tracked.append(rel)
     return tracked
 
 
@@ -396,6 +404,7 @@ def verify_checksums(skill_root):
     repo_root = get_repo_root(skill_root)
     repo_root_real = os.path.realpath(repo_root)
     plugin_cache_layout = is_plugin_cache_layout(repo_root)
+    package_layout = plugin_cache_layout or is_marketplace_mirror_layout(repo_root)
     tampered_hooks = []
     missing_hooks = []
     for rel, expected_hash in expected_hooks.items():
@@ -441,11 +450,11 @@ def verify_checksums(skill_root):
 
     for name, expected_target in expected_symlinks.items():
         if name not in current_symlinks:
-            if plugin_cache_layout:
+            if package_layout:
                 skipped_symlinks.append(name)
                 report.append(
                     f"  SYMLINK SKIPPED: {name} "
-                    "(agent plugin cache layout does not preserve root compatibility symlinks)"
+                    "(plugin package layout does not preserve root compatibility symlinks)"
                 )
                 continue
             missing_symlinks.append(name)
@@ -496,6 +505,13 @@ def verify_checksums(skill_root):
     missing_source_manifests = []
     skipped_source_manifests = []
     for rel, expected_hash in expected_source_manifests.items():
+        if package_layout:
+            skipped_source_manifests.append(rel)
+            report.append(
+                f"  SOURCE MANIFEST SKIPPED: {rel} "
+                "(plugin package layout does not verify source marketplace catalogs)"
+            )
+            continue
         fp = os.path.realpath(os.path.join(repo_root, rel))
         if not fp.startswith(repo_root_real + os.sep):
             tampered_source_manifests.append(rel)
@@ -503,13 +519,6 @@ def verify_checksums(skill_root):
             continue
         actual_hash = sha256_file(fp)
         if actual_hash is None:
-            if plugin_cache_layout or is_marketplace_mirror_layout(repo_root):
-                skipped_source_manifests.append(rel)
-                report.append(
-                    f"  SOURCE MANIFEST SKIPPED: {rel} "
-                    "(plugin package layout does not include source marketplace catalogs)"
-                )
-                continue
             missing_source_manifests.append(rel)
             report.append(f"  SOURCE MANIFEST MISSING: {rel} (not found on disk)")
             continue

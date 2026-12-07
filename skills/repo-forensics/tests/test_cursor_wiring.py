@@ -262,7 +262,10 @@ class TestNudgeCrossLeak:
         result = self._run(script, env)
 
         assert result.returncode == 0
-        assert "cursor_install.py --verify" in result.stdout
+        assert "verify_install.py" in result.stdout
+        assert "--verify" in result.stdout
+        assert "beforeShellExecution" in result.stdout
+        assert "cursor_install.py" not in result.stdout
         assert (home / ".cursor" / "repo-forensics" / ".marketplace-nudge-shown").is_file()
 
     def test_cursor_nudge_does_not_leak_into_other_platforms(self, tmp_path):
@@ -294,6 +297,8 @@ class TestNudgeCrossLeak:
         result = self._run(script, env)
 
         assert "Enable auto-update" in result.stdout
+        assert "beforeShellExecution" not in result.stdout
+        assert "verify_install.py" not in result.stdout
         assert "cursor_install.py" not in result.stdout
 
 
