@@ -156,8 +156,9 @@ def scan_frontmatter(repo_path):
             "SKILL.md frontmatter has no 'name' field.", "SKILL.md", 1, fm_text[:120], "frontmatter"))
     if not fields.get('author'):
         # Note: 'author' is not an official OpenClaw frontmatter field (identity comes from
-        # ClawHub account), but unattributed skills in the wild are a supply-chain signal.
-        findings.append(_F(SCANNER_NAME, "medium", "Missing skill author in frontmatter (unattributed skill)",
+        # ClawHub account). A missing author is a weak provenance hint, so it is reported at
+        # LOW: on its own it must not move a skill with no other findings out of a clean verdict.
+        findings.append(_F(SCANNER_NAME, "low", "Missing skill author in frontmatter (unattributed skill)",
             "No author field in frontmatter. In OpenClaw, author comes from ClawHub account, but standalone skills should declare authorship.",
             "SKILL.md", 1, fm_text[:120], "frontmatter"))
     if 'triggers' in fields:
