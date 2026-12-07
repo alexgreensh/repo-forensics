@@ -52,9 +52,17 @@ jobs:
 
       - name: Refuse to publish files that fail our own signature check
         run: |
-          cd skills/repo-forensics
-          python3 scripts/verify_install.py --verify-signature
-          python3 scripts/verify_install.py --verify
+          scripts/sync_codex_marketplace_plugin.sh --check
+          cmp -s skills/repo-forensics/checksums.json plugins/repo-forensics/skills/repo-forensics/checksums.json
+          cmp -s skills/repo-forensics/checksums.json.sig plugins/repo-forensics/skills/repo-forensics/checksums.json.sig
+          for verifier in \
+            skills/repo-forensics/scripts/verify_install.py \
+            plugins/repo-forensics/skills/repo-forensics/scripts/verify_install.py; do
+            PYTHONDONTWRITEBYTECODE=1 python3 "$verifier" --verify-signature
+            out="$(PYTHONDONTWRITEBYTECODE=1 python3 "$verifier" --verify)"
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | grep -q '^\[+\] VERIFIED:' || { echo "::error::$verifier did not report VERIFIED"; exit 1; }
+          done
 
       - name: Build the release files
         run: |

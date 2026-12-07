@@ -15,6 +15,7 @@ Created by Alex Greenshpun
 
 import hashlib
 import os
+import posixpath
 import stat
 import sys
 import json
@@ -81,45 +82,61 @@ def _path_has_symlink_component(base_dir, rel_parts):
     return False
 
 
-def get_tracked_package_manifest_checksums(repo_root):
-    """Compute SHA-256 hashes for package-rewritten catalogs.
+def rewrite_package_catalog_bytes(raw_bytes, package_root=None):
+    """Rewrite parsed JSON plugin source paths for the nested package layout.
 
-    Prefers the staged/synced mirror under plugins/repo-forensics/ so one
-    --generate run covers both source and packaged catalogs directly from the
-    files produced by sync_codex_marketplace_plugin.sh. Falls back to applying
-    the same deterministic rewrite when the mirror has not been synced yet.
+    Returns canonical UTF-8 JSON bytes matching sync_codex_marketplace_plugin.sh.
+    When package_root is provided, asserts every rewritten source resolves to an
+    existing directory inside package_root with no symlink components.
     """
+    data = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("plugins"), list) or not data["plugins"]:
+        raise ValueError("marketplace.json must contain a non-empty 'plugins' list")
+    pkg_real = os.path.realpath(package_root) if package_root is not None else None
+    for plugin in data["plugins"]:
+        if not isinstance(plugin, dict) or not isinstance(plugin.get("source"), str):
+            raise ValueError("each plugin entry must have a string 'source' field")
+        raw_src = plugin["source"]
+        norm = posixpath.normpath(raw_src)
+        if norm == "plugins/repo-forensics" or norm == ".":
+            new_src = "./"
+        elif norm.startswith("plugins/repo-forensics/"):
+            new_src = "./" + norm[len("plugins/repo-forensics/"):]
+        else:
+            new_src = raw_src
+        plugin["source"] = new_src
+        if pkg_real is not None:
+            if posixpath.isabs(new_src):
+                raise ValueError(f"package catalog source must be relative: {new_src!r}")
+            rel_norm = posixpath.normpath(new_src)
+            if rel_norm == ".." or rel_norm.startswith("../"):
+                raise ValueError(f"package catalog source escapes package root: {new_src!r}")
+            parts = [] if rel_norm == "." else rel_norm.split("/")
+            if parts and _path_has_symlink_component(package_root, parts):
+                raise ValueError(f"package catalog source traverses symlink: {new_src!r}")
+            dest = os.path.join(package_root, *parts) if parts else package_root
+            dest_real = os.path.realpath(dest)
+            if (dest_real != pkg_real and not dest_real.startswith(pkg_real + os.sep)) or not os.path.isdir(dest):
+                raise ValueError(f"package catalog source destination missing inside package: {new_src!r}")
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def get_tracked_package_manifest_checksums(repo_root):
+    """Derive package catalog SHA-256 hashes from source catalogs via the same
+    JSON transformation that sync_codex_marketplace_plugin.sh applies."""
     repo_root_real = os.path.realpath(repo_root)
     checksums = {}
     for rel in sorted(PACKAGE_REWRITTEN_MANIFEST_FILES):
         rel_parts = rel.split("/")
-        mirror_parts = ["plugins", "repo-forensics"] + rel_parts
-        mirror_path = os.path.join(repo_root, *mirror_parts)
-        if (
-            os.path.isfile(mirror_path)
-            and not _path_has_symlink_component(repo_root, mirror_parts)
-            and os.path.realpath(mirror_path).startswith(repo_root_real + os.sep)
-        ):
-            digest = sha256_file(mirror_path)
-            if digest is not None:
-                checksums[rel] = digest
-                continue
-
         src_path = os.path.join(repo_root, *rel_parts)
         if (
             os.path.isfile(src_path)
             and not _path_has_symlink_component(repo_root, rel_parts)
             and os.path.realpath(src_path).startswith(repo_root_real + os.sep)
         ):
-            try:
-                with open(src_path, "rb") as fh:
-                    raw = fh.read()
-            except OSError:
-                continue
-            rewritten = raw.replace(
-                b'"source": "./plugins/repo-forensics"',
-                b'"source": "./"',
-            )
+            with open(src_path, "rb") as fh:
+                raw = fh.read()
+            rewritten = rewrite_package_catalog_bytes(raw)
             checksums[rel] = hashlib.sha256(rewritten).hexdigest()
     return checksums
 
@@ -149,10 +166,12 @@ def get_tracked_sibling_skill_files(repo_root, skill_root):
 
         used_git = False
         try:
-            result = core.run_git_hardened(sibling_dir, 'ls-files', '--cached', timeout=5)
-            if result is not None and result.returncode == 0 and result.stdout.strip():
+            result = core.run_git_hardened(sibling_dir, 'ls-files', '--cached', '-z', timeout=5)
+            if result is not None and result.returncode == 0 and result.stdout:
                 used_git = True
-                for rel in result.stdout.strip().splitlines():
+                for rel in result.stdout.split('\0'):
+                    if not rel:
+                        continue
                     parts = rel.replace(os.sep, "/").split("/")
                     if any(p in skip_dirs for p in parts[:-1]):
                         continue
@@ -331,6 +350,42 @@ def get_tracked_symlinks(repo_root, skill_root):
     return symlinks
 
 
+def get_git_tracked_symlinks(repo_root, skill_root):
+    """Read root-level mode-120000 symlinks pointing into skill_root from Git's index.
+
+    Ensures --generate retains canonical link requirements even on checkouts
+    that materialized symlinks as plain files (e.g. core.symlinks=false).
+    """
+    if not os.path.isdir(repo_root):
+        return {}
+    top = core.run_git_hardened(repo_root, 'rev-parse', '--show-toplevel', timeout=5)
+    if top is None or top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(repo_root):
+        return {}
+    res = core.run_git_hardened(repo_root, 'ls-files', '-s', '-z', timeout=5)
+    if res is None or res.returncode != 0 or not res.stdout:
+        return {}
+    skill_root_real = os.path.realpath(skill_root)
+    symlinks = {}
+    for entry in res.stdout.split('\0'):
+        if not entry or '\t' not in entry:
+            continue
+        meta, rel = entry.split('\t', 1)
+        if '/' in rel:
+            continue
+        parts = meta.split()
+        if len(parts) < 3 or parts[0] != '120000' or parts[2] != '0':
+            continue
+        blob = core.run_git_hardened(repo_root, 'cat-file', 'blob', parts[1], timeout=5)
+        if blob is None or blob.returncode != 0:
+            continue
+        target = _portable_link(blob.stdout)
+        resolved = os.path.realpath(os.path.join(repo_root, *target.split('/')))
+        if resolved != skill_root_real and not resolved.startswith(skill_root_real + os.sep):
+            continue
+        symlinks[rel] = target
+    return symlinks
+
+
 def _portable_link(target, sep=None):
     """Symlink targets are recorded with '/'. Windows reads them back with
     backslashes, which would look like a retargeted link on every Windows
@@ -351,17 +406,19 @@ def get_tracked_files(skill_root):
     # core.fsmonitor, an exec-capable config key that a hostile tree could set
     # to run code during verification.
     try:
-        result = core.run_git_hardened(skill_root, 'ls-files', '--cached', timeout=5)
-        if result is not None and result.returncode == 0 and result.stdout.strip():
+        result = core.run_git_hardened(skill_root, 'ls-files', '--cached', '-z', timeout=5)
+        if result is not None and result.returncode == 0 and result.stdout:
             git_files = []
-            for rel in result.stdout.strip().splitlines():
+            for rel in result.stdout.split('\0'):
+                if not rel:
+                    continue
                 if any(rel.startswith(d + '/') or rel.startswith(d + os.sep) for d in skip_dirs):
                     continue
                 if os.path.basename(rel) in skip_files:
                     continue
                 if rel.endswith(('.pyc', '.pyo')):
                     continue
-                fp = os.path.join(skill_root, rel)
+                fp = os.path.join(skill_root, *rel.split('/'))
                 if os.path.islink(fp) or not os.path.isfile(fp):
                     continue
                 git_files.append(rel)
@@ -401,6 +458,7 @@ def generate_checksums(skill_root):
 
     repo_root = get_repo_root(skill_root)
     symlinks = get_tracked_symlinks(repo_root, skill_root)
+    symlinks.update(get_git_tracked_symlinks(repo_root, skill_root))
 
     # Hash repo-root hook scripts that the plugin manifest invokes. These
     # files live outside skill_root but are load-bearing — tampering would

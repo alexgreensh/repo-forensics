@@ -427,8 +427,11 @@ class TestPluginManifestTracking:
         shutil.copytree(source_root / "skills", mirror_root / "skills")
         shutil.copytree(source_root / ".claude-plugin", mirror_root / ".claude-plugin")
         shutil.copytree(source_root / ".codex-plugin", mirror_root / ".codex-plugin")
-        (mirror_root / ".claude-plugin" / "marketplace.json").write_text(
-            '{"plugins":[{"name":"repo-forensics","source": "./"}]}'
+        (mirror_root / ".claude-plugin" / "marketplace.json").write_bytes(
+            verify_install.rewrite_package_catalog_bytes(
+                (claude_dir / "marketplace.json").read_bytes(),
+                package_root=str(mirror_root),
+            )
         )
         passed_mirror, report_mirror = verify_install.verify_checksums(
             str(mirror_root / "skills" / "repo-forensics")
@@ -478,8 +481,11 @@ class TestPluginManifestTracking:
         # Pre-populate the synced mirror's rewritten catalog before --generate.
         mirror_root = source_root / "plugins" / "repo-forensics"
         (mirror_root / ".claude-plugin").mkdir(parents=True)
-        (mirror_root / ".claude-plugin" / "marketplace.json").write_text(
-            '{"plugins":[{"name":"repo-forensics","source": "./"}]}'
+        (mirror_root / ".claude-plugin" / "marketplace.json").write_bytes(
+            verify_install.rewrite_package_catalog_bytes(
+                (claude_dir / "marketplace.json").read_bytes(),
+                package_root=str(mirror_root),
+            )
         )
         verify_install.generate_checksums(skill_root)
 

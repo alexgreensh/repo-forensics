@@ -56,5 +56,4 @@ jobs:
           persist-credentials: false
       - name: Codex payload is deterministic
         run: |
-          scripts/sync_codex_marketplace_plugin.sh
-          git diff --exit-code -- plugins/repo-forensics
+          scripts/sync_codex_marketplace_plugin.sh --check
