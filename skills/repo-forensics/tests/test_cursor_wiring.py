@@ -262,7 +262,10 @@ class TestNudgeCrossLeak:
         result = self._run(script, env)
 
         assert result.returncode == 0
-        assert "cursor_install.py --verify" in result.stdout
+        assert "verify_install.py" in result.stdout
+        assert "--verify" in result.stdout
+        assert "beforeShellExecution" in result.stdout
+        assert "cursor_install.py" not in result.stdout
         assert (home / ".cursor" / "repo-forensics" / ".marketplace-nudge-shown").is_file()
 
     def test_cursor_nudge_does_not_leak_into_other_platforms(self, tmp_path):
@@ -294,7 +297,31 @@ class TestNudgeCrossLeak:
         result = self._run(script, env)
 
         assert "Enable auto-update" in result.stdout
+        assert "beforeShellExecution" not in result.stdout
+        assert "verify_install.py" not in result.stdout
         assert "cursor_install.py" not in result.stdout
+
+    def test_cursor_nudge_shell_escapes_quotes_and_spaces_in_path(self, tmp_path):
+        """Finding 7: a path containing spaces and literal double quotes must parse back to the exact path."""
+        import shlex
+
+        home = tmp_path / 'home "quoted" user'
+        cache_root = home / ".cursor" / "plugins" / "cache" / "repo-forensics" / "2.14.22"
+        cache_root.mkdir(parents=True)
+        script = self._install_nudge(cache_root)
+        env = {**os.environ, "HOME": str(home)}
+        env.pop("CODEX_HOME", None)
+        env.pop("CURSOR_HOME", None)
+
+        result = self._run(script, env)
+        assert result.returncode == 0
+        cmd_lines = [ln.strip() for ln in result.stdout.splitlines() if "verify_install.py" in ln]
+        assert len(cmd_lines) == 1, result.stdout
+        tokens = shlex.split(cmd_lines[0])
+        expected_script = str(cache_root.resolve() / "skills" / "repo-forensics" / "scripts" / "verify_install.py")
+        assert tokens == ["python3", expected_script, "--verify"], (
+            f"Cursor nudge command did not shell-escape path safely: {cmd_lines[0]!r} -> {tokens!r}"
+        )
 
 
 # --- S1: the tool must not flag itself ---------------------------------------

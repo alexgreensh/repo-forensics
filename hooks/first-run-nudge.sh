@@ -158,17 +158,19 @@ elif [ "$PLATFORM" = "codex" ]; then
 
 NUDGE
 elif [ "$PLATFORM" = "cursor" ]; then
-    cat <<'NUDGE'
+    VERIFY_SCRIPT="${PLUGIN_ROOT}/skills/repo-forensics/scripts/verify_install.py"
+    QUOTED_VERIFY_SCRIPT="$(printf '%q' "$VERIFY_SCRIPT")"
+    cat <<NUDGE
 
   [repo-forensics] First-run tip: keep this install fresh so you get new IOCs,
   detection rules, and critical security patches. beforeShellExecution blocks
   known-malicious installs before they run, and it can only block what its
   IOC database knows about.
 
-      python3 scripts/cursor_install.py --verify
+      python3 ${QUOTED_VERIFY_SCRIPT} --verify
 
-  re-checks that the hooks are wired and current. Opt out of this hint
-  permanently with REPO_FORENSICS_NUDGE=0. This message will not show again.
+  re-checks this plugin install's integrity. Opt out of this hint permanently
+  with REPO_FORENSICS_NUDGE=0. This message will not show again.
 
 NUDGE
 elif [ "$PLATFORM" = "kimi" ]; then
