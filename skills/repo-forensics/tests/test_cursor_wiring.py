@@ -725,3 +725,74 @@ class TestCursorSessionWrapperOrder:
         assert (tmp_path / "refresher-ensured").is_file(), (
             "the Cursor sessionStart wrapper scanned without bootstrapping the "
             "refresher; a Cursor-only user's threat feed would never update")
+
+
+@_POSIX_ONLY
+class TestWrapperStdinIntegrity:
+    """The evidence-logging branch must hand the scanner the producer's exact
+    bytes, bounded the way the scanner's own reader bounds them.
+
+    Before the temp-file buffer, the branch captured stdin as _stdin="$(cat)":
+    command substitution cannot hold NUL bytes and strips trailing newlines,
+    so the scanner judged a MUTATED copy -- a malformed envelope whose key
+    carried a NUL ({"comm\\0and":...}) parsed as a valid "command" key and won
+    an allow on the fail-closed wire -- and an unbounded producer held the
+    wrapper in cat until EOF while the whole payload buffered in memory.
+    """
+
+    def test_nul_byte_envelope_denies_with_logging(self, tmp_path):
+        log = tmp_path / "hook-evidence.jsonl"
+        payload = ('{"comm\x00and": "echo should-not-run", "cwd": "", '
+                   '"hook_event_name": "beforeShellExecution"}')
+        res = ch.run_wrapper(
+            "run_pre_scan.sh", payload,
+            env_overrides={"TMPDIR": str(tmp_path), "REPO_FORENSICS_HOOK_LOG": str(log)},
+        )
+        assert res.exit_code == 2
+        assert res.permission == "deny"
+
+    def test_nul_byte_envelope_matches_unlogged_branch(self, tmp_path):
+        payload = ('{"comm\x00and": "echo should-not-run", "cwd": "", '
+                   '"hook_event_name": "beforeShellExecution"}')
+        logged = ch.run_wrapper(
+            "run_pre_scan.sh", payload,
+            env_overrides={"TMPDIR": str(tmp_path),
+                           "REPO_FORENSICS_HOOK_LOG": str(tmp_path / "log.jsonl")},
+        )
+        unlogged = ch.run_wrapper("run_pre_scan.sh", payload,
+                                  env_overrides={"TMPDIR": str(tmp_path)})
+        assert (logged.exit_code, logged.permission) == (unlogged.exit_code, unlogged.permission)
+
+    def test_oversize_payload_denies_with_logging(self, tmp_path):
+        log = tmp_path / "hook-evidence.jsonl"
+        payload = json.dumps({
+            "command": "git status", "cwd": "",
+            "hook_event_name": "beforeShellExecution",
+            "pad": "A" * (2 * 1024 * 1024),
+        })
+        res = ch.run_wrapper(
+            "run_pre_scan.sh", payload,
+            env_overrides={"TMPDIR": str(tmp_path), "REPO_FORENSICS_HOOK_LOG": str(log)},
+            timeout=60,
+        )
+        assert res.exit_code == 2
+        assert res.permission == "deny"
+
+    def test_benign_allow_with_logging_still_records_evidence(self, tmp_path):
+        log = tmp_path / "hook-evidence.jsonl"
+        res = ch.run_wrapper(
+            "run_pre_scan.sh", ch.make_cursor_stdin("git status"),
+            env_overrides={"TMPDIR": str(tmp_path), "REPO_FORENSICS_HOOK_LOG": str(log)},
+        )
+        assert res.exit_code == 0
+        assert res.permission == "allow"
+        assert log.is_file(), "evidence must be recorded on the logging branch"
+
+    def test_logging_branch_leaves_no_stdin_buffer_file(self, tmp_path):
+        log = tmp_path / "hook-evidence.jsonl"
+        ch.run_wrapper(
+            "run_pre_scan.sh", ch.make_cursor_stdin("git status"),
+            env_overrides={"TMPDIR": str(tmp_path), "REPO_FORENSICS_HOOK_LOG": str(log)},
+        )
+        leftovers = [p for p in tmp_path.iterdir() if p.name.startswith("repo-forensics-stdin.")]
+        assert leftovers == []

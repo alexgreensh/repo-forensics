@@ -380,17 +380,35 @@ fi
 # scanner reads the pipe directly, exactly as before -- no behaviour change and
 # no extra copy of an attacker-controlled payload sitting in a shell variable.
 if [ -n "${REPO_FORENSICS_HOOK_LOG:-}" ]; then
-    _stdin="$(cat)"
-    # Logging-enabled commands must still be scanned during overlapping scans.
-    if [ -f "$LAUNCHER" ]; then
-        _out="$(printf '%s' "$_stdin" | "${BASH:-/bin/bash}" "$LAUNCHER" "$SCRIPT" --adapter cursor)"
+    # Buffer through a temp file, never a shell variable: $(...) cannot hold
+    # NUL bytes and strips trailing newlines, so a variable copy would hand the
+    # scanner different bytes than the producer sent -- a malformed envelope
+    # like {"comm\0and":...} used to parse as a valid "command" key and win an
+    # allow on the fail-closed wire. tee streams the exact bytes to both
+    # consumers and stays bounded: the scanner reads at most MAX_STDIN_BYTES
+    # before denying oversize input, and once it exits, tee dies on SIGPIPE
+    # instead of buffering the rest of an unbounded payload.
+    _stdin_copy="$(mktemp "${TMPDIR:-/tmp}/repo-forensics-stdin.XXXXXX" 2>/dev/null)" || _stdin_copy=""
+    if [ -n "$_stdin_copy" ]; then
+        # Logging-enabled commands must still be scanned during overlapping scans.
+        if [ -f "$LAUNCHER" ]; then
+            _out="$(tee "$_stdin_copy" | "${BASH:-/bin/bash}" "$LAUNCHER" "$SCRIPT" --adapter cursor)"
+            _rc=$?
+        else
+            _out="$(tee "$_stdin_copy" | python3 "$SCRIPT" --adapter cursor)"
+            _rc=$?
+        fi
+        _perm="$(printf '%s' "$_out" | sed -n 's/.*"permission"[: ]*"\([a-z]*\)".*/\1/p')"
+        _evidence "$(cat "$_stdin_copy" 2>/dev/null)" "${_perm:-<unparsed>}" "$_rc"
+        rm -f "$_stdin_copy"
+    elif [ -f "$LAUNCHER" ]; then
+        # No temp file: the gate still runs, only the evidence copy is skipped.
+        _out="$("${BASH:-/bin/bash}" "$LAUNCHER" "$SCRIPT" --adapter cursor)"
         _rc=$?
     else
-        _out="$(printf '%s' "$_stdin" | python3 "$SCRIPT" --adapter cursor)"
+        _out="$(python3 "$SCRIPT" --adapter cursor)"
         _rc=$?
     fi
-    _perm="$(printf '%s' "$_out" | sed -n 's/.*"permission"[: ]*"\([a-z]*\)".*/\1/p')"
-    _evidence "$_stdin" "${_perm:-<unparsed>}" "$_rc"
 elif [ -f "$LAUNCHER" ]; then
     _out="$("${BASH:-/bin/bash}" "$LAUNCHER" "$SCRIPT" --adapter cursor)"
     _rc=$?
