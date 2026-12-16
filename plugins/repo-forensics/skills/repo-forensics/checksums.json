@@ -111,7 +111,7 @@
     "scripts/scan_skill_threats.py": "2f9f88078c381d11ef8a4b83fad2bb5eb3c4b13fbd8d7e78bc01ed7cef23adbb",
     "scripts/scan_splitstream.py": "283f0d44ae20c0c4fa46ce68a4fcdf010011aa8650a195becbd5907cf22e6536",
     "scripts/scan_yara.py": "0272b4de75c8af5c461bfda86287254f1be9dfd31cfa20e2ebe91a55a8a35256",
-    "scripts/session_scan.py": "cb2864a6230941cbddf0383b46022e85ee6c889a33cd776563e007412c4a6750",
+    "scripts/session_scan.py": "e07308ad8cec5e3d69c73479b9d044f0f2eb31ebaf5359fb9f4f30c066e39d40",
     "scripts/suppressions.py": "a8573cacf9c6621ed8262d4468bd2be097a6337816323db452daabfcab495ac4",
     "scripts/validate_manifests.py": "23c2ee9c540590954fcd135409c5d54386a5346a59402c53ff745bf796ab649f",
     "scripts/verify_install.py": "2862c536b9b896de0451cd04e595372f1c9b446e41f0817705fc88b6a3d87118",

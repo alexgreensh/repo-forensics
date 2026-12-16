@@ -82,7 +82,7 @@ FIRST_RUN_SCAN_CAP = 20
 # Deep scan: full run_forensics.sh on changed items (catches zero-days)
 RUN_FORENSICS_SCRIPT = os.path.join(SCRIPTS_DIR, "run_forensics.sh")
 DEEP_SCAN_TIMEOUT_PER_ITEM = 10  # seconds per changed item
-DEEP_SCAN_TIMEOUT_TOTAL = 30     # hard cap for all deep scans combined
+DEEP_SCAN_TIMEOUT_TOTAL = 18     # from main() entry; 25s marketplace hook timeout
 
 # An item whose deep scan reached no verdict (nonzero exit with nothing
 # rendered, timeout, death by signal) is kept out of the baseline so it is
@@ -435,7 +435,7 @@ def detect_changes(items, baseline):
         old_hashes = {k: v[0] for k, v in old_entries.items() if isinstance(v, list)}
         new_hashes = {k: v[0] for k, v in entries.items()}
 
-        if new_hashes != old_hashes:
+        if item_key not in baseline_items or new_hashes != old_hashes:
             changed.append((dirpath, label, item_type, entries))
 
     return changed, all_entries
@@ -1090,6 +1090,7 @@ def _kill_stale_scanners():
 
 
 def main(argv=None):
+    deadline = time.monotonic() + DEEP_SCAN_TIMEOUT_TOTAL
     _install_signal_handlers()
     argv = list(sys.argv[1:]) if argv is None else list(argv)
     adapter, adapter_error = hook_adapter.normalize_adapter(
@@ -1134,68 +1135,55 @@ def main(argv=None):
         findings = scan_item(dirpath, label, itype, checksums)
         scan_results[f"{itype}:{dirpath}"] = findings
 
-    # Step 3b: Deep scan — full run_forensics.sh scanner suite on changed items (seconds)
-    # Catches zero-day supply chain attacks, obfuscated code, C2 beaconing,
-    # manifest drift — threats that IOC-only checks miss.
-    # Only runs when items actually changed (rare). Skipped on first run
-    # (too many items) and when run_forensics.sh is missing.
     adjudication_findings = []
-    uncleared_items = []
-    # Per-item record of consecutive no-verdict scans, carried across sessions
-    # so a scan that can never finish is bounded (UNCLEARED_MAX_ATTEMPTS)
-    # instead of spending the hook's budget on the same item forever.
-    prior_uncleared = _load_uncleared(baseline)
     uncleared_state = {}
     if scan_items and not is_first_run and os.path.isfile(RUN_FORENSICS_SCRIPT):
-        deep_start = time.monotonic()
-        for index, (dirpath, label, itype, checksums) in enumerate(scan_items):
-            item_key = f"{itype}:{dirpath}"
-            digest = _entries_digest(checksums)
-            prior = prior_uncleared.get(item_key)
-            attempts = prior["attempts"] if prior and prior["digest"] == digest else 0
+        prior_uncleared = _load_uncleared(baseline)
+        checkpoint = all_entries.copy()
+        digests = {}
+        for dirpath, _, itype, checksums in scan_items:
+            key = f"{itype}:{dirpath}"
+            checkpoint.pop(key, None)
+            digests[key] = _entries_digest(checksums)
+            prior = prior_uncleared.get(key)
+            if prior and prior["digest"] == digests[key]:
+                uncleared_state[key] = prior
 
+        for index, (dirpath, label, itype, checksums) in enumerate(scan_items):
+            key = f"{itype}:{dirpath}"
+            attempts = uncleared_state.get(key, {}).get("attempts", 0)
             if attempts >= UNCLEARED_MAX_ATTEMPTS:
-                # Still spoken about and still not baselined; only the
-                # re-scan is paused, so the warning never goes quiet.
-                scan_results.setdefault(item_key, []).append(
-                    _format_rescan_paused_line(attempts))
-                uncleared_items.append(item_key)
-                uncleared_state[item_key] = {"attempts": attempts, "digest": digest}
+                scan_results[key].append(_format_rescan_paused_line(attempts))
+                all_entries.pop(key, None)
                 continue
 
-            elapsed = time.monotonic() - deep_start
-            remaining = DEEP_SCAN_TIMEOUT_TOTAL - elapsed
-            if remaining < 2:
-                # Budget spent: this item and every item behind it got no
-                # deep scan. None of them may fall through to `clean`, and
-                # none is baselined -- a scan that never ran is not one that
-                # found nothing. Not the item's fault, so no attempt is counted.
-                scan_results.setdefault(item_key, []).append(
-                    "deep scan skipped (total timeout budget exhausted)"
-                )
-                for r_dir, _r_label, r_type, r_checksums in scan_items[index + 1:]:
+            if deadline - time.monotonic() < DEEP_SCAN_TIMEOUT_PER_ITEM:
+                # Defer rather than consume a retry on a shortened scan.
+                for offset, (r_dir, _, r_type, _) in enumerate(scan_items[index:]):
                     r_key = f"{r_type}:{r_dir}"
-                    scan_results.setdefault(r_key, []).append(
-                        "not scanned this session (deep scan budget exhausted "
-                        "before reaching it; not cleared)"
-                    )
-                for r_dir, _r_label, r_type, r_checksums in scan_items[index:]:
-                    r_key = f"{r_type}:{r_dir}"
-                    uncleared_items.append(r_key)
-                    r_prior = prior_uncleared.get(r_key)
-                    if r_prior and r_prior["digest"] == _entries_digest(r_checksums):
-                        uncleared_state[r_key] = r_prior
+                    all_entries.pop(r_key, None)
+                    warning = ("not scanned this session (deep scan budget exhausted "
+                               "before reaching it; not cleared)" if offset else
+                               "deep scan skipped (total timeout budget exhausted)")
+                    scan_results[r_key].append(warning)
                 break
 
             item_uncleared = []
-            deep_findings = deep_scan_item(dirpath, label, itype, timeout=min(
-                DEEP_SCAN_TIMEOUT_PER_ITEM, remaining
-            ), adjudication_sink=adjudication_findings,
-                uncleared_sink=item_uncleared)
-            scan_results.setdefault(item_key, []).extend(deep_findings)
+            checkpoint.pop(key, None)
+            adjudications_before = len(adjudication_findings)
+            scan_results[key].extend(deep_scan_item(
+                dirpath, label, itype, timeout=DEEP_SCAN_TIMEOUT_PER_ITEM,
+                adjudication_sink=adjudication_findings, uncleared_sink=item_uncleared))
             if item_uncleared:
-                uncleared_items.extend(item_uncleared)
-                uncleared_state[item_key] = {"attempts": attempts + 1, "digest": digest}
+                all_entries.pop(key, None)
+                uncleared_state[key] = {"attempts": attempts + 1, "digest": digests[key]}
+            else:
+                uncleared_state.pop(key, None)
+                if not scan_results[key] and len(adjudication_findings) == adjudications_before:
+                    checkpoint[key] = checksums
+            # Do not checkpoint a warning as delivered. If interrupted before
+            # output is flushed, the next session must still scan that item.
+            save_baseline(checkpoint, uncleared=uncleared_state)
 
     # Format output
     lines = format_output(
@@ -1216,38 +1204,28 @@ def main(argv=None):
         except ImportError:
             pass
 
-    # Save baseline before exit (output_session_context calls sys.exit).
-    # detect_changes already produced fresh entries for every item; reuse them
-    # directly instead of re-walking the tree. Avoids ~150-300ms of redundant
-    # stat syscalls on warm sessions.
-    #
-    # An item whose deep scan reached no verdict (nonzero with nothing
-    # rendered, timeout, signal death, or never reached before the budget ran
-    # out) was never cleared, so it is dropped from the snapshot rather than
-    # written into it.
-    # Baselining it would silence the same result at every future session
-    # start -- detect_changes() reports only items whose hashes moved -- which
-    # turns one failure the owner could act on into a permanent one they never
-    # see again. Dropping the key costs that item its incremental-hash cache
-    # on the next run and nothing else.
-    for item_key in uncleared_items:
-        all_entries.pop(item_key, None)
-    save_baseline(all_entries, uncleared=uncleared_state)
+    # Commit reportable verdicts only after successfully flushing stdout.
+    # If output is interrupted, the latest checkpoint preserves clean work
+    # and retry counts without hiding the unreported items.
+    def persist():
+        save_baseline(all_entries, uncleared=uncleared_state)
 
-    output_session_context(lines, adapter=adapter)
+    output_session_context(lines, adapter=adapter, persist=persist)
 
 
-def output_session_context(lines, adapter=hook_adapter.ADAPTER_CLAUDE):
-    """Emit the session report in *adapter*'s output shape.
-
-    Claude Code / Codex / OpenClaw surface plain text from a SessionStart hook,
-    which is what has always been printed here. Cursor takes the same text as
-    `additional_context` (PRD v3 R4) -- a session report is context for the
-    agent, not a verdict on anything, so it deliberately does NOT ride in the
-    permission triple the shell hooks use.
-    """
+def output_session_context(lines, adapter=hook_adapter.ADAPTER_CLAUDE, persist=None):
+    """Emit session context, never a permission verdict."""
     text = ("[repo-forensics] " + "\n".join(lines)) if lines else ""
-    sys.exit(hook_adapter.emit_session_context(adapter, text))
+    if persist is None:
+        sys.exit(hook_adapter.emit_session_context(adapter, text))
+    payload, exit_code = hook_adapter.render_session_context(adapter, text)
+    try:
+        if payload is not None or text:
+            print(json.dumps(payload) if payload is not None else text, flush=True)
+    except (OSError, ValueError):
+        sys.exit(exit_code)
+    persist()
+    sys.exit(exit_code)
 
 
 if __name__ == '__main__':
