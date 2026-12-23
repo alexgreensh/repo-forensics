@@ -293,6 +293,7 @@ if [ -z "${1:-}" ]; then
     echo "  --history              Store a local content-addressed attestation"
     echo "  --package-list=FILE    Load user-supplied IOC list (absolute path, see docs)"
     echo "  --include-shadows      Include shadow surfaces in inventory (backups, caches)"
+    echo "  --skill-timeout=SECONDS  Per-scan timeout for skill_threats (120-900 seconds; default: 120)"
     echo "  --max-jobs=N           Max parallel scanners (default: clamp(ncpu, 4, 8), env: REPO_FORENSICS_MAX_JOBS)"
     exit 1
 fi
@@ -510,6 +511,8 @@ WATCH_MODE=false
 VERIFY_INSTALL=false
 HISTORY=false
 PACKAGE_LIST_FILE=""
+SCANNER_TIMEOUT=120
+SKILL_TIMEOUT="$SCANNER_TIMEOUT"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --skill-scan) SKILL_SCAN=true; shift ;;
@@ -525,6 +528,12 @@ while [[ $# -gt 0 ]]; do
         --package-list)
             [[ $# -ge 2 ]] || { echo "Error: --package-list requires a FILE argument"; exit 1; }
             PACKAGE_LIST_FILE="$2"; shift 2 ;;
+        --skill-timeout=*) SKILL_TIMEOUT="${1#*=}"; shift ;;
+        --skill-timeout)
+            [[ $# -ge 2 ]] || {
+                echo "Error: --skill-timeout requires an integer from 120 to 900 seconds" >&2; exit 1;
+            }
+            SKILL_TIMEOUT="$2"; shift 2 ;;
         --max-jobs=*) MAX_JOBS="${1#*=}"; shift ;;
         --max-jobs)
             [[ $# -ge 2 ]] || { echo "Error: --max-jobs requires a number"; exit 1; }
@@ -536,6 +545,12 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown arg: $1"; exit 1 ;;
     esac
 done
+
+# Validate canonical decimal before arithmetic (no expansions, octal, or overflow).
+if [[ ! "$SKILL_TIMEOUT" =~ ^[1-9][0-9][0-9]$ ]] || (( SKILL_TIMEOUT < 120 || SKILL_TIMEOUT > 900 )); then
+    echo "Error: --skill-timeout requires an integer from 120 to 900 seconds" >&2
+    exit 1
+fi
 
 # Machine-readable formats suppress the human banner/progress/echo lines.
 # json and sarif both suppress; text and summary print. Behavior for
@@ -698,8 +713,6 @@ if ! $MACHINE_FORMAT; then
     echo "=========================================="
 fi
 
-SCANNER_TIMEOUT=120
-
 # Concurrency limiter: cap parallel scanners to avoid CPU storms
 # Priority: --max-jobs flag > REPO_FORENSICS_MAX_JOBS env > auto-detect
 MAX_JOBS=${MAX_JOBS:-${REPO_FORENSICS_MAX_JOBS:-0}}
@@ -784,6 +797,10 @@ run_scanner() {
     start_time=$("$_RF_DATE_CMD" +%s)
 
     local internal_format="json"
+    local scanner_timeout="$SCANNER_TIMEOUT"
+    if [ "$name" = "skill_threats" ]; then
+        scanner_timeout="$SKILL_TIMEOUT"
+    fi
 
     local -a scanner_args=()
     [ -n "$extra_args" ] && scanner_args+=("$extra_args")
@@ -844,15 +861,15 @@ run_scanner() {
     trap _rf_stop_scanner_child TERM INT HUP
 
     if [ -n "$TIMEOUT_CMD" ]; then
-        "$TIMEOUT_CMD" ${TIMEOUT_KILL_OPT:+-k 2} "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" \
+        "$TIMEOUT_CMD" ${TIMEOUT_KILL_OPT:+-k 2} "$scanner_timeout" "${PYTHON[@]}" "$SKILL_DIR/$script" \
             "$REPO_PATH" --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} \
             3>&- > "$output_file" 2>> "$error_file" &
     elif [ -n "$_RF_USE_PERL" ]; then
-        _rf_perl_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" \
+        _rf_perl_timeout "$scanner_timeout" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" \
             --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} \
             3>&- > "$output_file" 2>> "$error_file" &
     else
-        _rf_bash_timeout "$SCANNER_TIMEOUT" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" \
+        _rf_bash_timeout "$scanner_timeout" "${PYTHON[@]}" "$SKILL_DIR/$script" "$REPO_PATH" \
             --format "$internal_format" ${scanner_args[@]+"${scanner_args[@]}"} \
             3>&- > "$output_file" 2>> "$error_file" &
     fi
