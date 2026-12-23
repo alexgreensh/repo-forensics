@@ -209,7 +209,7 @@ Scanning never requires network access. The feed is a freshness layer on top of 
 ---
 ## Battle-Tested Against Real Attacks
 
-10,807 tests across 40+ test files. Not synthetic toy examples: detection patterns built from real supply chain campaigns that hit production systems.
+10,819 tests across 40+ test files. Not synthetic toy examples: detection patterns built from real supply chain campaigns that hit production systems.
 
 **Named attack campaigns in the IOC database:**
 
@@ -240,7 +240,7 @@ Scanning never requires network access. The feed is a freshness layer on top of 
 
 Every campaign above has version-pinned IOCs in `compromised_versions.json`, detection rules in the lifecycle and dependency scanners, and correlation rules for compound attack patterns.
 
-**The tests are safe to run.** All 10,807 tests use synthetic fixtures in temporary directories. No real malware is downloaded or executed. Pattern matching runs against fake package.json files containing attack signatures, the same way antivirus software tests against EICAR strings.
+**The tests are safe to run.** All 10,819 tests use synthetic fixtures in temporary directories. No real malware is downloaded or executed. Pattern matching runs against fake package.json files containing attack signatures, the same way antivirus software tests against EICAR strings.
 
 ---
 ## Why Not the Alternatives?
@@ -498,7 +498,7 @@ Exit codes: `0` = clean, `1` = warn, `2` = block merge.
 | **IOC auto-update** | `--update-iocs` pulls latest C2 IPs, malicious domains, known-bad packages |
 | **Installation verification** | `--verify-install` checks repo-forensics itself for tampering |
 | **Manifest drift** | Declared vs actual imports, phantom deps, runtime installs |
-| **10,807 pytest tests** | Full coverage across 40+ test files |
+| **10,819 pytest tests** | Full coverage across 40+ test files |
 
 </details>
 
@@ -721,8 +721,13 @@ No pip install. No API keys. No Docker. No dependencies.
 ./skills/repo-forensics/scripts/run_forensics.sh /path/to/repo --watch           # Track file integrity between scans
 ./skills/repo-forensics/scripts/run_forensics.sh /path/to/repo --update-iocs     # Pull latest threat indicators
 ./skills/repo-forensics/scripts/run_forensics.sh /path/to/repo --format json     # CI/CD machine-readable output
+./skills/repo-forensics/scripts/run_forensics.sh /path/to/repo --skill-timeout=300 # Allow more time for skill_threats
 ./skills/repo-forensics/scripts/run_forensics.sh /path/to/repo --verify-install  # Verify installation integrity
 ```
+
+`--skill-timeout` changes only the `skill_threats` deadline in full and focused scans.
+It defaults to 120 seconds and accepts whole seconds from 120 to 900. Other scanner
+budgets are unchanged. A scanner that does not finish still makes coverage incomplete.
 
 Watch mode never replaces a baseline it cannot trust. If the signature does not verify,
 or the file is not valid baseline JSON, the scan reports it on every run and leaves the
