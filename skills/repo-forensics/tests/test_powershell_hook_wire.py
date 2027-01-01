@@ -16,7 +16,7 @@ import pytest
 import pre_scan
 from powershell_hook import (ADAPTERS, MISSING_PYTHON, SCRIPTS, WIRE_ORDINARY, WRAPPER_REFUSAL,  # noqa: F401
                              _probe_hook_python, _working_bash, copy_scripts, gate, hook_bash,
-                             isolated_hook_state, ordinary_work)
+                             inspection_ceiling, isolated_hook_state, ordinary_work)
 
 U = 'https://example.invalid/p.ps1'
 CORPUS = json.loads((Path(__file__).parent / 'fixtures/powershell_verdict_corpus.json').read_text(encoding='utf-8'))
@@ -104,7 +104,7 @@ def _gate_cpu(bash, command, tmp_path, adapter, script=None, env=None):
     result = gate(bash, command, tmp_path, adapter, script=script, env=env)
     after = _child_cpu()
     if before is not None:
-        assert after - before < pre_scan._PS_WORK_BUDGET + 0.5, after - before
+        assert after - before < inspection_ceiling(), after - before
     return result
 
 
