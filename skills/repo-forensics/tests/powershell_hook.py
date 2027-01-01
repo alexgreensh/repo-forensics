@@ -6,6 +6,7 @@ import json
 import ntpath
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,25 @@ ADAPTERS = sorted(WIRES)
 MISSING_PYTHON = (b'repo-forensics: no usable Python 3 interpreter found\n'
                   b'  tried: python3, python, py -3, FHS/Nix direct paths, codex runtime\n')
 WRAPPER_REFUSAL = b'[repo-forensics] Pre-scan failed or returned no verdict; refusing this command.\n'
+
+
+def inspection_ceiling():
+    """Process-CPU seconds one inspection may spend before a timing test fails.
+
+    The budget is 4 s and half a second of margin is right where the budget can
+    be enforced hard: on POSIX the inspection arms a SIGPROF timer, so it stops
+    at the budget itself. Windows has no `setitimer` (see `_ps_arm_hard_stop`),
+    so there the budget is cooperative, checked every 1024 token steps, and a
+    scan that is inside the budget can still read over it by the time between
+    two checks. A loaded Windows runner has been seen at 4.69 s. The margin is
+    therefore wider where the budget cannot interrupt, and unchanged everywhere
+    else. This cannot hide a regression: the shapes these tests guard against
+    go quadratic, which costs minutes on a 1 MB input, not two extra seconds.
+    """
+    import pre_scan
+
+    margin = 0.5 if hasattr(signal, 'setitimer') else 2.0
+    return pre_scan._PS_WORK_BUDGET + margin
 
 
 def _working_bash(windows=None):
